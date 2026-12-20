@@ -127,6 +127,7 @@ pub async fn sign_in(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| t!("backup.gdrive.missingAccessToken"))?;
     let account_email = fetch_email(&client, &access_token).await?;
+    gdrive::invalidate_cached_token(&client_id, &refresh_token);
     Ok(GDriveAuthResult {
         account_email,
         refresh_token,

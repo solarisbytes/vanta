@@ -114,6 +114,14 @@ fn token_cache() -> &'static Mutex<HashMap<String, CachedToken>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Drop a cached access token after a fresh consent so re-authorization (which
+/// may reuse the same refresh token string) never reuses an older, narrower
+/// scope grant.
+pub(crate) fn invalidate_cached_token(client_id: &str, refresh_token: &str) {
+    let key = cache_key(client_id, refresh_token);
+    lock_cache(token_cache()).remove(&key);
+}
+
 fn lock_cache<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
