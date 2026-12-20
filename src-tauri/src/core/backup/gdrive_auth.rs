@@ -24,6 +24,17 @@ struct AuthTokenResponse {
     access_token: Option<String>,
     #[serde(default)]
     refresh_token: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+fn scope_grants_drive(scope: &str) -> bool {
+    scope.split_whitespace().any(|item| {
+        matches!(
+            item,
+            "https://www.googleapis.com/auth/drive.file" | "https://www.googleapis.com/auth/drive"
+        )
+    })
 }
 
 fn resolve_client_value(input: Option<String>, built_in: &str) -> String {
@@ -102,6 +113,11 @@ pub async fn sign_in(
     }
     let token: AuthTokenResponse =
         serde_json::from_str(&body).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
+    if let Some(scope) = token.scope.as_deref() {
+        if !scope_grants_drive(scope) {
+            return Err(t!("backup.gdrive.driveScopeNotGranted"));
+        }
+    }
     let refresh_token = token
         .refresh_token
         .filter(|value| !value.is_empty())
@@ -327,6 +343,18 @@ mod tests {
             pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
+    }
+
+    #[test]
+    fn detects_granted_drive_scope() {
+        assert!(scope_grants_drive(
+            "openid https://www.googleapis.com/auth/drive.file"
+        ));
+        assert!(scope_grants_drive("https://www.googleapis.com/auth/drive"));
+        assert!(!scope_grants_drive("openid email"));
+        assert!(!scope_grants_drive(
+            "https://www.googleapis.com/auth/drive.readonly"
+        ));
     }
 
     #[test]

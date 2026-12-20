@@ -252,6 +252,7 @@
       "authCallbackFailed": "Google authorization callback is missing the code",
       "openBrowserFailed": "Cannot open the browser: {{e}}",
       "noRefreshToken": "Google did not return an offline refresh token; remove the app's access and try again",
+      "driveScopeNotGranted": "Google Drive permission was not granted; re-authorize and keep the Google Drive checkbox checked",
       "authSuccessPage": "Authorization succeeded. You can close this page and return to Vanta.",
       "authDeniedPage": "Authorization was denied. You can close this page.",
       "listTooManyPages": "The backup folder has too many files; pagination limit reached",

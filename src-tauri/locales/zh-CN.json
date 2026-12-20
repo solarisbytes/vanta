@@ -252,6 +252,7 @@
       "authCallbackFailed": "Google 授权回调缺少授权码",
       "openBrowserFailed": "无法打开浏览器: {{e}}",
       "noRefreshToken": "Google 未返回离线授权令牌，请移除应用授权后重试",
+      "driveScopeNotGranted": "未获得 Google Drive 权限：请在 Google 授权页面勾选 Google Drive 权限后重试",
       "authSuccessPage": "授权成功，可以关闭此页面并返回 Vanta。",
       "authDeniedPage": "已取消授权，可以关闭此页面。",
       "listTooManyPages": "备份目录文件过多，已达到分页上限",
