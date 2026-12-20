@@ -1,0 +1,10 @@
+# Pinned SHA-256 checksums for the Mihomo release assets fetched by
+# scripts/fetch-mihomo.sh and verified in the release workflow.
+# Format matches `sha256sum -c` (hash, two spaces, asset name).
+# Add new versions here before bumping VERSION in fetch-mihomo.sh.
+82964a173f0c8741e22cf361dd9b78da1e8840c02ec0a1af6b5aa849a684aed7  mihomo-darwin-arm64-v1.19.35.gz
+ead02f9ad65da4d19419a28010c5b08196af80a7861bf947a8eb58682879c0b1  mihomo-darwin-amd64-v1.19.35.gz
+c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94  mihomo-linux-arm64-v1.19.35.gz
+1230ba33f77f9da3a79583a4ebaacf12c4fb61884a4e9f178e96ced3f685f72a  mihomo-linux-amd64-v1.19.35.gz
+1c97ca17a867bad9a5052cb3a3e2773c7ae6da814acb662c6047549ed7c243d2  mihomo-windows-arm64-v1.19.35.zip
+802bfedf75c9ae55dbf8140941467dffb38750e802a2332dc3f6ad66fc436a18  mihomo-windows-amd64-v1.19.35.zip

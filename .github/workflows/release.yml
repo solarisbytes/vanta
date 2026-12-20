@@ -1,0 +1,238 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Build & publish ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS Apple Silicon
+            os: macos-15
+          - name: macOS Intel
+            os: macos-15-intel
+          - name: Linux x64
+            os: ubuntu-22.04
+          - name: Windows x64
+            os: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            xdg-utils
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify updater signing secrets
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Configure TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD repository secrets before releasing."
+            exit 1
+          fi
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" ]; then
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY_PASSWORD is empty; make sure the signing key has no password."
+          fi
+
+      - name: Fetch Mihomo sidecar
+        run: pnpm fetch:mihomo
+
+      - name: Build and publish
+        uses: tauri-apps/tauri-action@v1.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.event.inputs.tag || github.ref_name }}
+          releaseName: Vanta ${{ github.event.inputs.tag || github.ref_name }}
+          generateReleaseNotes: true
+          releaseDraft: false
+          prerelease: false
+          uploadUpdaterJson: true
+          uploadUpdaterSignatures: true
+          tauriScript: pnpm tauri
+
+  core-manifest:
+    name: Publish signed core manifest & checksums
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Generate core manifest
+        shell: bash
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 '^VERSION=' scripts/fetch-mihomo.sh | sed -E 's/^VERSION="([^"]+)".*/\1/')"
+          echo "Generating core manifest for Mihomo ${VERSION} (release ${TAG})"
+          mkdir -p core-manifest-tmp
+          {
+            printf '{"version":"%s","assets":{' "$VERSION"
+            first=1
+            for entry in \
+              "macos-aarch64:mihomo-darwin-arm64-${VERSION}.gz" \
+              "macos-x86_64:mihomo-darwin-amd64-${VERSION}.gz" \
+              "linux-aarch64:mihomo-linux-arm64-${VERSION}.gz" \
+              "linux-x86_64:mihomo-linux-amd64-${VERSION}.gz" \
+              "windows-aarch64:mihomo-windows-arm64-${VERSION}.zip" \
+              "windows-x86_64:mihomo-windows-amd64-${VERSION}.zip"; do
+              key="${entry%%:*}"
+              asset="${entry#*:}"
+              url="https://github.com/MetaCubeX/mihomo/releases/download/${VERSION}/${asset}"
+              curl -fsSL --retry 3 --retry-delay 2 -o "core-manifest-tmp/${asset}" "$url"
+              sha="$(sha256sum "core-manifest-tmp/${asset}" | awk '{print $1}')"
+              expected="$(awk -v name="$asset" '$2 == name { print $1; exit }' scripts/mihomo-checksums.txt)"
+              if [ -z "$expected" ]; then
+                echo "::error::No pinned SHA-256 for ${asset} in scripts/mihomo-checksums.txt"
+                exit 1
+              fi
+              if [ "$sha" != "$expected" ]; then
+                echo "::error::SHA-256 mismatch for ${asset}: expected ${expected}, got ${sha}"
+                exit 1
+              fi
+              case "$asset" in
+                *.gz)
+                  binary_sha="$(gunzip -c "core-manifest-tmp/${asset}" | sha256sum | awk '{print $1}')"
+                  ;;
+                *.zip)
+                  exe="$(unzip -Z1 "core-manifest-tmp/${asset}" | grep -i '\.exe$' | head -n 1 || true)"
+                  if [ -z "$exe" ]; then
+                    echo "::error::No .exe binary found in ${asset}"
+                    exit 1
+                  fi
+                  binary_sha="$(unzip -p "core-manifest-tmp/${asset}" "$exe" | sha256sum | awk '{print $1}')"
+                  ;;
+                *)
+                  echo "::error::Unsupported archive format for ${asset}"
+                  exit 1
+                  ;;
+              esac
+              if [ "${#binary_sha}" -ne 64 ]; then
+                echo "::error::Failed to hash decompressed binary in ${asset}"
+                exit 1
+              fi
+              if [ "$first" = 0 ]; then printf ','; fi
+              printf '"%s":{"name":"%s","sha256":"%s","binarySha256":"%s","url":"%s"}' "$key" "$asset" "$sha" "$binary_sha" "$url"
+              first=0
+            done
+            # Kept for older clients that still read geodata URLs from the signed manifest;
+            # current builds download Geo databases directly from upstream meta-rules-dat.
+            printf '},"geodata":{'
+            first=1
+            for name in geoip.metadb geosite.dat; do
+              url="https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/${name}"
+              checksum_url="${url}.sha256sum"
+              if [ "$first" = 0 ]; then printf ','; fi
+              printf '"%s":{"name":"%s","url":"%s","checksumUrl":"%s"}' "$name" "$name" "$url" "$checksum_url"
+              first=0
+            done
+            printf '}}'
+          } > core-manifest.json
+          node -e "JSON.parse(require('fs').readFileSync('core-manifest.json','utf8'))"
+
+      - name: Sign and upload core manifest
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          pnpm tauri signer sign core-manifest.json
+          test -s core-manifest.json.sig
+          gh release upload "$TAG" core-manifest.json core-manifest.json.sig --clobber
+
+      - name: Generate and upload SHA256SUMS
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "$TAG" --dir release-assets --clobber
+          (
+            cd release-assets
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -print0 | sort -z | xargs -0 sha256sum | sed 's|  \./|  |' > SHA256SUMS
+          )
+          gh release upload "$TAG" release-assets/SHA256SUMS --clobber
