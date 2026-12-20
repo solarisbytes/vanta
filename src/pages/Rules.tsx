@@ -1,0 +1,225 @@
+import { useEffect, useMemo, useState } from "react";
+import { Check, RotateCcw, X } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import {
+  Button,
+  Icon,
+  InlineAlert,
+  Num,
+  PageContainer,
+  PageHeader,
+  SegmentedControl,
+  ToolbarGroup,
+} from "@/components/ui";
+import { MyRulesEditor } from "@/components/rules/MyRulesEditor";
+import { RuntimeRules } from "@/components/rules/RuntimeRules";
+import { SubscriptionRulesView } from "@/components/rules/SubscriptionRulesView";
+import { useRulesData } from "@/components/rules/useRulesData";
+import { canonicalEqual } from "@/lib/policyDraft";
+import { validateDraftLocally } from "@/lib/policyModel";
+import { useAppStore } from "@/stores/useAppStore";
+
+type RuleTab = "mine" | "subscription" | "runtime";
+
+export function RulesPage() {
+  const { t } = useTranslation();
+  const policySaved = useAppStore((s) => s.policySaved);
+  const policyDraft = useAppStore((s) => s.policyDraft);
+  const policyWorkspace = useAppStore((s) => s.policyWorkspace);
+  const policyApplyState = useAppStore((s) => s.policyApplyState);
+  const policyLastApplyDiagnostics = useAppStore((s) => s.policyLastApplyDiagnostics);
+  const runtimeError = useAppStore((s) => s.policyLastRuntimeError);
+  const externalConflict = useAppStore((s) => s.policyExternalConflict);
+
+  const loadPolicyWorkspace = useAppStore((s) => s.loadPolicyWorkspace);
+  const dispatchPolicyDraft = useAppStore((s) => s.dispatchPolicyDraft);
+  const discardPolicyDraft = useAppStore((s) => s.discardPolicyDraft);
+  const applyPolicyDraft = useAppStore((s) => s.applyPolicyDraft);
+  const clearPolicyRuntimeError = useAppStore((s) => s.clearPolicyRuntimeError);
+  const resolveExternalConflict = useAppStore((s) => s.resolveExternalConflict);
+  const openPolicy = useAppStore((s) => s.openPolicy);
+
+  const profiles = useAppStore((state) => state.profiles);
+  const activeProfileId = useAppStore((state) => state.activeProfileId);
+  const composition = useAppStore((state) => state.composition);
+  const coreRunning = useAppStore((state) => state.coreRunning);
+  const mode = useAppStore((state) => state.mode);
+  const [tab, setTab] = useState<RuleTab>("mine");
+
+  const { workspace, runtime, refreshWorkspace, refreshRuntime } = useRulesData();
+  const enabledProfiles = useMemo(
+    () =>
+      composition.sources
+        .map((source) => profiles.find((profile) => profile.id === source.profileId))
+        .filter((profile): profile is NonNullable<typeof profile> => Boolean(profile)),
+    [profiles, composition.sources]
+  );
+  const activeProfile = useMemo(
+    () => enabledProfiles[0] ?? profiles.find((profile) => profile.id === activeProfileId) ?? null,
+    [enabledProfiles, profiles, activeProfileId]
+  );
+  const latestProfileUpdatedAt = useMemo(
+    () => Math.max(0, ...enabledProfiles.map((profile) => profile.updatedAt)),
+    [enabledProfiles]
+  );
+
+  useEffect(() => {
+    void loadPolicyWorkspace();
+  }, [loadPolicyWorkspace, activeProfileId, composition, latestProfileUpdatedAt]);
+
+  useEffect(() => {
+    if (tab === "runtime") void refreshRuntime();
+  }, [tab, refreshRuntime, activeProfileId, composition, latestProfileUpdatedAt]);
+
+  const isDirty = useMemo(
+    () => !canonicalEqual(policyDraft, policySaved),
+    [policyDraft, policySaved]
+  );
+
+  const topology = policyWorkspace?.topology ?? null;
+  const diagnostics = useMemo(() => {
+    if (!isDirty) return policyLastApplyDiagnostics ?? policyWorkspace?.diagnostics ?? [];
+    return validateDraftLocally(policyDraft, topology);
+  }, [isDirty, policyLastApplyDiagnostics, policyWorkspace?.diagnostics, policyDraft, topology]);
+
+  const saving = policyApplyState === "applying";
+
+  const handleApply = async () => {
+    const result = await applyPolicyDraft();
+    if (result?.applied) {
+      await Promise.all([refreshWorkspace(), refreshRuntime()]);
+    }
+  };
+
+  const pageDescription = useMemo(() => {
+    if (enabledProfiles.length >= 2) {
+      const names = enabledProfiles.map((p) => p.name).join(" / ");
+      return `${t("dashboard.profile.composedTitle", { count: enabledProfiles.length })} · ${names}`;
+    }
+    if (activeProfile) return activeProfile.name;
+    return t("rules.page.noActiveProfile");
+  }, [enabledProfiles, activeProfile, t]);
+
+  return (
+    <PageContainer className="flex h-full min-h-0 flex-col gap-3">
+      <PageHeader
+        title={t("rules.page.title")}
+        description={pageDescription}
+        actions={
+          <ToolbarGroup>
+            <SegmentedControl<RuleTab>
+              value={tab}
+              ariaLabel={t("rules.page.tabs.ariaLabel")}
+              options={[
+                { id: "mine", label: t("rules.page.tabs.mine") },
+                { id: "subscription", label: t("rules.page.tabs.subscription") },
+                { id: "runtime", label: t("rules.page.tabs.runtime") },
+              ]}
+              onChange={setTab}
+            />
+          </ToolbarGroup>
+        }
+      />
+
+      {externalConflict && (
+        <InlineAlert
+          variant="warning"
+          action={
+            <ToolbarGroup>
+              <Button
+                size="xs"
+                variant="secondary"
+                onClick={() => resolveExternalConflict("reload")}
+              >
+                {t("policies.conflict.reload")}
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => resolveExternalConflict("keep")}>
+                {t("policies.conflict.keep")}
+              </Button>
+            </ToolbarGroup>
+          }
+        >
+          {t("policies.conflict.message")}
+        </InlineAlert>
+      )}
+
+      {isDirty && (
+        <InlineAlert
+          variant="info"
+          icon={false}
+          role="status"
+          className="items-center border-line-strong bg-card"
+          action={
+            <ToolbarGroup className="shrink-0">
+              <Button size="sm" variant="ghost" disabled={saving} onClick={discardPolicyDraft}>
+                <Icon icon={RotateCcw} />
+                {t("rules.page.discard")}
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={saving}
+                onClick={() => void handleApply()}
+              >
+                <Icon icon={Check} />
+                {saving ? t("rules.page.applying") : t("rules.page.apply")}
+              </Button>
+            </ToolbarGroup>
+          }
+        >
+          {t("rules.page.unsavedNotice")}
+        </InlineAlert>
+      )}
+
+      {runtimeError && (
+        <InlineAlert
+          variant="error"
+          action={
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={t("rules.page.dismissErrorAria")}
+              onClick={clearPolicyRuntimeError}
+            >
+              <Icon icon={X} />
+            </Button>
+          }
+        >
+          {t("rules.page.saveErrorPrefix")}
+          <Num className="break-all">{runtimeError.message}</Num>
+        </InlineAlert>
+      )}
+
+      {tab === "mine" ? (
+        <MyRulesEditor
+          activeProfileId={activeProfileId}
+          draftRules={policyDraft.rules}
+          policies={policyDraft.policies}
+          topology={topology}
+          diagnostics={diagnostics}
+          onDispatch={dispatchPolicyDraft}
+          onOpenPolicy={(id) => openPolicy(id)}
+          subscriptionCount={workspace.data?.subscriptionRules.length ?? null}
+          subscriptionError={Boolean(workspace.error)}
+          onOpenSubscription={() => setTab("subscription")}
+        />
+      ) : tab === "subscription" ? (
+        <SubscriptionRulesView
+          subscriptionRules={workspace.data?.subscriptionRules ?? []}
+          loading={workspace.loading}
+          error={workspace.error}
+          topology={topology}
+          onRetry={() => void refreshWorkspace()}
+        />
+      ) : (
+        <RuntimeRules
+          workspace={workspace}
+          runtime={runtime}
+          coreRunning={coreRunning}
+          mode={mode}
+          onRefresh={() => void refreshRuntime()}
+        />
+      )}
+    </PageContainer>
+  );
+}

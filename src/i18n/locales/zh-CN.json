@@ -1,0 +1,1905 @@
+{
+  "common": {
+    "language": {
+      "label": "界面语言",
+      "system": "跟随系统",
+      "zhCN": "简体中文",
+      "enUS": "English"
+    },
+    "time": {
+      "secondsAgo": "{{value}} 秒前",
+      "minutesAgo": "{{value}} 分钟前",
+      "hoursAgo": "{{value}} 小时前",
+      "daysAgo": "{{value}} 天前",
+      "daysDuration": "{{days}} 天 {{clock}}"
+    },
+    "errorBoundary": {
+      "title": "界面渲染出错",
+      "description": "当前页面发生错误，其余功能不受影响；重新加载界面即可恢复。",
+      "reload": "重新加载界面",
+      "copy": "复制诊断信息",
+      "copied": "已复制",
+      "copyFailed": "复制失败"
+    }
+  },
+  "nav": {
+    "dashboard": "概览",
+    "proxies": "代理",
+    "profiles": "订阅",
+    "connections": "连接",
+    "traffic": "流量",
+    "rules": "规则",
+    "logs": "日志",
+    "settings": "设置",
+    "expandSidebar": "展开侧边栏",
+    "collapseSidebar": "收起侧边栏",
+    "quickCommand": "快速命令",
+    "quickCommandTitle": "快速命令 (⌘K)",
+    "updateAvailable": "有可用更新",
+    "policies": "策略"
+  },
+  "settings": {
+    "pageTitle": "应用设置",
+    "appearance": {
+      "section": "外观",
+      "theme": {
+        "title": "主题",
+        "ariaLabel": "外观主题",
+        "options": {
+          "system": "跟随系统",
+          "light": "浅色",
+          "dark": "深色"
+        }
+      },
+      "traySpeed": {
+        "title": "托盘显示速率"
+      }
+    },
+    "general": {
+      "section": "常规与内核",
+      "autostart": {
+        "title": "开机自动启动"
+      },
+      "silentStart": {
+        "title": "静默启动"
+      },
+      "findProcessMode": {
+        "title": "进程识别模式",
+        "ariaLabel": "进程识别模式",
+        "options": {
+          "off": "关闭",
+          "strict": "按需",
+          "always": "始终"
+        }
+      },
+      "controllerAddr": "控制器地址",
+      "copyControllerAddr": "复制控制器地址",
+      "copiedControllerAddr": "已复制控制器地址",
+      "copyFailed": "复制失败"
+    },
+    "softwareUpdate": {
+      "section": "软件更新",
+      "currentVersion": "当前版本",
+      "status": {
+        "title": "更新状态",
+        "checking": "正在检查更新…",
+        "downloading": "正在下载更新…",
+        "installing": "正在安装更新…",
+        "restartRequired": "更新已安装，重启后生效",
+        "available": "发现新版本 v{{version}}",
+        "upToDate": "已是最新版本",
+        "notChecked": "尚未检查"
+      },
+      "lastChecked": "上次检查：{{time}}",
+      "releaseDate": "发布于 {{date}}",
+      "releaseNotes": "更新说明",
+      "actions": {
+        "title": "检查与安装",
+        "check": "检查更新",
+        "checking": "检查中…",
+        "install": "下载并安装",
+        "installing": "正在安装…",
+        "restart": "重启并更新"
+      },
+      "autoCheck": {
+        "title": "自动检查应用更新"
+      },
+      "interval": {
+        "title": "检查间隔",
+        "ariaLabel": "应用更新检查间隔"
+      }
+    },
+    "common": {
+      "cancel": "取消",
+      "save": "保存",
+      "close": "关闭",
+      "clear": "清空"
+    },
+    "intervals": {
+      "daily": "每天",
+      "everyTwoDays": "每 2 天",
+      "everyThreeDays": "每 3 天",
+      "weekly": "每周",
+      "everyHours": "每 {{hours}} 小时"
+    },
+    "effectiveConfig": {
+      "section": "生效配置",
+      "entryTitle": "配置差异",
+      "entrySummary": "{{rules}} 条规则",
+      "entrySummaryWithOverrides": "{{rules}} 条规则 · {{overridden}} 项覆写",
+      "subpage": {
+        "overviewSection": "概览",
+        "yamlSection": "生效 YAML"
+      },
+      "loadError": "无法读取生效配置",
+      "rules": {
+        "title": "规则",
+        "summary": "共 {{total}} 条（自定义 {{custom}} / 订阅 {{subscription}} / 隐式 {{implicit}} / 防泄露 {{guard}}）"
+      },
+      "overrides": {
+        "title": "自定义覆写",
+        "summary": "{{rules}} 条规则 · {{groups}} 个策略组"
+      },
+      "tun": {
+        "title": "TUN 参数",
+        "disabled": "未开启"
+      },
+      "fields": {
+        "title": "字段对比",
+        "key": "字段",
+        "effective": "生效值",
+        "profile": "订阅值",
+        "source": "来源",
+        "overridden": "已覆写",
+        "onlyOverridden": "只看已覆写",
+        "showAll": "显示全部",
+        "empty": "暂无覆写字段",
+        "groups": {
+          "general": "常规",
+          "tun": "TUN",
+          "dns": "DNS"
+        }
+      },
+      "sources": {
+        "appSetting": "应用设置",
+        "profile": "订阅",
+        "leakProtection": "防泄露保护",
+        "customOverride": "自定义覆写"
+      }
+    },
+    "dnsProtection": {
+      "section": "DNS 与防泄露",
+      "summary": {
+        "modeFakeIp": "Fake-IP",
+        "modeRedirHost": "Redir-Host",
+        "modeDisabled": "DNS 未启用",
+        "upstream": "上游解析器",
+        "loading": "正在读取生效 DNS…",
+        "loadError": "无法读取当前 DNS 配置",
+        "retry": "重试"
+      },
+      "protection": {
+        "title": "防泄露保护",
+        "offHint": "自动启用 TUN 全隧道并接管 DNS，拦截 QUIC、DoT 与已知 DoH 域名；可能影响依赖 UDP 或加密 DNS 的应用。",
+        "browserNote": "内核防护已自动配置；浏览器安全 DNS 与 WebRTC 仍需在浏览器侧关闭，可用下方自检确认。",
+        "strictTitle": "严格模式",
+        "strictHint": "额外拒绝 WebRTC 常用 STUN/TURN 端口，可能影响网页音视频会议；不能替代浏览器侧禁用非代理 UDP。",
+        "degradedHint": "保护尚未完全生效。请确认服务模式与内核正在运行；若刚开启，稍候会自动刷新。",
+        "statusLoading": "正在读取内核防护状态…",
+        "statusUnknown": "无法读取防护状态。请检查内核是否运行，或重新开启防泄露保护。",
+        "badge": {
+          "checking": "检查中…",
+          "active": "内核防护已生效",
+          "degraded": "保护未完全生效"
+        },
+        "checks": {
+          "core": "Mihomo 内核",
+          "tun": "TUN 全隧道",
+          "dns": "DNS 接管与加密上游",
+          "rules": "防泄露拦截规则"
+        },
+        "checkState": {
+          "ok": "已生效",
+          "missing": "未生效"
+        }
+      },
+      "policy": {
+        "title": "DNS 策略",
+        "leak_safe": "防泄露",
+        "custom": "自定义",
+        "profile": "跟随订阅",
+        "lockedHint": "防泄露保护已开启，DNS 策略锁定为防泄露加密 DNS。",
+        "tunOffHint": "TUN 未开启，DNS 策略不生效，当前跟随订阅配置。",
+        "warning": "自定义或跟随订阅可能降低 DNS 防泄露能力，请确认上游可信。"
+      },
+      "customNameservers": {
+        "title": "自定义加密 DNS 上游",
+        "hint": "每行填写一个，仅支持 https:// / tls:// / quic:// / h3://，最多 8 个。",
+        "count": "{{count}} / 8",
+        "invalid": "不支持的加密 DNS 条目：{{entries}}",
+        "tooMany": "最多只能填写 8 个上游",
+        "placeholder": "https://1.1.1.1/dns-query",
+        "save": "保存 DNS 上游",
+        "fallback": "自定义条目全部无效，已回退到防泄露加密 DNS。",
+        "rejected": "当前生效配置已忽略：{{entries}}"
+      },
+      "selfCheck": {
+        "title": "防泄露自检",
+        "run": "开始自检",
+        "running": "检测中…",
+        "emptyReport": "未返回防泄露自检报告",
+        "disclaimer": "将访问 ipleak.net、ipinfo.io 与 icanhazip.com；浏览器侧 WebRTC 与安全 DNS 需另行在无痕窗口确认。",
+        "openBrowser": "用浏览器打开 ipleak",
+        "openBrowserShort": "ipleak",
+        "staleBadge": "结果已过期",
+        "staleHint": "配置已变更，上次检测结果可能不再代表当前状态，建议重新检测。",
+        "goFix": "去修复",
+        "overall": {
+          "pass": "全部通过",
+          "warn": "有警告",
+          "fail": "发现风险",
+          "info": "未完成"
+        },
+        "status": {
+          "pass": "通过",
+          "warn": "警告",
+          "fail": "风险",
+          "info": "未检测"
+        },
+        "toast": {
+          "completed": "防泄露自检完成",
+          "failed": "防泄露自检失败",
+          "openFailed": "打开浏览器失败"
+        },
+        "generic": {
+          "pass": "该项检查通过。",
+          "warn": "该项检查未完全通过，请结合下方技术信息确认。",
+          "fail": "该项检查未通过，请按提示修复后重新检测。",
+          "info": "该项检测未执行。"
+        },
+        "items": {
+          "tunMode": {
+            "title": "TUN 接管",
+            "desc": {
+              "pass": "TUN 正在运行，系统流量由内核接管。",
+              "fail": "TUN 未开启或内核未运行，后续网络检测已跳过。"
+            }
+          },
+          "systemDns": {
+            "title": "系统 DNS 与 fake-IP",
+            "desc": {
+              "pass": "系统 DNS 已指向 TUN，随机域名解析得到 fake-IP。",
+              "fail": "系统解析没有得到 fake-IP，DNS 可能绕过 TUN。",
+              "warn": "无法确认系统解析结果，请稍后重试。"
+            }
+          },
+          "upstreamDns": {
+            "title": "Mihomo 上游 DNS",
+            "desc": {
+              "pass": "DNS 探针只看到代理出口或境外加密 DNS 解析器。",
+              "fail": "检测到本地或国内 DNS 解析器查询，存在 DNS 泄露。",
+              "warn": "DNS 探针未完成或发现未预期解析器，请检查配置后重试。"
+            }
+          },
+          "ipv4Exit": {
+            "title": "IPv4 出口",
+            "desc": {
+              "pass": "检测进程通过当前代理出口访问外部网络。",
+              "warn": "未获取到 IPv4 出口信息，请检查网络连接。"
+            }
+          },
+          "ipv6Leak": {
+            "title": "IPv6 泄露",
+            "desc": {
+              "pass": "未检测到 IPv6 直接出口，或 IPv6 出口与代理一致。",
+              "fail": "IPv6 出口与当前代理不一致，可能存在绕过。",
+              "warn": "检测到 IPv6 出口，但无法确认是否与代理一致，请用 ipleak 复核。"
+            }
+          }
+        }
+      },
+      "advanced": {
+        "showYaml": "查看生效 DNS YAML"
+      }
+    },
+    "network": {
+      "section": "代理与网络",
+      "systemProxy": {
+        "title": "系统代理",
+        "ariaLabel": "切换系统代理"
+      },
+      "tun": {
+        "title": "TUN 模式",
+        "unsupported": "当前平台暂不支持 TUN 服务模式（仅 macOS）。"
+      },
+      "service": {
+        "title": "服务模式",
+        "statusRunning": "运行中",
+        "statusInstalledNotRunning": "已安装未运行",
+        "statusNotInstalled": "未安装",
+        "statusOutdated": "版本不匹配，需重装",
+        "processing": "处理中…",
+        "uninstall": "卸载服务",
+        "authorizing": "授权中…",
+        "install": "安装服务",
+        "reinstall": "重装服务"
+      },
+      "allowLan": {
+        "title": "允许局域网连接"
+      },
+      "mixedPort": {
+        "title": "混合端口"
+      },
+      "bypass": {
+        "title": "代理绕过列表",
+        "ruleCount_one": "{{count}} 条规则",
+        "ruleCount_other": "{{count}} 条规则"
+      },
+      "confirmUninstall": {
+        "title": "卸载 macOS 服务模式？",
+        "description": "将移除 LaunchDaemon 后台特权服务；若当前已开启 TUN 模式，会自动切回普通用户模式。",
+        "confirm": "确认卸载"
+      }
+    },
+    "automation": {
+      "section": "自动化",
+      "autoTestOnStartup": {
+        "title": "启动时自动测速"
+      },
+      "autoTestOnEnter": {
+        "title": "进入代理页自动测速"
+      },
+      "autoSelectFastest": {
+        "title": "测速后自动选择最低延迟节点"
+      },
+      "scheduledTest": {
+        "title": "定时测速",
+        "ariaLabel": "定时测速间隔",
+        "options": {
+          "off": "关闭",
+          "every15Minutes": "每 15 分钟",
+          "every30Minutes": "每 30 分钟",
+          "hourly": "每小时",
+          "every2Hours": "每 2 小时"
+        }
+      },
+      "autoUpdateSubscriptions": {
+        "title": "自动更新订阅"
+      },
+      "subUpdateInterval": {
+        "title": "订阅更新间隔"
+      },
+      "coreAutoUpdate": {
+        "title": "自动更新 Mihomo 内核"
+      },
+      "coreUpdateInterval": {
+        "title": "内核更新间隔"
+      },
+      "version": {
+        "title": "内核版本"
+      },
+      "actions": {
+        "updating": "检查中…",
+        "updateCore": "检查更新",
+        "checkUpdates": "检查更新"
+      }
+    },
+    "geodata": {
+      "section": "Geo 数据",
+      "fileTitle": "{{label}} 数据库",
+      "missing": "缺失",
+      "optional": "按需下载",
+      "optionalHint": "使用 IP-ASN 规则时下载",
+      "updatedAt": "更新于 {{time}}",
+      "notDownloaded": "尚未下载",
+      "autoUpdate": {
+        "title": "自动更新 Geo 数据"
+      },
+      "interval": {
+        "title": "更新间隔",
+        "ariaLabel": "Geo 数据更新间隔"
+      },
+      "updateNow": {
+        "title": "立即更新"
+      },
+      "actions": {
+        "updating": "检查中…",
+        "update": "检查更新"
+      }
+    },
+    "logging": {
+      "section": "日志",
+      "cleared": "已清空全部日志",
+      "rotation": {
+        "title": "按日轮转",
+        "retention_one": "{{count}} 天",
+        "retention_other": "{{count}} 天"
+      },
+      "clearAll": {
+        "title": "清空全部日志",
+        "confirmTitle": "清空全部日志？",
+        "confirmDescription": "将删除应用保存的日志文件（含轮转文件），并清空当前视图。此操作不可撤销。",
+        "confirm": "确认清空"
+      },
+      "dialog": {
+        "title": "日志轮转与保留",
+        "description": "按本地日期每日轮转，每天一个日志文件，不限制单文件或总占用大小。超出保留天数的归档会在轮转或启动时自动删除。保存后立即生效；TUN 模式下会重启一次内核以应用新设置。",
+        "retentionDays": "保留天数",
+        "retentionError": "保留天数须为 1–365 的整数。",
+        "retentionDaysAriaLabel": "日志保留天数"
+      },
+      "level": {
+        "title": "内核日志级别",
+        "ariaLabel": "内核日志级别",
+        "options": {
+          "error": "错误",
+          "warning": "警告",
+          "info": "信息",
+          "debug": "调试"
+        }
+      }
+    },
+    "data": {
+      "section": "数据",
+      "clearStats": {
+        "title": "清空流量统计",
+        "cleared": "已清空流量统计",
+        "failed": "清空流量统计失败",
+        "confirmTitle": "清空流量统计？",
+        "confirmDescription": "将删除本机保存的全部每日统计、15 分钟走势与分布记录，不影响当前连接和代理设置。此操作不可撤销。",
+        "confirm": "确认清空"
+      }
+    },
+    "dialogs": {
+      "port": {
+        "title": "修改混合端口",
+        "invalidTitle": "端口号无效",
+        "invalidDescription": "请输入 1–65535 之间的整数端口。",
+        "label": "端口号",
+        "hint": "范围 1–65535；保存后自动重载内核以应用新端口。",
+        "ariaLabel": "混合端口"
+      },
+      "bypass": {
+        "title": "代理绕过列表",
+        "rulesLabel": "绕过规则",
+        "add": "添加规则",
+        "confirm": "确认第 {{index}} 条绕过规则",
+        "cancel": "取消编辑第 {{index}} 条绕过规则",
+        "empty": "暂无绕过规则，点击“添加规则”新增一条。",
+        "rulePlaceholder": "例如 127.0.0.1、*.local 或 192.168.0.0/16",
+        "ruleAriaLabel": "绕过规则 {{index}}",
+        "edit": "编辑第 {{index}} 条绕过规则",
+        "remove": "删除第 {{index}} 条绕过规则",
+        "hint": "支持通配符域名与 CIDR 网段，例如 127.0.0.1、*.local、192.168.0.0/16。"
+      }
+    },
+    "backup": {
+      "desktopOnly": "仅桌面端可用",
+      "tabs": {
+        "backup": "备份",
+        "restore": "恢复"
+      },
+      "backupBadge": {
+        "lastFailed": "上次失败",
+        "backedUp": "已备份",
+        "notBackedUp": "未备份",
+        "loading": "读取中"
+      },
+      "actions": {
+        "add": "新增",
+        "overwrite": "覆盖",
+        "skip": "跳过"
+      },
+      "modal": {
+        "closeLabel": "关闭备份设置"
+      },
+      "restoreConfirm": {
+        "title": "恢复这份快照？",
+        "confirm": "恢复",
+        "add_one": "将新增 {{count}} 个配置。失败时自动回滚。",
+        "add_other": "将新增 {{count}} 个配置。失败时自动回滚。",
+        "addWithSkipped_one": "将新增 {{count}} 个配置，跳过 {{skipped}} 个本机已有配置。失败时自动回滚。",
+        "addWithSkipped_other": "将新增 {{count}} 个配置，跳过 {{skipped}} 个本机已有配置。失败时自动回滚。",
+        "overwrite_one": "将写入 {{count}} 个配置（新增或覆盖）。失败时自动回滚。",
+        "overwrite_other": "将写入 {{count}} 个配置（新增或覆盖）。失败时自动回滚。",
+        "overwriteWithSkipped_one": "将写入 {{count}} 个配置（新增或覆盖），跳过 {{skipped}} 个本机已有配置。失败时自动回滚。",
+        "overwriteWithSkipped_other": "将写入 {{count}} 个配置（新增或覆盖），跳过 {{skipped}} 个本机已有配置。失败时自动回滚。"
+      },
+      "toast": {
+        "readConfigFailed": "读取设置失败",
+        "saveFailed": "保存失败",
+        "saved": "已保存",
+        "connectionSuccess": "连接成功",
+        "serverReachable": "服务器可访问",
+        "connectionFailed": "连接失败",
+        "backupComplete": "备份完成",
+        "backupFailed": "备份失败",
+        "previewFailed": "预览失败",
+        "restoreComplete": "恢复完成",
+        "restoreFailed": "恢复失败",
+        "backupPartial": "备份完成，{{count}} 个渠道失败"
+      },
+      "restoreResult": {
+        "summary_one": "已恢复 {{count}} 个配置，跳过 {{skipped}} 个",
+        "summary_other": "已恢复 {{count}} 个配置，跳过 {{skipped}} 个",
+        "summarySyntaxOnly_one": "已恢复 {{count}} 个配置，跳过 {{skipped}} 个 · 仅完成语法校验",
+        "summarySyntaxOnly_other": "已恢复 {{count}} 个配置，跳过 {{skipped}} 个 · 仅完成语法校验"
+      },
+      "backup": {
+        "autoBackup": {
+          "title": "自动备份"
+        },
+        "intervalLabel": "备份间隔",
+        "intervalAriaLabel": "自动备份间隔",
+        "keepSnapshots": "保留快照",
+        "keepSnapshotsAriaLabel": "远端保留的快照数量",
+        "keepSnapshotsOption_one": "{{count}} 份",
+        "keepSnapshotsOption_other": "{{count}} 份",
+        "statusTitle": "备份状态",
+        "backingUp": "备份中…",
+        "backupNow": "立即备份",
+        "neverBackedUp": "尚未备份",
+        "lastBackupAt": "上次备份 {{time}}",
+        "summary_one": "{{count}} 个配置 · {{size}}",
+        "summary_other": "{{count}} 个配置 · {{size}}",
+        "summaryWithPruned_one": "{{count}} 个配置 · {{size}} · {{pruned}}",
+        "summaryWithPruned_other": "{{count}} 个配置 · {{size}} · {{pruned}}",
+        "pruned_one": "清理 {{count}} 份旧备份",
+        "pruned_other": "清理 {{count}} 份旧备份",
+        "targetsHint": "备份会同步到所有已配置渠道。"
+      },
+      "channels": {
+        "add": "添加渠道",
+        "empty": "还没有备份渠道，点击右上角“添加渠道”创建。",
+        "back": "返回",
+        "newTitle": "新建渠道",
+        "nameLabel": "渠道名称",
+        "nameAriaLabel": "备份渠道名称",
+        "incomplete": "请填写必填项后再保存。",
+        "delete": "删除",
+        "deleteAriaLabel": "删除渠道 {{name}}",
+        "deleteConfirmTitle": "删除备份渠道？",
+        "deleteConfirmDescription": "将移除「{{name}}」的配置和已保存的密钥，不会删除远端已有的快照。",
+        "discardTitle": "放弃未保存的修改？",
+        "discardDescription": "当前渠道的修改尚未保存，离开后将丢失。",
+        "discardConfirm": "放弃修改",
+        "listTitle": "渠道列表",
+        "backupAria": "备份到 {{name}}"
+      },
+      "connection": {
+        "serverLabel": "服务器地址",
+        "serverHint": "远程地址必须使用 HTTPS（仅本机地址允许 HTTP）。",
+        "serverAriaLabel": "WebDAV 服务器地址",
+        "remoteDirLabel": "远端目录",
+        "remoteDirAriaLabel": "WebDAV 远端目录",
+        "usernameLabel": "用户名",
+        "usernameAriaLabel": "WebDAV 用户名",
+        "passwordLabel": "应用密码",
+        "passwordHint": "建议使用应用专用密码。",
+        "passwordAriaLabel": "WebDAV 应用密码",
+        "passwordSavedPlaceholder": "已保存，留空则保持不变",
+        "passwordPlaceholder": "应用密码",
+        "testing": "测试中…",
+        "test": "测试连接",
+        "saving": "保存中…",
+        "folder": {
+          "pathLabel": "备份文件夹",
+          "pathHint": "本地或同步盘目录（如 iCloud Drive、OneDrive、Dropbox）。同步时机由系统决定。",
+          "pathPlaceholder": "/Users/you/Library/Mobile Documents/com~apple~CloudDocs/Vanta Backups",
+          "pathAriaLabel": "备份文件夹路径",
+          "choose": "选择文件夹",
+          "chooseFailed": "选择文件夹失败",
+          "icloudPreset": "使用 iCloud Drive",
+          "icloudUnavailable": "未检测到 iCloud Drive，请先在系统设置中启用 iCloud 云盘。"
+        },
+        "s3": {
+          "endpointLabel": "Endpoint",
+          "endpointHint": "留空使用 AWS S3 默认地址；自定义端点默认使用 Path 寻址。",
+          "endpointAriaLabel": "S3 Endpoint",
+          "regionLabel": "区域（Region）",
+          "regionAriaLabel": "S3 区域",
+          "bucketLabel": "Bucket",
+          "bucketPlaceholder": "my-bucket",
+          "bucketAriaLabel": "S3 Bucket",
+          "prefixLabel": "前缀目录",
+          "prefixPlaceholder": "vanta-mihomo-backup",
+          "prefixAriaLabel": "S3 前缀目录",
+          "accessKeyIdLabel": "Access Key ID",
+          "accessKeyIdAriaLabel": "S3 Access Key ID",
+          "secretKeyLabel": "Secret Access Key",
+          "secretKeyAriaLabel": "S3 Secret Access Key",
+          "secretKeyHint": "密钥保存在系统钥匙串中。",
+          "secretKeySavedPlaceholder": "已保存，留空则保持不变",
+          "secretKeyPlaceholder": "Secret Access Key",
+          "addressingStyleLabel": "寻址方式",
+          "addressingStyleAriaLabel": "S3 寻址方式",
+          "addressingStyleAuto": "自动",
+          "addressingStylePath": "Path",
+          "addressingStyleVirtual": "Virtual-host"
+        },
+        "gdrive": {
+          "notConnected": "尚未连接",
+          "connectedAs": "已连接：{{email}}",
+          "signIn": "连接 Google 账号",
+          "reauth": "重新授权",
+          "signingIn": "等待浏览器授权…",
+          "signInHint": "将打开浏览器完成 Google 账号授权，仅可访问本应用创建的备份文件。",
+          "folderIdLabel": "备份目录 ID",
+          "folderIdPlaceholder": "留空使用默认的 Vanta Backup 目录",
+          "folderIdHint": "可从 Google Drive 文件夹网址中复制；留空时自动在「我的云端硬盘」创建 Vanta Backup 文件夹。自定义目录需对本应用可见（仅申请 drive.file 权限）。",
+          "folderIdAriaLabel": "Google Drive 备份目录 ID",
+          "advanced": "高级选项",
+          "clientIdLabel": "OAuth Client ID",
+          "clientIdHint": "留空使用内置客户端；也可填写自备的桌面应用类型 OAuth 客户端。",
+          "clientIdAriaLabel": "Google OAuth Client ID",
+          "clientSecretLabel": "OAuth Client Secret",
+          "clientSecretHint": "使用自备客户端时填写；重新授权时需重新填写。",
+          "clientSecretAriaLabel": "Google OAuth Client Secret",
+          "clientSecretRequired": "使用自备 Client ID 时请填写对应的 OAuth Client Secret",
+          "clientSecretPlaceholder": "Client Secret"
+        }
+      },
+      "restore": {
+        "refreshing": "读取中…",
+        "refresh": "刷新",
+        "loading": "读取中…",
+        "retry": "重试",
+        "empty": "暂无快照",
+        "currentDevice": "本设备",
+        "otherDevice": "设备 {{id}}",
+        "overwriteTitle": "覆盖已有配置",
+        "previewLoading": "读取中…",
+        "preview": "预览恢复",
+        "previewHint": "仅预览，不修改本地配置。",
+        "summary": "将恢复 {{applied}} 个配置，跳过 {{skipped}} 个；不包含应用设置。",
+        "typeRemote": "远程订阅",
+        "typeLocal": "本地配置",
+        "hasOverrides": "含覆写",
+        "confirm": "确认恢复",
+        "sourceChannelLabel": "来源渠道",
+        "sourceChannelHint": "仅从所选渠道读取快照。",
+        "noChannels": "还没有可用的备份渠道，请先在“渠道”中配置。",
+        "channelNotConfigured": "当前渠道尚未配置完整，无法读取快照。",
+        "allSkipped": "所有配置都已存在并被跳过。如需覆盖，请开启“覆盖已有配置”后重新预览。",
+        "noProfiles": "该快照里没有可恢复的配置。"
+      },
+      "rowTitle": "备份与恢复",
+      "backends": {
+        "webdav": "WebDAV",
+        "folder": "文件夹",
+        "s3": "S3 兼容",
+        "gdrive": "Google Drive"
+      },
+      "backendSelectorAriaLabel": "备份存储后端",
+      "lastRestore": "上次恢复：{{time}}",
+      "lastRestoreWithChannel": "上次恢复：{{channel}} · {{time}}"
+    }
+  },
+  "dashboard": {
+    "missingBinary": {
+      "description": "未找到 Mihomo 内核文件。应用会自动从 GitHub 下载（需要联网）；下载失败时请检查网络后重试。",
+      "retry": "重新下载并启动"
+    },
+    "coreStopped": {
+      "title": "内核未运行",
+      "description": "启动 Mihomo 内核后才会开始转发流量。",
+      "start": "启动内核"
+    },
+    "profile": {
+      "section": "配置",
+      "empty": "未导入配置",
+      "composedTitle": "已合成 {{count}} 个订阅"
+    },
+    "controls": {
+      "section": "连接控制",
+      "proxyMode": {
+        "label": "代理模式"
+      },
+      "systemProxy": {
+        "label": "系统代理"
+      },
+      "tun": {
+        "label": "TUN 模式",
+        "waitingAuth": "正在等待系统授权",
+        "installService": "首次开启需安装系统服务",
+        "toggleLabel": "切换 TUN 模式"
+      }
+    },
+    "core": {
+      "title": "Mihomo 内核",
+      "running": "运行中",
+      "restart": "重启",
+      "stop": "停止",
+      "expandDetails": "展开内核详情",
+      "collapseDetails": "收起内核详情",
+      "version": "版本",
+      "uptime": "运行时间",
+      "startedAt": "启动时间",
+      "controller": "控制器",
+      "mixedPort": "混合端口",
+      "memory": "内存",
+      "memoryChart": {
+        "label": "内存占用曲线",
+        "pending": "等待采样…",
+        "legend": "内存占用",
+        "idleHint": "悬停查看各时刻内存",
+        "readout": "{{time}} · {{value}}",
+        "tooltip": "{{time}} · 内存 {{value}}",
+        "pointAria": "{{time}}：内存 {{value}}",
+        "ago60s": "60 秒前",
+        "ago30s": "30 秒前",
+        "now": "现在"
+      },
+      "uptimeTooltip": "内核启动于 {{time}}",
+      "stopConfirm": {
+        "title": "停止 Mihomo 内核？",
+        "description": "停止后所有代理转发将立即中断。若系统代理仍开启，请先关闭它，或在停止后重新启动内核。",
+        "confirm": "确认停止"
+      },
+      "restartConfirm": {
+        "title": "重启 Mihomo 内核？",
+        "description": "重启期间当前所有代理连接会短暂中断，随后自动恢复。",
+        "confirm": "确认重启"
+      },
+      "stopped": "未运行"
+    },
+    "proxyModes": {
+      "rule": "规则",
+      "global": "全局",
+      "direct": "直连"
+    },
+    "hero": {
+      "sectionLabel": "当前出口与实时流量",
+      "currentExit": "当前出口",
+      "noProxyExit": "暂无代理出口",
+      "noActiveConnections": "暂无活跃连接",
+      "timeout": "超时",
+      "proxyBypassed": "系统代理与 TUN 均未开启，当前流量不经过代理。",
+      "totalDown": "累计 ↓",
+      "totalUp": "累计 ↑",
+      "uptime": "已运行",
+      "activeConnections": "活跃连接"
+    },
+    "traffic": {
+      "download": "下载",
+      "upload": "上传",
+      "peak": "峰值",
+      "idleHint": "悬停查看 60 秒内明细",
+      "ago60s": "60 秒前",
+      "ago30s": "30 秒前",
+      "now": "现在"
+    }
+  },
+  "profiles": {
+    "pageTitle": "订阅配置",
+    "composition": {
+      "modeFull": "完整",
+      "modeNodesOnly": "仅节点",
+      "toggleModeTitle": "切换订阅参与模式（完整规则 / 仅节点）",
+      "moveUpAria": "提高 {{name}} 优先级",
+      "moveDownAria": "降低 {{name}} 优先级",
+      "summaryLine": "{{sources}} 个订阅 · {{proxies}} 节点 · {{groups}} 策略组 · {{rules}} 规则",
+      "renamedCount": "{{count}} 个重名项已自动重命名",
+      "multiFullWarning": "已启用多个「完整」订阅：规则按优先级自上而下匹配，高优先级源的宽泛规则会先于后续源生效。"
+    },
+    "actions": {
+      "add": "添加配置",
+      "cancel": "取消",
+      "close": "关闭",
+      "save": "保存",
+      "saving": "保存中…",
+      "delete": "删除配置",
+      "refresh": "更新订阅",
+      "refreshAria": "更新订阅 {{name}}",
+      "more": "更多操作",
+      "moreAria": "{{name}} 的更多操作",
+      "copyUrl": "复制订阅链接",
+      "saveLocalCopy": "另存为本地副本",
+      "editMeta": "编辑名称与链接",
+      "rename": "重命名配置",
+      "viewYaml": "查看原 YAML",
+      "editYaml": "编辑 YAML",
+      "exportYaml": "导出 YAML 文件"
+    },
+    "filters": {
+      "ariaLabel": "配置筛选",
+      "all": "全部 ({{total}})",
+      "remote": "远程 ({{total}})",
+      "local": "本地 ({{total}})"
+    },
+    "refreshAll": {
+      "label": "更新全部远程",
+      "refreshing": "正在更新全部…"
+    },
+    "empty": {
+      "all": "暂无配置，点击右上角按钮添加远程订阅或本地 YAML",
+      "remote": "暂无远程订阅",
+      "local": "暂无本地配置"
+    },
+    "badges": {
+      "remote": "远程",
+      "local": "本地"
+    },
+    "row": {
+      "expireSummary": "到期 <date>{{date}}</date> · 剩余 <days>{{days}}</days> 天",
+      "noUrl": "未提供订阅地址",
+      "remoteSubscription": "远程订阅",
+      "localYaml": "本地 YAML 配置",
+      "activeAria": "当前配置 {{name}}",
+      "activateAria": "启用配置 {{name}}",
+      "usageAria": "订阅流量使用量",
+      "nodeRuleSummary": "{{nodes}} 个节点 · {{rules}} 条规则"
+    },
+    "toasts": {
+      "copiedUrl": "已复制订阅链接",
+      "copyFailed": "复制失败",
+      "exportedYaml": "已导出 YAML 文件",
+      "exportFailed": "导出失败"
+    },
+    "delete": {
+      "title": "删除配置「{{name}}」？",
+      "activeDescription": "该配置正在使用中，删除后将自动切换到其他配置并重新加载内核。此操作不可撤销。",
+      "description": "删除后将永久移除本地保存的配置文件，此操作不可撤销。",
+      "confirm": "确认删除"
+    },
+    "defaults": {
+      "remoteName": "远程订阅",
+      "localName": "本地配置 {{number}}"
+    },
+    "errors": {
+      "fetchFailed": "拉取订阅失败，请检查链接或网络连接。",
+      "yamlInvalid": "YAML 格式校验失败",
+      "saveFailed": "保存失败",
+      "fileReadFailed": "读取本地文件失败"
+    },
+    "add": {
+      "title": "添加配置",
+      "sourceAria": "配置来源",
+      "remoteTab": "远程订阅链接",
+      "localTab": "本地文件 / YAML",
+      "fetching": "正在拉取…",
+      "validatingCreate": "校验并创建…",
+      "fetchAndImport": "拉取并导入",
+      "validateAndCreate": "校验并创建"
+    },
+    "meta": {
+      "remoteTitle": "编辑订阅信息",
+      "localTitle": "重命名本地配置"
+    },
+    "fields": {
+      "displayName": "显示名称",
+      "url": "订阅链接",
+      "nameOptional": "名称（选填）",
+      "namePlaceholder": "留空则自动使用订阅域名",
+      "profileName": "配置名称",
+      "yamlContent": "YAML 内容",
+      "headers": "自定义请求头（选填）",
+      "headersPlaceholder": "Authorization: Bearer ...",
+      "headersHint": "每行一个 Header-Name: value，用于需要 token 鉴权的订阅源；随订阅元数据保存（含备份）。"
+    },
+    "local": {
+      "importFile": "导入 .yaml 文件"
+    },
+    "yaml": {
+      "viewTitle": "查看原 YAML",
+      "editTitle": "编辑 YAML",
+      "viewTitleWithName": "查看原 YAML · {{name}}",
+      "editTitleWithName": "编辑 YAML · {{name}}",
+      "readOnly": "只读",
+      "readOnlyDescription": "远程订阅的原始文件为只读。如需修改，请在「分流规则」或「代理节点」中配置该订阅的自定义项，或点击「另存为本地副本」。",
+      "validatingSave": "校验并保存中…",
+      "validateAndSave": "校验并保存"
+    },
+    "targetRepair": {
+      "title": "策略引用已失效",
+      "description": "此操作会使部分规则或自定义策略组引用的订阅策略失效。可以将受影响的目标改为默认出口并继续，或先到规则页修改。",
+      "confirm": "改为默认出口并继续",
+      "editTargets": "去修改规则目标"
+    }
+  },
+  "proxies": {
+    "pageTitle": "代理节点",
+    "modeAriaLabel": "代理模式",
+    "customGroups": "自定义策略组",
+    "searchAriaLabel": "搜索节点",
+    "searchPlaceholder": "搜索节点名称（如香港 / 硅谷 / IPLC）…",
+    "hideTimeout": "隐藏超时节点",
+    "sort": {
+      "default": "默认排序",
+      "delay": "按延迟",
+      "name": "按名称"
+    },
+    "empty": {
+      "noGroups": "当前配置暂无可展示的策略组",
+      "coreStopped": "Mihomo 内核未运行，请先启动内核。",
+      "noRuleTargets": "当前没有规则指向任何策略组；可在「路由诊断」查看未接入的策略组。",
+      "noSearchResults": "没有匹配的策略组或节点"
+    },
+    "summary": {
+      "defaultExit": "默认出口",
+      "globalExit": "全局出口"
+    },
+    "sections": {
+      "subgroups": "子策略组 / 节点池"
+    },
+    "diagnostics": {
+      "button": "路由诊断",
+      "title": "路由诊断",
+      "subtitle": "查看未接入策略组、规则分布与自动测速组策略",
+      "closeLabel": "关闭路由诊断",
+      "noOrphans": "所有策略组均已被规则或父级组引用。",
+      "ruleDistributionTitle": "入口组规则分布",
+      "noRuleDistribution": "暂无直接命中策略组的规则。",
+      "autoGroupsTitle": "自动策略组说明",
+      "noAutoGroups": "当前配置没有自动选择类策略组。"
+    },
+    "directModeNotice": "当前处于 <strong>直连模式 (Direct)</strong>，所有流量将绕过代理节点直接发出。",
+    "actions": {
+      "testLatency": "测速",
+      "timeout": "超时"
+    },
+    "group": {
+      "kind": "策略组 · {{type}}",
+      "ruleCount_one": "{{count}} 条规则",
+      "ruleCount_other": "{{count}} 条规则",
+      "activeConnections_one": "{{count}} 条活跃连接",
+      "activeConnections_other": "{{count}} 条活跃连接",
+      "nodeCount_one": "{{count}} 个节点",
+      "nodeCount_other": "{{count}} 个节点",
+      "testLatencyTitle": "测试整组延迟",
+      "currentLeaf": "当前 → {{leaf}}",
+      "currentThrough": "{{selected}} → {{leaf}}",
+      "jumpToGroupAria": "跳转到策略组 {{name}}",
+      "jumpToGroupTitle": "定位并展开目标策略组"
+    },
+    "route": {
+      "active": "当前生效",
+      "unselected": "未选择"
+    },
+    "urlTest": {
+      "autoSelect": "自动选择",
+      "autoSelectDescription": "按测速延迟自动选择最快可用节点，成员仅供查看。",
+      "pinFailed": "固定失效",
+      "pinFailedDescription": "固定节点 {{fixed}} 不可用，当前已回退到 {{current}}。",
+      "pinned": "已固定",
+      "pinnedDescription": "固定为 {{fixed}}（节点异常时自动回退）。"
+    },
+    "member": {
+      "selectionEffective": "当前生效的节点",
+      "selectionCandidate": "组内候选（当前未生效）",
+      "selectionAuto": "当前自动选择的节点",
+      "effective": "生效",
+      "candidate": "组内候选",
+      "selectNodeAria": "选择节点 {{name}}",
+      "testNodeAria": "测试 {{name}} 的延迟",
+      "testNodeTitle": "点击单独测速"
+    },
+    "nested": {
+      "selectGroupAria": "选择策略组 {{name}}",
+      "inUse": "当前启用",
+      "standby": "待命",
+      "expandAria": "展开策略组 {{name}}",
+      "collapseAria": "收起策略组 {{name}}",
+      "expandTitle": "展开成员",
+      "collapseTitle": "收起成员"
+    },
+    "orphans": {
+      "title": "未接入的策略组",
+      "description": "没有被规则或其他策略组引用，因此不参与分流。可在「我的规则」中添加指向它的规则。",
+      "current": "当前：{{current}}",
+      "badge": "未接入"
+    }
+  },
+  "connections": {
+    "pageTitle": "连接监控",
+    "disconnectAll": "断开全部 ({{count}})",
+    "tabsAriaLabel": "连接列表",
+    "tab": {
+      "active": "活跃连接 ({{count}})",
+      "closed": "已关闭 ({{count}})"
+    },
+    "view": {
+      "ariaLabel": "连接视图",
+      "list": "列表",
+      "flow": "流向"
+    },
+    "flow": {
+      "openSettings": "前往设置",
+      "processHint": "进程识别模式不是「始终」，入口无法按应用拆分，已合并为一项。将「设置 → 通用 → 进程识别模式」改为「始终」后可按应用查看流向。",
+      "noActive": "暂无活跃连接",
+      "unknownProcess": "未知进程",
+      "connectionCount": "{{count}} 条连接",
+      "nodeAria": "{{name}}：下载 {{down}}，上传 {{up}}",
+      "columns": {
+        "ingress": "入口 · 来源",
+        "core": "核心",
+        "rules": "命中规则",
+        "egress": "出口 · 节点"
+      },
+      "ruleEgressKicker": "规则 → 出口",
+      "hub": {
+        "kicker": "CORE",
+        "title": "Mihomo",
+        "sub": "规则分流",
+        "download": "下载",
+        "upload": "上传"
+      },
+      "openConnections": "查看该节点的连接",
+      "dockAria": "节点连接",
+      "dockHint": "悬停节点或链路查看速率 · 点击节点查看该节点的连接",
+      "collapseDock": "收起连接面板",
+      "expandDock": "展开连接面板",
+      "closePanel": "关闭节点连接",
+      "backToNode": "返回 {{name}}",
+      "fullDetail": "完整详情",
+      "established": "建立于 {{ago}}",
+      "hopNode": "出口 · 节点",
+      "hopGroup": "策略组",
+      "hopBlocked": "拦截 · 丢弃"
+    },
+    "filterAriaLabel": "筛选连接",
+    "filterPlaceholder": "筛选域名、规则或出口节点…",
+    "sortAriaLabel": "连接排序方式",
+    "sort": {
+      "default": "默认排序",
+      "speed": "按实时速率",
+      "total": "按累计流量"
+    },
+    "columns": {
+      "host": "目标主机",
+      "protocol": "协议",
+      "rule": "命中规则",
+      "chain": "代理链",
+      "speed": "实时速率",
+      "traffic": "累计流量"
+    },
+    "empty": "暂无匹配的连接记录",
+    "viewDetailAria": "查看 {{host}} 的连接详情",
+    "disconnectTitle": "断开连接",
+    "disconnectAria": "断开 {{host}} 的连接",
+    "disconnectAllConfirm": {
+      "title_one": "断开全部 {{count}} 条活跃连接？",
+      "title_other": "断开全部 {{count}} 条活跃连接？",
+      "description": "所有正在进行的下载、长连接或终端会话将被强制中断。",
+      "confirm": "确认断开"
+    },
+    "detail": {
+      "title": "连接详情",
+      "ariaLabel": "连接详情",
+      "closeLabel": "关闭连接详情",
+      "fields": {
+        "host": "目标主机",
+        "source": "源地址",
+        "destinationIp": "目标 IP",
+        "protocol": "协议类型",
+        "rule": "命中规则",
+        "chain": "代理链路",
+        "process": "应用进程",
+        "traffic": "累计上传 / 下载",
+        "established": "建立时间"
+      },
+      "addRule": "添加规则",
+      "addRuleHint": "根据此连接的目标、进程或 IP 生成规则；仅对后续连接生效，保存后会自动实测内核是否按新规则命中。",
+      "makeRule": "按{{field}}生成规则",
+      "verify": {
+        "title": "生效校验",
+        "running": "正在通过内核探测新连接…",
+        "retry": "重新校验",
+        "undo": "撤销规则",
+        "verified": "规则已生效（第 {{position}} 条）· {{ms}}ms",
+        "loaded": "规则已加载到内核（第 {{position}} 条）",
+        "notObserved": "规则已加载（第 {{position}} 条），但未观测到新连接",
+        "notObservedHint": "目标不可达，或规则直接拒绝（如 REJECT）时不会出现在连接表中。",
+        "notLoaded": "内核运行时规则表中未找到该规则，可能尚未生效",
+        "mismatched": "实际命中 {{rule}}，不是刚添加的规则",
+        "unavailable": "核心未运行或无法连接内核，暂时无法校验",
+        "failed": "校验失败：{{error}}",
+        "noReport": "仅桌面端可校验规则是否生效",
+        "chain": "实际链路：{{chain}}",
+        "closed": "已关闭 {{count}} 条旧连接"
+      }
+    }
+  },
+  "rules": {
+    "page": {
+      "title": "分流规则",
+      "noActiveProfile": "尚未启用配置",
+      "tabs": {
+        "ariaLabel": "规则视图",
+        "mine": "我的规则",
+        "subscription": "订阅规则",
+        "runtime": "运行规则"
+      },
+      "unsavedNotice": "有未保存的更改。运行时仍使用已保存的规则。",
+      "discard": "放弃",
+      "apply": "保存并应用",
+      "applying": "校验并重载中…",
+      "dismissErrorAria": "关闭错误提示",
+      "saveErrorPrefix": "保存失败，配置未更改："
+    },
+    "columns": {
+      "source": "来源",
+      "rule": "规则",
+      "target": "策略"
+    },
+    "test": {
+      "title": "规则测试",
+      "subtitle": "基于当前草稿规则在本地求值",
+      "open": "测试规则",
+      "placeholder": "输入域名、URL 或 IP，查看命中的规则",
+      "action": "测试",
+      "testing": "测试中…",
+      "targetLabel": "出口",
+      "matchPosition": "命中第 {{position}} 条",
+      "noMatch": "未命中任何可本地求值的规则",
+      "approximate_one": "前面有 {{count}} 条规则（GEOIP/GEOSITE/RULE-SET 等）无法本地求值，结果可能不准确。",
+      "approximate_other": "前面有 {{count}} 条规则（GEOIP/GEOSITE/RULE-SET 等）无法本地求值，结果可能不准确。",
+      "unavailable": "仅桌面端可用",
+      "error": "规则测试失败：{{error}}"
+    },
+    "common": {
+      "unknown": "未知",
+      "notLoaded": "尚未加载"
+    },
+    "errors": {
+      "runtimeUnavailable": "无法读取运行时规则",
+      "workspaceUnavailable": "无法读取规则工作区"
+    },
+    "addRule": {
+      "ariaLabel": "添加规则",
+      "title": "添加规则",
+      "modifyTitle": "修改规则",
+      "modeAriaLabel": "添加规则方式",
+      "mode": {
+        "builder": "快捷构造",
+        "raw": "整行输入"
+      },
+      "priorityHint": "优先级高于配置规则",
+      "modifyHint": "修改已有规则并保留原顺序",
+      "candidateLabel": "匹配依据",
+      "candidateCustom": "自定义",
+      "candidates": {
+        "domainSuffix": "此域名及所有子域名",
+        "rootDomain": "主域名及所有子域名",
+        "domain": "仅此域名",
+        "processPath": "应用完整路径",
+        "process": "应用进程名",
+        "destinationIp": "目标 IP",
+        "sourceIp": "源 IP"
+      },
+      "typeLabel": "规则类型",
+      "targetLabel": "策略",
+      "targetAriaLabel": "目标策略",
+      "targetPlaceholder": "请选择策略",
+      "payloadLabel": "匹配内容",
+      "payloadPlaceholder": "如 openai.com 或 1.2.3.0/24",
+      "extraLabel": "附加参数（可选）",
+      "extraPlaceholder": "如 no-resolve",
+      "rawLabel": "规则行",
+      "rawHint": "支持任意 Mihomo 语法，包括逻辑规则、RULE-SET 和 no-resolve。",
+      "closeExistingLabel": "同时断开该主机的现有连接",
+      "closeExistingHint": "关闭后立即验证新规则；不关闭时已有连接仍走旧规则，只验证之后新建的连接。",
+      "noteLabel": "备注（可选）",
+      "notePlaceholder": "为什么添加这条规则，仅本地显示",
+      "cancel": "取消",
+      "submit": "添加规则",
+      "saveModify": "保存修改",
+      "errors": {
+        "unsupportedChars": "匹配内容和策略不能包含逗号或换行",
+        "invalidCidr": "请输入有效的 CIDR 网段（IPv4 前缀 0–32，IPv6 前缀 0–128）",
+        "invalidDomain": "请输入有效的域名",
+        "rawInvalid": "请输入完整的 Mihomo 规则行"
+      },
+      "preflight": {
+        "checking": "正在本地预演规则…",
+        "shadowed": "会被第 {{position}} 条 {{rule}} 优先命中，新规则不会生效",
+        "approximate_one": "前面有 {{count}} 条规则无法本地求值，预演结果可能不准确",
+        "approximate_other": "前面有 {{count}} 条规则无法本地求值，预演结果可能不准确",
+        "unverifiable": "无法用该输入预演此规则，保存后将在运行时实测",
+        "position": "将生效为第 {{position}} 条规则",
+        "runtimeOnly": "此类型无法本地预演，保存后会自动在运行时实测"
+      },
+      "typeGroups": {
+        "domain": "域名",
+        "ip": "IP 与地理位置",
+        "process": "进程 / 端口 / 网络",
+        "ruleSet": "规则集"
+      }
+    },
+    "myRules": {
+      "title": "我的规则",
+      "beforeSubscription": "排在配置规则之前",
+      "add": "添加规则",
+      "searchAriaLabel": "搜索我的规则",
+      "searchPlaceholder": "搜索我的规则",
+      "noProfile": "请先在「订阅」页添加并启用配置，再添加自定义规则。",
+      "empty": "还没有自定义规则。",
+      "noMatch": "没有匹配的规则。",
+      "toggleLabel": "启用规则",
+      "editLineTitle": "点击编辑规则行",
+      "editNoteTitle": "点击编辑规则备注",
+      "confirmEdit": "确认编辑",
+      "cancelEdit": "取消编辑",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "edit": "编辑",
+      "delete": "删除",
+      "subscription": {
+        "error": "配置规则暂时无法读取。",
+        "loading": "正在读取配置规则…",
+        "count_one": "当前配置另有 {{count}} 条只读规则，排在自定义规则之后。",
+        "count_other": "当前配置另有 {{count}} 条只读规则，排在自定义规则之后。",
+        "view": "查看配置规则"
+      }
+    },
+    "runtime": {
+      "title": "运行时规则",
+      "searchAriaLabel": "搜索运行时规则",
+      "searchPlaceholder": "搜索类型、内容或策略",
+      "filterAriaLabel": "筛选运行时规则来源",
+      "filter": {
+        "all": "全部来源"
+      },
+      "sources": {
+        "custom": "我的规则",
+        "subscription": "订阅",
+        "implicit": "默认",
+        "guard": "防泄露保护",
+        "unknown": "未归属"
+      },
+      "refreshAriaLabel": "刷新运行时规则",
+      "refreshTitle": "刷新",
+      "hitCount": "命中 {{formatted}}",
+      "summary": {
+        "loading": "读取中…",
+        "applied": "已生效",
+        "loaded": "已加载",
+        "count_one": "{{count}} 条",
+        "count_other": "{{count}} 条",
+        "fetchedAt": "读取于 {{time}}"
+      },
+      "modeWarning": "当前为{{mode}}模式，规则已加载，但不会参与分流。",
+      "modes": {
+        "global": "全局",
+        "direct": "直连"
+      },
+      "errors": {
+        "runtime": "无法读取运行时规则：{{error}}",
+        "provider": "无法读取规则集状态：{{error}}",
+        "workspace": "无法核验规则来源：{{error}}"
+      },
+      "coreStopped": {
+        "title": "内核未运行，无法读取运行时规则",
+        "description": "启动内核后可在这里核对实际加载顺序。"
+      },
+      "retryHint": "刷新后重试；错误详情见上方。",
+      "loading": "正在读取运行时规则…",
+      "preparing": "正在准备运行时规则…",
+      "empty": {
+        "noRules": "内核没有返回任何运行时规则。",
+        "noMatch": "没有匹配的运行时规则。"
+      },
+      "viewProviderAria": "查看规则集 {{name}}",
+      "providerStatus": {
+        "unavailable": "规则集状态暂不可用",
+        "notFound": "未找到对应规则集",
+        "count_one": "{{formatted}} 条",
+        "count_other": "{{formatted}} 条",
+        "countUpdated_one": "{{formatted}} 条 · 更新于 {{time}}",
+        "countUpdated_other": "{{formatted}} 条 · 更新于 {{time}}"
+      },
+      "mismatch": {
+        "title": "部分运行时规则与已保存配置不一致",
+        "body": "差异：{{differences}}。仅内容匹配的规则会标注来源。",
+        "unknown_one": "{{count}} 条运行时规则未匹配",
+        "unknown_other": "{{count}} 条运行时规则未匹配",
+        "missing_one": "{{count}} 条预期规则未匹配",
+        "missing_other": "{{count}} 条预期规则未匹配",
+        "separator": "，"
+      },
+      "takenOver": "已接管"
+    },
+    "providerDrawer": {
+      "ariaLabel": "规则集 {{name}}",
+      "title": "规则集",
+      "closeLabel": "关闭规则集详情",
+      "unavailable": "规则集状态读取失败，无法确认该规则集是否已加载。",
+      "missing": "内核当前没有返回该规则集的状态。它可能尚未加载，或规则定义中没有建立对应的规则集提供者。",
+      "fields": {
+        "ruleCount": "规则数",
+        "behavior": "行为",
+        "format": "格式",
+        "vehicleType": "提供方式",
+        "updatedAt": "更新时间"
+      },
+      "updatedAtValue": "{{date}}（{{relative}}）",
+      "entries": "规则条目",
+      "entryCount_one": "{{formatted}} 条",
+      "entryCount_other": "{{formatted}} 条",
+      "empty": "这个内联规则集没有条目。",
+      "previewLimit": "仅显示前 {{limit}} 条，共 {{total}} 条。",
+      "externalOnly": "通过外部控制器只能获取远程或文件规则集已加载的规则数与更新时间，无法查看具体条目。此处不会重新下载，以免把规则定义误当成内核实际加载的内容。",
+      "fetchedAt": "规则集状态读取于 {{time}}"
+    },
+    "subscription": {
+      "title": "订阅规则",
+      "readOnly": "只读",
+      "loading": "读取中…",
+      "loadingRules": "正在读取订阅规则…",
+      "filteredCount_one": "{{visible}} / {{total}} 条",
+      "filteredCount_other": "{{visible}} / {{total}} 条",
+      "count_one": "{{count}} 条",
+      "count_other": "{{count}} 条",
+      "searchAriaLabel": "搜索订阅规则",
+      "searchPlaceholder": "搜索规则类型、内容或策略",
+      "sourceFilterAriaLabel": "按订阅筛选规则",
+      "allSources": "全部订阅 · {{count}}",
+      "syntheticSource": "合成规则",
+      "filterAriaLabel": "筛选订阅规则类型",
+      "allTypes": "全部类型 · {{count}}",
+      "error": "无法读取订阅规则：{{error}}",
+      "retry": "重试",
+      "empty": "当前订阅没有规则",
+      "noMatch": "没有匹配的订阅规则",
+      "takenOver": "已接管"
+    },
+    "targetSelect": {
+      "ariaLabel": "目标策略",
+      "fixed": "固定目标",
+      "mainGroup": "默认出口",
+      "reject": "拦截",
+      "profileDefaults": "订阅默认出口",
+      "profileGroups": "订阅策略组",
+      "customGroups": "自定义策略组",
+      "unresolved": "未解析",
+      "unresolvedHint": "目标无法解析，请重新选择"
+    }
+  },
+  "proxyModes": {
+    "rule": "规则",
+    "global": "全局",
+    "direct": "直连"
+  },
+  "app": {
+    "tray": {
+      "copiedEnvTitle": "已复制终端代理环境变量",
+      "copiedEnvDescription": "可在终端直接粘贴执行",
+      "actionFailedTitle": "托盘操作失败"
+    }
+  },
+  "ui": {
+    "close": "关闭",
+    "confirm": "确认",
+    "cancel": "取消",
+    "processing": "处理中…",
+    "dismissToast": "关闭提示",
+    "clearInput": "清空输入",
+    "datePicker": {
+      "selectDate": "选择日期",
+      "triggerLabel": "{{label}}：{{date}}",
+      "previousMonth": "上个月",
+      "nextMonth": "下个月",
+      "weekdays": {
+        "sun": "日",
+        "mon": "一",
+        "tue": "二",
+        "wed": "三",
+        "thu": "四",
+        "fri": "五",
+        "sat": "六"
+      },
+      "dayAriaLabel": "{{date}}{{today}}",
+      "todaySuffix": "（今天）"
+    }
+  },
+  "commandPalette": {
+    "nav": {
+      "dashboard": "前往概览",
+      "proxies": "前往代理节点",
+      "profiles": "前往订阅配置",
+      "connections": "前往连接监控",
+      "traffic": "前往流量统计",
+      "rules": "前往分流规则",
+      "logs": "前往实时日志",
+      "settings": "前往应用设置",
+      "policies": "前往策略"
+    },
+    "checkAppUpdate": "检查应用更新",
+    "groups": {
+      "navigation": "导航",
+      "proxyControl": "代理控制",
+      "appearance": "外观"
+    },
+    "switchMode": "切换为{{mode}}模式",
+    "toggleSystemProxy": "切换系统代理",
+    "toggleTun": "切换 TUN 模式",
+    "themeDark": "切换为深色主题",
+    "themeLight": "切换为浅色主题",
+    "searchLabel": "搜索命令",
+    "placeholder": "输入命令、页面或模式…",
+    "empty": "未找到匹配命令"
+  },
+  "store": {
+    "core": {
+      "detectingVersion": "检测中…",
+      "configRestoredTitle": "配置文件恢复提示",
+      "modeSwitched": "已切换至{{mode}}模式",
+      "modeSwitchFailed": "切换模式失败",
+      "systemProxyEnabled": "系统代理已开启",
+      "systemProxyDisabled": "系统代理已关闭",
+      "systemProxyEnabledDescription": "HTTP/SOCKS 端口 127.0.0.1:{{port}}",
+      "systemProxyDisabledDescription": "Vanta 不再接管系统代理",
+      "systemProxyToggleFailed": "切换系统代理失败",
+      "tunEnabled": "TUN 模式已开启",
+      "tunDisabled": "TUN 模式已关闭",
+      "tunToggleFailed": "切换 TUN 失败",
+      "leakProtectionEnabled": "防泄露保护已开启",
+      "leakProtectionEnabledDescription": "已启用 TUN 全隧道、DNS 接管与防泄露规则；浏览器侧请结合「防泄露自检」确认",
+      "leakProtectionDisabled": "防泄露保护已关闭",
+      "leakProtectionDisabledDescription": "TUN 模式保持不变，仍可单独关闭",
+      "leakProtectionToggleFailed": "切换防泄露保护失败",
+      "leakProtectionStrictEnabled": "防泄露严格模式已开启",
+      "leakProtectionStrictDisabled": "防泄露严格模式已关闭",
+      "leakProtectionStrictToggleFailed": "切换防泄露严格模式失败",
+      "serviceInstalled": "macOS 服务模式已安装并启动",
+      "serviceOutdatedTitle": "服务模式需要重装",
+      "serviceOutdatedDescription": "已安装的服务组件版本过旧，请在设置中重新安装服务。",
+      "serviceInstallFailed": "安装服务模式失败",
+      "serviceUninstalled": "已卸载 macOS 服务模式",
+      "serviceUninstallFailed": "卸载服务模式失败",
+      "coreStarted": "Mihomo 内核已启动",
+      "coreStartFailed": "启动内核失败",
+      "coreStopped": "Mihomo 内核已停止",
+      "coreStopFailed": "停止内核失败",
+      "coreRestarted": "Mihomo 内核已重启",
+      "coreRestartFailed": "重启内核失败",
+      "settingsSaved": "设置已保存并生效",
+      "settingsSaveFailed": "保存设置失败",
+      "geodataUpdated": "Geo 数据已更新",
+      "geodataUpdateFailed": "更新 Geo 数据失败",
+      "coreUpdatedTo": "Mihomo 内核已更新至 {{version}}",
+      "coreUpToDate": "已是最新内核版本",
+      "coreUpdated": "Mihomo 内核已更新",
+      "coreVersionDescription": "当前 {{current}} · 最新 {{latest}}",
+      "unknownVersion": "未知",
+      "coreUpdateFailed": "更新 Mihomo 内核失败",
+      "appUpdateAvailable": "发现应用新版本 v{{version}}",
+      "appUpToDate": "应用已是最新版本",
+      "appUpdateCheckFailed": "检查应用更新失败",
+      "appUpdateInstalled": "应用更新已安装",
+      "appUpdateRestartHint": "重启应用后生效",
+      "appUpdateInstallFailed": "下载或安装应用更新失败",
+      "appRestartFailed": "重启应用失败"
+    },
+    "overrides": {
+      "appliedTitle": "已应用当前配置的覆写",
+      "appliedDescription": "共 {{groups}} 个自定义策略组、{{rules}} 条自定义规则",
+      "saveFailed": "保存覆写失败"
+    },
+    "telemetry": {
+      "switchNodeFailed": "切换节点失败",
+      "nodeSwitched": "已切换节点",
+      "testingGroup": "正在测速「{{group}}」",
+      "nodeCount_one": "共 {{count}} 个节点",
+      "nodeCount_other": "共 {{count}} 个节点",
+      "closeConnectionFailed": "断开连接失败",
+      "closeAllConnectionsFailed": "断开全部连接失败",
+      "allConnectionsClosed": "已断开全部活跃连接",
+      "clearLogsFailed": "清空日志失败"
+    },
+    "profiles": {
+      "activated": "已切换配置",
+      "activatedDescription": "{{name}}（校验通过）",
+      "activateFailed": "切换配置失败",
+      "localConfigName": "本地配置",
+      "imported": "配置已导入",
+      "createFailed": "未能创建配置",
+      "remoteConfigName": "远程订阅",
+      "configImported": "配置已导入",
+      "importFailed": "导入失败",
+      "savedAsLocal": "已另存为本地配置",
+      "localCopyName": "{{name}}（本地副本）",
+      "saveAsLocalFailed": "另存为本地配置失败",
+      "metaUpdated": "配置信息已更新",
+      "metaUpdateFailed": "更新配置信息失败",
+      "refreshed": "订阅更新成功",
+      "refreshFailed": "更新订阅失败",
+      "deleted": "已删除配置",
+      "deleteFailed": "删除配置失败",
+      "yamlSaved": "YAML 配置已校验并保存",
+      "yamlSaveFailed": "保存 YAML 失败"
+    },
+    "ui": {
+      "loadBackendFailed": "加载后端状态失败"
+    },
+    "subscriptionRefreshBlocked": {
+      "title": "订阅更新已阻止",
+      "description": "新订阅会导致已有规则或策略引用失效，已保留旧版本"
+    }
+  },
+  "traffic": {
+    "pageTitle": "流量",
+    "loadError": "读取流量统计失败：{{error}}",
+    "loading": "正在加载流量统计",
+    "unavailableRetry": "暂时无法读取统计，将自动重试",
+    "date": {
+      "monthDay": "{{month}}月{{date}}日"
+    },
+    "range": {
+      "days7": "7 天",
+      "days30": "30 天",
+      "aria": "流量趋势统计周期"
+    },
+    "dimension": {
+      "host": "域名",
+      "egress": "出口节点"
+    },
+    "trend": {
+      "title": "流量趋势",
+      "back": "近 {{range}} 天",
+      "backAria": "返回近 {{range}} 天",
+      "dayMeta": "{{date}} · 15 分钟",
+      "total": "合计",
+      "previousDay": "前一天",
+      "nextDay": "后一天",
+      "selectDate": "选择走势日期",
+      "today": "今天",
+      "loadFailedRetry": "读取走势失败，将自动重试",
+      "refreshFailed": "走势刷新失败，将自动重试：{{error}}"
+    },
+    "trendChart": {
+      "aria": "每日流量柱状图",
+      "idleHint": "点击某天查看走势",
+      "empty": "暂无用量记录"
+    },
+    "lineChart": {
+      "aria": "日走势流量曲线图",
+      "idleHint": "悬停查看 15 分钟明细",
+      "empty": "该日暂无用量记录"
+    },
+    "chart": {
+      "download": "下载",
+      "upload": "上传",
+      "peak": "峰值",
+      "readout": "{{title}} · ↓ {{download}} · ↑ {{upload}}",
+      "tooltip": "{{title}} · 下载 {{download}} · 上传 {{upload}}",
+      "pointAria": "{{title}}：下载 {{download}}，上传 {{upload}}",
+      "pointAriaSelectable": "{{title}}：下载 {{download}}，上传 {{upload}}，查看当日走势"
+    },
+    "breakdown": {
+      "title": "流量分布",
+      "dimensionAria": "流量分布维度",
+      "other": "其他",
+      "emptyAttributed": "暂无带域名或出口信息的流量",
+      "emptyNoData": "暂无统计数据",
+      "columns": {
+        "upload": "上传",
+        "download": "下载",
+        "total": "合计",
+        "share": "占比"
+      },
+      "note": "仅统计客户端运行期间经过 Mihomo 的流量；总量取自累计计数，分布根据连接采样估算。统计数据仅保存在本机，<action>可前往设置清空</action>。"
+    },
+    "summary": {
+      "aria": "今日流量",
+      "today": "今日",
+      "asOf": "截至 {{time}}",
+      "download": "下载",
+      "upload": "上传",
+      "shareAria": "下载占 {{downloadShare}}，上传占 {{uploadShare}}",
+      "share": {
+        "underOne": "不足 1%",
+        "overNinetyNine": "超过 99%"
+      },
+      "delta": {
+        "noTrafficYesterday": "昨日无流量",
+        "unchanged": "与昨日持平",
+        "change": "较昨日 {{sign}}{{percent}}%"
+      }
+    }
+  },
+  "logs": {
+    "pageTitle": "实时日志",
+    "actions": {
+      "export": "导出",
+      "exporting": "导出中…",
+      "exportTooltip": "导出全部保留日志（按日轮转，保留 {{days}} 天）。",
+      "pause": "暂停",
+      "resume": "继续接收"
+    },
+    "levelAria": "日志级别",
+    "filterAria": "过滤日志",
+    "filterPlaceholder": "过滤日志关键词…",
+    "empty": "暂无日志输出",
+    "viewDetailAria": "查看 {{time}} 的日志详情",
+    "detail": {
+      "title": "日志详情",
+      "ariaLabel": "日志详情",
+      "closeLabel": "关闭日志详情",
+      "sections": {
+        "parsed": "解析结果",
+        "raw": "原始内容"
+      },
+      "fields": {
+        "source": "源地址",
+        "destination": "目标地址",
+        "rule": "命中规则",
+        "chain": "代理链路",
+        "domain": "域名",
+        "address": "解析结果",
+        "elapsed": "耗时",
+        "cached": "缓存命中"
+      },
+      "values": {
+        "yes": "是",
+        "no": "否",
+        "elapsedMs": "{{ms}} ms"
+      },
+      "copy": "复制内容",
+      "copied": "已复制",
+      "copyFailed": "复制失败"
+    },
+    "toast": {
+      "nothingToExport": "暂无可导出的日志",
+      "exported": "已导出日志",
+      "exportedDescription_one": "{{filename}} · {{count}} 条",
+      "exportedDescription_other": "{{filename}} · {{count}} 条",
+      "exportFailed": "导出日志失败"
+    }
+  },
+  "sidebar": {
+    "telemetry": {
+      "running": "运行中",
+      "stopped": "已停止",
+      "coreRunning": "内核运行中",
+      "coreStopped": "内核已停止"
+    }
+  },
+  "policies": {
+    "page": {
+      "title": "策略",
+      "unsavedNotice": "有未应用的策略或规则修改",
+      "discard": "放弃",
+      "apply": "应用",
+      "applying": "应用中…",
+      "dismissErrorAria": "关闭错误提示"
+    },
+    "workspace": {
+      "loadError": "加载策略拓扑失败：{{error}}",
+      "retry": "重试"
+    },
+    "migration": {
+      "title": "已从旧版策略配置自动迁移（{{count}} 项说明）",
+      "dismiss": "知道了",
+      "dismissFailed": "关闭迁移提示失败"
+    },
+    "conflict": {
+      "message": "配置已在别处更新，当前仍有未应用草稿",
+      "reload": "加载最新配置",
+      "keep": "保留当前草稿"
+    },
+    "apply": {
+      "appliedTitle": "策略已应用",
+      "appliedDescription": "已生效 {{policies}} 个策略 · {{rules}} 条规则",
+      "failedTitle": "应用策略失败"
+    },
+    "list": {
+      "searchPlaceholder": "搜索策略…",
+      "create": "新建策略",
+      "empty": "还没有自定义策略，点击「新建策略」开始配置",
+      "noMatch": "没有匹配的策略",
+      "unnamed": "未命名策略",
+      "priorityHint": "按列表顺序自上而下匹配，重叠时排在上面的策略优先生效",
+      "disabledLabel": "已停用（不生效）",
+      "disabledBadge": "已停用",
+      "errorBadge": "有错误",
+      "disabledRefBadge": "引用停用",
+      "unusedBadge": "未绑定入口",
+      "shadowedBadge": "部分被覆盖",
+      "fullyShadowedBadge": "已被覆盖",
+      "shadowedByHint": "被「{{name}}」覆盖",
+      "nodeCount_one": "{{count}} 个节点",
+      "nodeCount_other": "{{count}} 个节点",
+      "ruleCount_one": "{{count}} 条规则",
+      "ruleCount_other": "{{count}} 条规则",
+      "mergedGroupCount_one": "合并 {{count}} 个组",
+      "mergedGroupCount_other": "合并 {{count}} 个组",
+      "matchedRuleCount_one": "选用 {{count}} 条订阅规则",
+      "matchedRuleCount_other": "选用 {{count}} 条订阅规则",
+      "placementCount_one": "挂载 {{count}} 个父组",
+      "placementCount_other": "挂载 {{count}} 个父组",
+      "moveUpAria": "上移策略 {{name}} 优先级",
+      "moveDownAria": "下移策略 {{name}} 优先级",
+      "deleteAria": "删除策略 {{name}}",
+      "toggleAria": "启用或停用策略 {{name}}",
+      "openDetailAria": "编辑策略 {{name}}"
+    },
+    "templates": {
+      "modalTitle": "新建策略",
+      "traffic": {
+        "title": "分流某类流量",
+        "description": "筛选美/日/新节点并自动选最快，添加规则指向此策略",
+        "defaultName": "AI 专用"
+      },
+      "group": {
+        "title": "整理一批节点",
+        "description": "按地区条件筛选节点并加入父策略组首位",
+        "defaultName": "香港精选"
+      },
+      "blank": {
+        "title": "从空白开始",
+        "defaultName": "新策略"
+      },
+      "noParentGroupTitle": "未设置父策略组",
+      "noParentGroupDescription": "当前无可用订阅父组，已省略加入位置，可稍后添加规则或手动指定父组"
+    },
+    "regions": {
+      "hk": "香港",
+      "tw": "台湾",
+      "jp": "日本",
+      "sg": "新加坡",
+      "us": "美国",
+      "eu": "欧洲",
+      "kr": "韩国"
+    },
+    "scheduler": {
+      "select": "手动切换",
+      "urlTest": "自动选最快",
+      "fallback": "故障转移",
+      "loadBalance": "负载均衡"
+    },
+    "detail": {
+      "back": "返回策略列表",
+      "createTitle": "新建策略",
+      "editTitle": "编辑策略",
+      "quickFill": "快捷预设",
+      "saveAndApply": "保存并应用",
+      "saving": "应用中…",
+      "nameLabel": "名称",
+      "namePlaceholder": "例如：AI 专用",
+      "entryEmpty": "未绑定入口",
+      "delete": "删除策略",
+      "deleteConfirm": {
+        "title": "删除策略「{{name}}」？",
+        "intro": "删除时会一并解除以下引用关系：",
+        "rules": "{{count}} 条归属规则（{{sample}}）",
+        "placement": "将清空策略 {{names}} 的父组加入位置",
+        "manual": "将从策略 {{names}} 的手动成员中移除",
+        "cascadeEmpty": "警告：部分引用策略在移除后可能变成空成员列表，需要在应用前补充节点",
+        "confirm": "确认删除"
+      },
+      "egress": {
+        "title": "出口与调度",
+        "modeAria": "出口来源",
+        "filterMode": "按条件筛选",
+        "manualMode": "手动挑选",
+        "tokenInputAria": "添加包含关键词",
+        "tokenInputPlaceholder": "输入关键词后按回车添加（如 HK、日本）",
+        "excludeTokenAria": "添加排除关键词",
+        "excludeTokenPlaceholder": "输入排除关键词后按回车添加",
+        "addToken": "添加",
+        "removeTokenAria": "移除关键词 {{token}}",
+        "customRegexNotice": "含自定义正则，完整命中结果以应用重载后为准",
+        "matchedCount": "匹配 {{count}} 个节点",
+        "offlineProviderHint": "核心未运行，未包含远程节点集中的节点",
+        "expandPreview": "展开列表",
+        "collapsePreview": "收起列表",
+        "noMatchedNodes": "没有匹配的节点",
+        "noStaticNodes": "当前订阅没有可选的静态节点",
+        "providerOnlyManualHint": "当前订阅仅包含远程节点集（proxy-providers），Mihomo 不支持手动指定节点，请改用「按条件筛选」。",
+        "switchToFilter": "切换到按条件筛选",
+        "advancedTitle": "高级：排除关键词与自定义正则",
+        "customFilterLabel": "自定义包含正则（customFilter）",
+        "customExcludeLabel": "自定义排除正则（customExclude）",
+        "selectedCount": "已选 {{count}} 个（有序）",
+        "missingStaticBadge": "不在静态节点表",
+        "moveUpAria": "上移",
+        "moveDownAria": "下移",
+        "removeNodeAria": "移除 {{name}}",
+        "searchNodesPlaceholder": "搜索节点…",
+        "selectAllVisible": "全选当前 ({{count}})",
+        "deselectVisible": "取消当前",
+        "clearSelected": "清空",
+        "select": "添加",
+        "selected": "已选",
+        "includePoliciesLabel": "引用其他策略",
+        "filterRegexPlaceholder": "例如：(?i)(IEPL|IPLC) 或 美国|日本",
+        "excludeRegexPlaceholder": "例如：^测试|倍率"
+      },
+      "scheduler": {
+        "label": "调度方式",
+        "intervalLabel": "测速间隔（秒）",
+        "toleranceLabel": "容忍度（毫秒）",
+        "urlAdvanced": "高级：自定义测速 URL",
+        "urlLabel": "测速 URL"
+      },
+      "rules": {
+        "title": "规则",
+        "openGlobalOrder": "在规则页调整全局优先级",
+        "add": "添加规则",
+        "save": "确定",
+        "modeAria": "规则编辑模式",
+        "modeBuilder": "快速构建",
+        "modeRaw": "原始条件",
+        "payloadPlaceholder": "例如：openai.com",
+        "rawConditionLabel": "规则条件",
+        "modifiersLabel": "附加修饰符（逗号分隔，可选）",
+        "presets": "常用",
+        "payloadRequired": "请填写匹配值",
+        "conditionRequired": "请填写规则条件",
+        "toggleAria": "启用或停用规则",
+        "editAria": "编辑规则",
+        "deleteAria": "删除规则"
+      },
+      "entry": {
+        "title": "流量入口（桥接规则）",
+        "tabsAria": "入口来源",
+        "tabMergedGroups": "合并策略组",
+        "tabMatchedRules": "选择已有规则",
+        "tabCustomRules": "自定义规则",
+        "searchGroupsPlaceholder": "搜索订阅策略组…",
+        "noSubscriptionGroups": "当前已启用订阅中没有可合并的策略组",
+        "groupRuleCount_one": "{{count}} 条规则",
+        "groupRuleCount_other": "{{count}} 条规则",
+        "groupInheritedRuleCount_one": "经由 {{via}} · {{count}} 条规则",
+        "groupInheritedRuleCount_other": "经由 {{via}} · {{count}} 条规则",
+        "groupInheritedRuleHint": "继承自 {{via}}（该嵌套策略组无直接规则，需合并上级策略组以接管这些规则）",
+        "selectParentGroup": "选上级",
+        "selectParentGroupTitle": "该嵌套策略组无直接规则，点击合并上级策略组「{{parent}}」",
+        "parentSelected": "已选上级",
+        "noDirectRulesDisabled": "该策略组没有直接规则，无法通过合并接管流量",
+        "shadowedByRank": "当前由 #{{rank}}「{{name}}」优先接管",
+        "selectedGroupsCount_one": "已选 {{count}} 个组（共 {{rules}} 条规则）",
+        "selectedGroupsCount_other": "已选 {{count}} 个组（共 {{rules}} 条规则）",
+        "searchExistingRulesPlaceholder": "搜索订阅规则或已有自定义规则（域名 / IP / 目标组）…",
+        "noExistingRules": "没有匹配的已有规则",
+        "myRuleTag": "我的规则",
+        "selectedMatchedRulesCount_one": "已选用 {{count}} 条规则",
+        "selectedMatchedRulesCount_other": "已选用 {{count}} 条规则",
+        "reassignCustomHint": "勾选「我的规则」将在保存时把目标改为当前策略",
+        "advancedPlacementTitle": "高级：挂载为其他策略组的候选项（不接管原组规则）",
+        "addPlacementParent": "添加父策略组",
+        "placementListEmpty": "未挂载到任何父策略组"
+      },
+      "usage": {
+        "mainGroup": "默认主组",
+        "defaultExit": "默认出口",
+        "policyPrefix": "策略",
+        "positionLabel": "位置",
+        "positionFirst": "首位",
+        "positionLast": "末位",
+        "positionIndex": "第 {{index}} 位"
+      }
+    },
+    "rulesLink": {
+      "goToPolicy": "前往策略"
+    },
+    "validation": {
+      "entityIdInvalid": "标识格式无效：{{id}}",
+      "entityIdDuplicate": "存在重复标识：{{id}}",
+      "customRegexInvalid": "自定义正则表达式无效：{{reason}}",
+      "nameEmpty": "策略名称不能为空",
+      "nameInvalid": "策略名称无效或与内置目标冲突：{{name}}",
+      "nameDuplicate": "存在重复的策略名称：{{name}}",
+      "nameCollision": "与订阅或合成策略组重名：{{name}}（如需接管请用「替代订阅的某个组」）",
+      "nameNodeCollision": "与静态节点重名：{{name}}",
+      "aliasTargetMissing": "要替代的订阅策略组不可用",
+      "aliasConflict": "多个启用策略同时替代同一订阅策略组：{{target}}",
+      "schedulerInvalid": "调度参数无效（间隔需大于 0，容忍度不能为负）",
+      "schedulerUrlInvalid": "测速 URL 必须是合法的 http:// 或 https:// 地址",
+      "filterEmpty": "未命中任何静态节点，且当前无可用远程节点集",
+      "manualEmpty": "至少需要一个有效节点或策略",
+      "nodeRefMissing": "引用节点不存在：{{name}}",
+      "policyCycle": "检测到循环引用",
+      "policyCyclePath": "检测到策略组循环引用: {{cycle}}",
+      "disabledReferenced": "引用了已停用策略「{{name}}」",
+      "placementSelf": "不能作为成员加入自身",
+      "placementMissing": "要加入的父策略组不可用",
+      "placementDuplicate": "同时出现在父组「{{parent}}」手动列表中，将以加入位置为准",
+      "ruleConditionInvalid": "规则条件无效：{{condition}}",
+      "matchNotLast": "MATCH/FINAL 未放在最后，后续规则与订阅规则将被遮蔽",
+      "ruleTargetMissing": "规则目标不可用",
+      "unused": "策略未接入任何规则、别名、父组或成员引用"
+    }
+  }
+}

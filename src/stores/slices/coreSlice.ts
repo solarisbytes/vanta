@@ -1,0 +1,480 @@
+import type { StateCreator } from "zustand";
+import i18n from "@/i18n";
+import { showErrorToast } from "@/lib/toast";
+import {
+  checkAppUpdate as ipcCheckAppUpdate,
+  installService as ipcInstallService,
+  installAppUpdate as ipcInstallAppUpdate,
+  isTauriRuntime,
+  restartApp as ipcRestartApp,
+  restartCore as ipcRestartCore,
+  saveSettings as ipcSaveSettings,
+  startCore as ipcStartCore,
+  stopCore as ipcStopCore,
+  syncLeakProtection,
+  syncLeakProtectionStrict,
+  syncProxyMode,
+  syncSystemProxy,
+  syncTunEnabled,
+  uninstallService as ipcUninstallService,
+  updateCore as ipcUpdateCore,
+  updateGeodata as ipcUpdateGeodata,
+} from "@/services/tauri";
+import type { SettingsPatch } from "@/types/vanta";
+import { proxyModeLabel } from "@/lib/proxyModes";
+import type { AppState, CoreSliceState } from "../appState";
+import { emptyMemoryHistory } from "../memoryHistory";
+
+function serviceReady(state: AppState): boolean {
+  return (
+    state.serviceInstalled &&
+    state.serviceRunning &&
+    state.serviceCompatible &&
+    !state.serviceCoreOutdated
+  );
+}
+
+export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (set, get) => ({
+  coreRunning: !isTauriRuntime(),
+  coreStartedAt: isTauriRuntime() ? null : Date.now() - 1000 * (14 * 60 + 32),
+  coreVersion: isTauriRuntime()
+    ? i18n.t("store.core.detectingVersion")
+    : "Mihomo v1.19.2 (Preview)",
+  binaryFound: true,
+  lastError: null,
+  storageWarning: null,
+  mode: "rule",
+  desiredMode: "rule",
+  systemProxy: !isTauriRuntime(),
+  tunEnabled: false,
+  tunSupported: true,
+  leakProtectionEnabled: false,
+  leakProtectionStrict: false,
+  serviceInstalled: false,
+  serviceRunning: false,
+  serviceVersion: null,
+  serviceCompatible: true,
+  serviceCoreOutdated: false,
+  serviceBusy: false,
+  mixedPort: 7897,
+  allowLan: false,
+  ipv6: false,
+  controllerPort: 9097,
+  controllerAddr: "127.0.0.1:9097",
+  bypassList: "127.0.0.1, localhost, *.local, 192.168.0.0/16, 10.0.0.0/8",
+  autostart: false,
+  silentStart: false,
+  traySpeed: true,
+  findProcessMode: "strict",
+  autoTestOnStartup: true,
+  autoTestOnEnter: true,
+  autoTestIntervalMin: 60,
+  autoUpdateSubscriptions: true,
+  subscriptionUpdateIntervalHours: 12,
+  geodataAutoUpdate: true,
+  geodataUpdateIntervalHours: 24,
+  coreAutoUpdate: true,
+  coreUpdateIntervalHours: 24,
+  appAutoCheck: true,
+  appAutoCheckIntervalHours: 24,
+  logRetentionDays: 7,
+  coreLogLevel: "warning",
+  autoSelectFastest: false,
+  tunDnsPolicy: "leak_safe",
+  tunDnsNameservers: "https://1.1.1.1/dns-query, https://8.8.8.8/dns-query",
+  geodataStatus: null,
+  geodataUpdating: false,
+  coreUpdateStatus: null,
+  coreUpdating: false,
+  appUpdateStatus: null,
+  appUpdateChecking: false,
+  appUpdateInstalling: false,
+  appUpdateProgress: null,
+
+  applyRuntimeStatus: (status) => {
+    const previous = get();
+    const prevWarning = previous.storageWarning;
+    const prevServiceOutdated =
+      previous.serviceInstalled && previous.tunSupported && !previous.serviceCompatible;
+    const nextWarning = status.storageWarning ?? null;
+    const nextServiceCompatible = status.serviceCompatible ?? true;
+    const nextServiceOutdated =
+      status.serviceInstalled && status.tunSupported && !nextServiceCompatible;
+    const nextCoreStartedAt = status.coreStartedAt ?? null;
+    // Drop the previous core session's memory samples when the core stops, starts,
+    // or restarts, so the sparkline never bridges two processes.
+    const memorySessionChanged =
+      status.coreRunning !== previous.coreRunning || nextCoreStartedAt !== previous.coreStartedAt;
+    set({
+      coreRunning: status.coreRunning,
+      coreStartedAt: nextCoreStartedAt,
+      ...(memorySessionChanged ? { memoryBytes: 0, memoryHistory: emptyMemoryHistory() } : {}),
+      coreVersion: status.coreVersion,
+      binaryFound: status.binaryFound,
+      lastError: status.lastError ?? null,
+      storageWarning: nextWarning,
+      mode: status.observedMode,
+      desiredMode: status.desiredMode ?? status.observedMode,
+      systemProxy: status.systemProxy,
+      tunEnabled: status.tunEnabled,
+      tunSupported: status.tunSupported ?? true,
+      leakProtectionEnabled: status.leakProtectionEnabled,
+      serviceInstalled: status.serviceInstalled,
+      serviceRunning: status.serviceRunning,
+      serviceVersion: status.serviceVersion ?? null,
+      serviceCompatible: nextServiceCompatible,
+      serviceCoreOutdated: status.serviceCoreOutdated ?? false,
+      mixedPort: status.mixedPort,
+      controllerAddr: status.controllerAddr,
+    });
+    if (nextWarning && nextWarning !== prevWarning) {
+      get().pushToast({
+        title: i18n.t("store.core.configRestoredTitle"),
+        description: nextWarning,
+        variant: "error",
+      });
+    }
+    // Surface an outdated service daemon once so TUN startup failures (which
+    // reject reusing an old protocol version) point users to the reinstall action.
+    if (nextServiceOutdated && !prevServiceOutdated) {
+      get().pushToast({
+        title: i18n.t("store.core.serviceOutdatedTitle"),
+        description: i18n.t("store.core.serviceOutdatedDescription"),
+        variant: "warning",
+      });
+    }
+  },
+  setMode: async (mode) => {
+    const prev = get().mode;
+    set({ mode });
+    try {
+      const status = await syncProxyMode(mode);
+      if (status) get().applyRuntimeStatus(status);
+      get().pushToast({
+        title: i18n.t("store.core.modeSwitched", { mode: proxyModeLabel(mode) }),
+        variant: "success",
+      });
+    } catch (err) {
+      set({ mode: prev });
+      showErrorToast(get().pushToast, i18n.t("store.core.modeSwitchFailed"), err);
+    }
+  },
+  toggleSystemProxy: async (next) => {
+    const prev = get().systemProxy;
+    const enabled = next ?? !prev;
+    // The backend re-applies even when the saved intent already matches, so
+    // toggling again recovers when the OS proxy drifted away.
+    set({ systemProxy: enabled });
+    try {
+      const status = await syncSystemProxy(enabled);
+      if (status) get().applyRuntimeStatus(status);
+      get().pushToast({
+        title: enabled
+          ? i18n.t("store.core.systemProxyEnabled")
+          : i18n.t("store.core.systemProxyDisabled"),
+        description: enabled
+          ? i18n.t("store.core.systemProxyEnabledDescription", { port: get().mixedPort })
+          : i18n.t("store.core.systemProxyDisabledDescription"),
+        variant: enabled ? "success" : "default",
+      });
+    } catch (err) {
+      set({ systemProxy: prev });
+      showErrorToast(get().pushToast, i18n.t("store.core.systemProxyToggleFailed"), err);
+    }
+  },
+  toggleTun: async (next) => {
+    const prev = get().tunEnabled;
+    const prevLeakProtection = get().leakProtectionEnabled;
+    const enabled = next ?? !prev;
+
+    if (enabled && isTauriRuntime() && !serviceReady(get())) {
+      const installed = await get().installService();
+      if (!installed) {
+        return;
+      }
+    }
+
+    set(enabled ? { tunEnabled: true } : { tunEnabled: false, leakProtectionEnabled: false });
+    try {
+      const status = await syncTunEnabled(enabled);
+      if (status) get().applyRuntimeStatus(status);
+      void get().syncMihomoData();
+      get().pushToast({
+        title: enabled ? i18n.t("store.core.tunEnabled") : i18n.t("store.core.tunDisabled"),
+        variant: enabled ? "success" : "default",
+      });
+    } catch (err) {
+      set({ tunEnabled: prev, leakProtectionEnabled: prevLeakProtection });
+      showErrorToast(get().pushToast, i18n.t("store.core.tunToggleFailed"), err);
+    }
+  },
+  toggleLeakProtection: async (next) => {
+    const prevEnabled = get().leakProtectionEnabled;
+    const prevTun = get().tunEnabled;
+    const enabled = next ?? !prevEnabled;
+    if (enabled === prevEnabled) return;
+
+    if (enabled && isTauriRuntime() && !serviceReady(get())) {
+      const installed = await get().installService();
+      if (!installed) return;
+    }
+
+    // Leak protection always runs over the full-tunnel TUN path; disabling it
+    // leaves TUN mode untouched so the user keeps plain TUN unless they turn it off.
+    set(
+      enabled ? { leakProtectionEnabled: true, tunEnabled: true } : { leakProtectionEnabled: false }
+    );
+    try {
+      const status = await syncLeakProtection(enabled);
+      if (status) get().applyRuntimeStatus(status);
+      void get().syncMihomoData();
+      get().pushToast({
+        title: enabled
+          ? i18n.t("store.core.leakProtectionEnabled")
+          : i18n.t("store.core.leakProtectionDisabled"),
+        description: enabled
+          ? i18n.t("store.core.leakProtectionEnabledDescription")
+          : i18n.t("store.core.leakProtectionDisabledDescription"),
+        variant: enabled ? "success" : "default",
+      });
+    } catch (err) {
+      set({ leakProtectionEnabled: prevEnabled, tunEnabled: prevTun });
+      showErrorToast(get().pushToast, i18n.t("store.core.leakProtectionToggleFailed"), err);
+    }
+  },
+  toggleLeakProtectionStrict: async (next) => {
+    const prev = get().leakProtectionStrict;
+    const strict = next ?? !prev;
+    if (strict === prev || !get().leakProtectionEnabled) return;
+    set({ leakProtectionStrict: strict });
+    try {
+      const status = await syncLeakProtectionStrict(strict);
+      if (status) get().applyRuntimeStatus(status);
+      get().pushToast({
+        title: strict
+          ? i18n.t("store.core.leakProtectionStrictEnabled")
+          : i18n.t("store.core.leakProtectionStrictDisabled"),
+        variant: "success",
+      });
+    } catch (err) {
+      set({ leakProtectionStrict: prev });
+      showErrorToast(get().pushToast, i18n.t("store.core.leakProtectionStrictToggleFailed"), err);
+    }
+  },
+  installService: async () => {
+    if (!isTauriRuntime()) {
+      set({ serviceInstalled: true, serviceRunning: true, serviceCoreOutdated: false });
+      return true;
+    }
+    if (get().serviceBusy) return false;
+    set({ serviceBusy: true });
+    try {
+      const status = await ipcInstallService();
+      if (status) get().applyRuntimeStatus(status);
+      get().pushToast({
+        title: i18n.t("store.core.serviceInstalled"),
+        variant: "success",
+      });
+      return true;
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.core.serviceInstallFailed"), err);
+      return false;
+    } finally {
+      set({ serviceBusy: false });
+    }
+  },
+  uninstallService: async () => {
+    if (!isTauriRuntime()) {
+      set({
+        serviceInstalled: false,
+        serviceRunning: false,
+        serviceCoreOutdated: false,
+        tunEnabled: false,
+        leakProtectionEnabled: false,
+      });
+      return;
+    }
+    if (get().serviceBusy) return;
+    set({ serviceBusy: true });
+    try {
+      const status = await ipcUninstallService();
+      if (status) get().applyRuntimeStatus(status);
+      void get().syncMihomoData();
+      get().pushToast({ title: i18n.t("store.core.serviceUninstalled") });
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.core.serviceUninstallFailed"), err);
+    } finally {
+      set({ serviceBusy: false });
+    }
+  },
+  startCore: async () => {
+    try {
+      const status = await ipcStartCore();
+      if (status) get().applyRuntimeStatus(status);
+      void get().syncMihomoData();
+      get().pushToast({ title: i18n.t("store.core.coreStarted"), variant: "success" });
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.core.coreStartFailed"), err);
+    }
+  },
+  stopCore: async () => {
+    try {
+      const status = await ipcStopCore();
+      if (status) get().applyRuntimeStatus(status);
+      set({ currentUpload: 0, currentDownload: 0 });
+      get().pushToast({ title: i18n.t("store.core.coreStopped") });
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.core.coreStopFailed"), err);
+    }
+  },
+  restartCore: async () => {
+    try {
+      const status = await ipcRestartCore();
+      if (status) get().applyRuntimeStatus(status);
+      void get().syncMihomoData();
+      get().pushToast({ title: i18n.t("store.core.coreRestarted"), variant: "success" });
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.core.coreRestartFailed"), err);
+    }
+  },
+  updateSettings: async (patch) => {
+    const prevSnapshot: Partial<AppState> = {};
+    const current = get();
+    for (const key of Object.keys(patch) as Array<keyof SettingsPatch>) {
+      (prevSnapshot as Record<string, unknown>)[key] = current[key];
+    }
+    set(patch);
+    try {
+      const status = await ipcSaveSettings(patch);
+      if (status) get().applyRuntimeStatus(status);
+      get().pushToast({ title: i18n.t("store.core.settingsSaved"), variant: "success" });
+    } catch (err) {
+      set(prevSnapshot);
+      showErrorToast(get().pushToast, i18n.t("store.core.settingsSaveFailed"), err);
+    }
+  },
+  applyGeodataStatus: (status) => set({ geodataStatus: status }),
+  refreshGeodata: async () => {
+    if (get().geodataUpdating) return;
+    set({ geodataUpdating: true });
+    try {
+      const status = await ipcUpdateGeodata();
+      if (status) set({ geodataStatus: status });
+      get().pushToast({ title: i18n.t("store.core.geodataUpdated"), variant: "success" });
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.core.geodataUpdateFailed"), err);
+    } finally {
+      set({ geodataUpdating: false });
+    }
+  },
+  applyCoreUpdateStatus: (status) => set({ coreUpdateStatus: status }),
+  updateCore: async () => {
+    if (get().coreUpdating) return;
+    const before = get().coreUpdateStatus;
+    set({ coreUpdating: true });
+    try {
+      const next = await ipcUpdateCore();
+      if (next) {
+        set({ coreUpdateStatus: next });
+        const upToDate =
+          !!next.currentVersion &&
+          !!next.latestVersion &&
+          next.currentVersion === next.latestVersion;
+        const updated = !!before?.updateAvailable && upToDate;
+        if (updated) {
+          get().pushToast({
+            title: i18n.t("store.core.coreUpdatedTo", { version: next.latestVersion }),
+            variant: "success",
+          });
+        } else if (upToDate) {
+          get().pushToast({
+            title: i18n.t("store.core.coreUpToDate"),
+            description: next.currentVersion ?? undefined,
+          });
+        } else if (next.updateAvailable) {
+          get().pushToast({
+            title: i18n.t("store.core.coreUpdated"),
+            description: i18n.t("store.core.coreVersionDescription", {
+              current: next.currentVersion ?? i18n.t("store.core.unknownVersion"),
+              latest: next.latestVersion,
+            }),
+            variant: "success",
+          });
+        } else {
+          get().pushToast({ title: i18n.t("store.core.coreUpToDate") });
+        }
+      }
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.core.coreUpdateFailed"), err);
+    } finally {
+      set({ coreUpdating: false });
+    }
+  },
+  applyAppUpdateStatus: (status) => set({ appUpdateStatus: status }),
+  applyAppUpdateProgress: (progress) => set({ appUpdateProgress: progress }),
+  checkAppUpdate: async () => {
+    if (get().appUpdateChecking || get().appUpdateInstalling) return;
+    set({ appUpdateChecking: true });
+    try {
+      const next = await ipcCheckAppUpdate();
+      if (next) {
+        set({ appUpdateStatus: next });
+        if (next.restartRequired) {
+          get().pushToast({
+            title: i18n.t("store.core.appUpdateInstalled"),
+            description: i18n.t("store.core.appUpdateRestartHint"),
+          });
+        } else if (next.updateAvailable) {
+          get().pushToast({
+            title: i18n.t("store.core.appUpdateAvailable", {
+              version: next.latestVersion ?? "",
+            }),
+            variant: "success",
+          });
+        } else {
+          get().pushToast({
+            title: i18n.t("store.core.appUpToDate"),
+            description: next.currentVersion ? `v${next.currentVersion}` : undefined,
+          });
+        }
+      }
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.core.appUpdateCheckFailed"), err);
+    } finally {
+      set({ appUpdateChecking: false });
+    }
+  },
+  installAppUpdate: async () => {
+    if (get().appUpdateInstalling || get().appUpdateChecking) return;
+    set({ appUpdateInstalling: true, appUpdateProgress: null });
+    try {
+      const next = await ipcInstallAppUpdate();
+      if (next) {
+        set({ appUpdateStatus: next });
+        if (next.restartRequired) {
+          get().pushToast({
+            title: i18n.t("store.core.appUpdateInstalled"),
+            description: i18n.t("store.core.appUpdateRestartHint"),
+            variant: "success",
+          });
+        } else if (!next.updateAvailable) {
+          get().pushToast({
+            title: i18n.t("store.core.appUpToDate"),
+            description: next.currentVersion ? `v${next.currentVersion}` : undefined,
+          });
+        }
+      }
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.core.appUpdateInstallFailed"), err);
+    } finally {
+      set({ appUpdateInstalling: false, appUpdateProgress: null });
+    }
+  },
+  restartApp: async () => {
+    try {
+      await ipcRestartApp();
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.core.appRestartFailed"), err);
+    }
+  },
+});

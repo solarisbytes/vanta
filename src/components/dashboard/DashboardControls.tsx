@@ -1,0 +1,91 @@
+import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { ListGroup, ListRow, SectionLabel, SegmentedControl, Switch } from "@/components/ui";
+import { SystemProxySwitch } from "@/components/systemProxy/SystemProxySwitch";
+import { PROXY_MODE_OPTIONS } from "@/lib/proxyModes";
+import { useAppStore } from "@/stores/useAppStore";
+import { MihomoCoreControl } from "./MihomoCoreControl";
+import { ServiceModeControl } from "./ServiceModeControl";
+
+const PROXY_MODE_LABEL_KEYS = {
+  rule: "dashboard.proxyModes.rule",
+  global: "dashboard.proxyModes.global",
+  direct: "dashboard.proxyModes.direct",
+} as const;
+
+function ControlRow({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: ReactNode;
+}) {
+  return (
+    <ListRow className="py-3">
+      <div className="min-w-0">
+        <div className="text-body font-medium text-fg">{label}</div>
+        {hint && <div className="mt-0.5 text-caption text-fg-secondary">{hint}</div>}
+      </div>
+      <div className="flex shrink-0 items-center gap-2">{children}</div>
+    </ListRow>
+  );
+}
+
+export function DashboardControls() {
+  const { t } = useTranslation();
+  const mode = useAppStore((s) => s.mode);
+  const setMode = useAppStore((s) => s.setMode);
+  const tunEnabled = useAppStore((s) => s.tunEnabled);
+  const toggleTun = useAppStore((s) => s.toggleTun);
+  const serviceBusy = useAppStore((s) => s.serviceBusy);
+  const serviceInstalled = useAppStore((s) => s.serviceInstalled);
+  const proxyModeOptions = PROXY_MODE_OPTIONS.map((option) => ({
+    ...option,
+    label: t(PROXY_MODE_LABEL_KEYS[option.id]),
+  }));
+
+  return (
+    <section aria-label={t("dashboard.controls.section")}>
+      <SectionLabel>{t("dashboard.controls.section")}</SectionLabel>
+
+      <ListGroup className="mt-2">
+        <ControlRow label={t("dashboard.controls.proxyMode.label")}>
+          <SegmentedControl
+            value={mode}
+            options={proxyModeOptions}
+            onChange={(m) => void setMode(m)}
+            ariaLabel={t("dashboard.controls.proxyMode.label")}
+          />
+        </ControlRow>
+
+        <ControlRow label={t("dashboard.controls.systemProxy.label")}>
+          <SystemProxySwitch />
+        </ControlRow>
+
+        <ControlRow
+          label={t("dashboard.controls.tun.label")}
+          hint={
+            serviceBusy
+              ? t("dashboard.controls.tun.waitingAuth")
+              : !serviceInstalled && !tunEnabled
+                ? t("dashboard.controls.tun.installService")
+                : undefined
+          }
+        >
+          <Switch
+            checked={tunEnabled}
+            disabled={serviceBusy}
+            onCheckedChange={(v) => void toggleTun(v)}
+            label={t("dashboard.controls.tun.toggleLabel")}
+          />
+        </ControlRow>
+
+        <ServiceModeControl />
+
+        <MihomoCoreControl />
+      </ListGroup>
+    </section>
+  );
+}

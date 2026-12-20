@@ -1,0 +1,321 @@
+mod commands;
+mod core;
+mod platform;
+pub use core::config_engine::sanitize_runtime_yaml;
+pub use core::geodata::GEODATA_FILES;
+pub use core::i18n;
+pub use core::logging;
+
+use crate::core::manager::{CoreManager, ShutdownGate};
+use crate::core::paths::AppPaths;
+use std::sync::Arc;
+use tauri::{Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .map_err(|e| format!("Failed to resolve app config dir: {e}"))?;
+            let paths = AppPaths::resolve(config_dir)?;
+            let core_manager = Arc::new(CoreManager::new(paths));
+            app.manage(core_manager.clone());
+
+            let ui_state = core_manager
+                .ui_state
+                .try_lock()
+                .map(|s| s.clone())
+                .unwrap_or_default();
+
+            // Respect silent start setting or `--silent` launch argument
+            let cli_silent = std::env::args().any(|a| a == "--silent");
+            let silent_start = cli_silent
+                || core_manager
+                    .settings
+                    .try_lock()
+                    .map(|s| s.silent_start)
+                    .unwrap_or(false);
+
+            // Create the tray icon under Accessory (menu-bar agent) so its native
+            // NSMenu can present reliably over fullscreen Spaces. When the main
+            // window will be visible, switch to Regular before creating it so it
+            // participates in normal Space management instead of floating over
+            // fullscreen apps.
+            core::tray::enter_tray_background_mode(app.handle());
+
+            let tray_speed = core_manager
+                .settings
+                .try_lock()
+                .map(|s| s.tray_speed)
+                .unwrap_or(true);
+            // Record the initial window visibility for background telemetry.
+            core::window_state::set_main_window_active(!silent_start);
+            if let Err(err) = core::tray::setup_tray(app.handle(), &ui_state.language, tray_speed) {
+                eprintln!("[vanta] failed to initialize system tray: {err}");
+            }
+            if !silent_start {
+                core::tray::enter_main_window_mode(app.handle());
+            }
+
+            // Create the main window from tauri.conf.json with first-frame UI state injected
+            // so dark/light theme applies synchronously before React mounts (zero white flash).
+            let ui_state_json = escape_json_for_inline_script(
+                &serde_json::to_string(&ui_state).unwrap_or_else(|_| "{}".to_string()),
+            );
+            let init_script = format!(
+                "window.__VANTA_INITIAL_UI_STATE__ = {ui_state_json};\
+                 (function(){{\
+                   try {{\
+                     var t = window.__VANTA_INITIAL_UI_STATE__ && window.__VANTA_INITIAL_UI_STATE__.theme;\
+                     var dark = t === 'dark' || (t !== 'light' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);\
+                     if (document.documentElement) document.documentElement.classList.toggle('dark', !!dark);\
+                   }} catch (_) {{}}\
+                 }})();"
+            );
+
+            if let Some(win_cfg) = app.config().app.windows.first().cloned() {
+                let window = WebviewWindowBuilder::from_config(app.handle(), &win_cfg)?
+                    .initialization_script(&init_script)
+                    .on_navigation(is_allowed_app_url)
+                    .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny)
+                    .visible(!silent_start)
+                    .build()?;
+                if silent_start {
+                    let _ = window.hide();
+                } else {
+                    let _ = window.set_focus();
+                }
+            }
+
+            // Auto-start the Mihomo core in the background. When the core isn't installed
+            // yet, `start` downloads the matching release first (first-run bootstrap).
+            let handle = app.handle().clone();
+            let manager_for_start = core_manager.clone();
+            tauri::async_runtime::spawn(async move {
+                let status = manager_for_start.status().await;
+                core::tray::sync_tray_menu(&handle, &status);
+                if let Err(err) = manager_for_start.start(&handle).await {
+                    eprintln!("[vanta] auto-start core skipped: {err}");
+                    manager_for_start.publish_status(&handle).await;
+                }
+            });
+
+            // Background scheduler for periodic maintenance and subscription refreshes
+            core::scheduler::spawn_background_scheduler(app.handle().clone(), core_manager.clone());
+            // Sole consumer of Mihomo's connection list: live UI snapshots + daily rollups
+            core::traffic_stats::spawn_collector(app.handle().clone(), core_manager.clone());
+            // Forward Mihomo's /traffic and /memory WebSockets to the webview over IPC events
+            core::mihomo_stream::spawn_stream_forwarder(app.handle().clone(), core_manager.clone());
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+                let app_handle = window.app_handle();
+                core::tray::enter_tray_background_mode(app_handle);
+                core::window_state::set_main_window_active(false);
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_app_meta,
+            commands::get_runtime_status,
+            commands::reconcile_runtime,
+            commands::update_tray_summary,
+            commands::get_geodata_status,
+            commands::update_geodata,
+            commands::run_leak_check,
+            commands::open_leak_test_page,
+            commands::get_leak_protection_status,
+            commands::set_leak_protection,
+            commands::set_leak_protection_strict,
+            commands::get_core_update_status,
+            commands::update_core,
+            commands::get_app_update_status,
+            commands::check_app_update,
+            commands::install_app_update,
+            commands::restart_app,
+            commands::start_core,
+            commands::stop_core,
+            commands::restart_core,
+            commands::get_settings,
+            commands::get_protection_overview,
+            commands::get_effective_config,
+            commands::save_settings,
+            commands::get_ui_state,
+            commands::patch_ui_state,
+            commands::set_proxy_mode,
+            commands::set_system_proxy,
+            commands::set_tun_enabled,
+            commands::install_service,
+            commands::uninstall_service,
+            commands::list_profiles,
+            commands::import_profile_url,
+            commands::import_profile_local,
+            commands::refresh_profile,
+            commands::get_composition_diagnostics,
+            commands::update_composition,
+            commands::activate_profile,
+            commands::get_profile_yaml,
+            commands::save_profile_yaml,
+            commands::delete_profile,
+            commands::clone_profile_to_local,
+            commands::update_profile_meta,
+            commands::get_overrides,
+            commands::get_policy_workspace,
+            commands::dismiss_migration_report,
+            commands::apply_overrides,
+            commands::test_rule_match,
+            commands::test_rule_match_preflight,
+            commands::get_rule_workspace,
+            commands::get_traffic_stats,
+            commands::get_traffic_quarters,
+            commands::clear_traffic_stats,
+            commands::get_recent_logs,
+            commands::export_logs,
+            commands::clear_logs,
+            commands::backup::get_backup_config,
+            commands::backup::backup_gdrive_sign_in,
+            commands::backup::save_backup_config,
+            commands::backup::test_backup_connection,
+            commands::backup::backup_now,
+            commands::backup::backup_list_snapshots,
+            commands::backup::backup_preview_restore,
+            commands::backup::backup_restore,
+            commands::mihomo::get_mihomo_proxies,
+            commands::mihomo::get_mihomo_rules,
+            commands::mihomo::get_mihomo_rule_providers,
+            commands::mihomo::select_mihomo_proxy,
+            commands::mihomo::test_mihomo_node_delay,
+            commands::mihomo::test_mihomo_group_delay,
+            commands::mihomo::close_mihomo_connection,
+            commands::mihomo::close_all_mihomo_connections,
+            commands::mihomo::verify_rule_effect,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Vanta Tauri application");
+
+    app.run(|app_handle, event| match event {
+        // Graceful shutdown runs here, while the async runtime and Tauri event
+        // loop are still alive. The exit is prevented once, cleanup runs, then the
+        // exit is re-requested; `RunEvent::Exit` only keeps a sync safety net.
+        RunEvent::ExitRequested { code, api, .. } => {
+            let Some(core) = app_handle.try_state::<Arc<CoreManager>>() else {
+                return;
+            };
+            match core.begin_shutdown() {
+                ShutdownGate::Start => {
+                    api.prevent_exit();
+                    let handle = app_handle.clone();
+                    let core = Arc::clone(core.inner());
+                    tauri::async_runtime::spawn(async move {
+                        core.shutdown_async().await;
+                        core.finish_shutdown();
+                        if code == Some(tauri::RESTART_EXIT_CODE) {
+                            handle.restart();
+                        } else {
+                            handle.exit(code.unwrap_or(0));
+                        }
+                    });
+                }
+                // A second exit request arrived mid-cleanup: keep the process
+                // alive until the graceful teardown finishes.
+                ShutdownGate::Wait => api.prevent_exit(),
+                ShutdownGate::Done => {}
+            }
+        }
+        RunEvent::Exit => {
+            if let Some(core) = app_handle.try_state::<Arc<CoreManager>>() {
+                core.shutdown_blocking();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows: false,
+            ..
+        } => {
+            core::tray::show_main_window_from_reopen(app_handle);
+        }
+        _ => {}
+    });
+}
+
+/// Escape characters that could break out of (or terminate) the inline JS/JSON
+/// assignment in the window initialization script.
+fn escape_json_for_inline_script(json: &str) -> String {
+    json.replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
+/// Only the bundled app origin (and the Vite dev server in debug builds) may be
+/// loaded in the main webview. External URLs are opened via the OS browser instead.
+fn is_allowed_app_url(url: &url::Url) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" => {
+            if url.host_str() == Some("tauri.localhost") {
+                return true;
+            }
+            cfg!(debug_assertions)
+                && matches!(url.host_str(), Some("localhost") | Some("127.0.0.1"))
+                && url.port() == Some(1420)
+        }
+        "about" => url.as_str() == "about:blank",
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allows_only_local_app_origins() {
+        for allowed in [
+            "tauri://localhost/",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/index.html",
+            "about:blank",
+        ] {
+            let url = url::Url::parse(allowed).unwrap();
+            assert!(is_allowed_app_url(&url), "{allowed} should be allowed");
+        }
+        for denied in [
+            "https://example.com/",
+            "file:///etc/passwd",
+            "http://tauri.localhost.evil.example/",
+            "tauri://evil/",
+            "javascript:alert(1)",
+            "http://localhost:9999/",
+        ] {
+            let url = url::Url::parse(denied).unwrap();
+            assert!(!is_allowed_app_url(&url), "{denied} should be denied");
+        }
+        let dev = url::Url::parse("http://localhost:1420/").unwrap();
+        assert_eq!(is_allowed_app_url(&dev), cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn escapes_json_for_inline_script() {
+        let original = "{\"theme\":\"</script>&<tag>\u{2028}\u{2029}\"}";
+        let escaped = escape_json_for_inline_script(original);
+        assert!(!escaped.contains('<'));
+        assert!(!escaped.contains('>'));
+        assert!(!escaped.contains('&'));
+        assert!(!escaped.contains('\u{2028}'));
+        assert!(!escaped.contains('\u{2029}'));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&escaped).unwrap(),
+            serde_json::from_str::<serde_json::Value>(original).unwrap()
+        );
+    }
+}

@@ -1,0 +1,2672 @@
+use crate::core::composer::{self, ComposeOptions, ComposeOutput, ComposedTopology, SourceInput};
+use crate::core::config_engine::merge_config_yaml;
+use crate::core::core_updater;
+use crate::core::geodata;
+use crate::core::logging::{level_for_mihomo_line, LogPolicy, LogStore};
+use crate::core::models::{
+    AppSettings, AppUpdateProgress, AppUpdateStatus, CompositionSourceMode, CoreUpdateStatus,
+    Diagnostic, GeodataStatus, LegacyOverrideConfigV1, OverrideFileV2, ProfileComposition,
+    RuntimeStatus, UiState,
+};
+use crate::core::paths::{discover_mihomo_binary, AppPaths};
+use crate::core::policy;
+use crate::core::profile_store::{self, OverridesDiskOutcome};
+use crate::core::storage::LoadOutcome;
+use crate::platform::service;
+use crate::platform::system_proxy::{owner_state_path, SystemProxyManager};
+use crate::t;
+use chrono::Utc;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::Mutex;
+
+const SYSPROXY_PROBE_TTL: Duration = Duration::from_secs(3);
+const MODE_PROBE_TTL: Duration = Duration::from_secs(2);
+/// Cache window for comparing the service core version with the app-managed core.
+const SERVICE_CORE_CHECK_TTL: Duration = Duration::from_secs(30);
+/// A config check must never hold the settings/apply path forever. Third-party
+/// endpoint-security hooks and a busy disk can stall `mihomo -t` indefinitely.
+const VALIDATION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Graceful exit state shared between the async `ExitRequested` hook and the
+/// final synchronous `Exit` safety net.
+const SHUTDOWN_IDLE: u8 = 0;
+const SHUTDOWN_RUNNING: u8 = 1;
+const SHUTDOWN_DONE: u8 = 2;
+/// Bounds so a wedged task can never hang the app exit indefinitely.
+const SHUTDOWN_LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(3);
+const SHUTDOWN_LOCK_TIMEOUT: Duration = Duration::from_secs(2);
+/// Time Mihomo gets to close its TUN device / restore DNS after SIGTERM.
+const SHUTDOWN_CORE_GRACE: Duration = Duration::from_secs(3);
+/// A repeated quit request is allowed through after this long even if the
+/// graceful cleanup has not finished, so a wedged task cannot trap the user in
+/// an app that refuses to quit (the sync `Exit` safety net still runs).
+const SHUTDOWN_ABORT_GRACE: Duration = Duration::from_secs(12);
+/// Timeout for the controller requests used to quiesce traffic before exit.
+const SHUTDOWN_CONTROLLER_TIMEOUT: Duration = Duration::from_millis(900);
+
+/// Error returned to callers that try to start or reload the core while the app
+/// is shutting down.
+fn shutdown_cancelled() -> String {
+    t!("core.manager.appShuttingDown")
+}
+
+/// Outcome of claiming the one-shot shutdown transition.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ShutdownGate {
+    /// This caller owns the cleanup and must run `shutdown_async`.
+    Start,
+    /// Another exit request already owns the cleanup; keep the process alive.
+    Wait,
+    /// Cleanup already finished; the exit may proceed.
+    Done,
+}
+
+/// True when TUN mode is enabled and the installed privileged service is stale
+/// (answers with an older protocol or runs an older core) and should be
+/// reinstalled before start. A service that does not answer at all is left for
+/// the caller's actionable error, so a broken daemon cannot trigger an
+/// authorization prompt on every launch.
+fn tun_service_needs_refresh(
+    installed: bool,
+    available: bool,
+    version: Option<&str>,
+    core_outdated: bool,
+) -> bool {
+    installed && ((available && !service::protocol_compatible(available, version)) || core_outdated)
+}
+
+/// Decision for a repeated exit request while the graceful cleanup still owns
+/// the transition. A wedged cleanup must not trap the user in an app that
+/// refuses to quit; the final sync `Exit` safety net still runs.
+fn repeated_exit_gate(started_at: Option<Instant>, now: Instant) -> ShutdownGate {
+    match started_at {
+        Some(at) if now.saturating_duration_since(at) >= SHUTDOWN_ABORT_GRACE => ShutdownGate::Done,
+        _ => ShutdownGate::Wait,
+    }
+}
+
+fn try_lock_with_retry<'a, T>(
+    mutex: &'a Mutex<T>,
+    timeout: Duration,
+) -> Option<tokio::sync::MutexGuard<'a, T>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(guard) = mutex.try_lock() {
+            return Some(guard);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GeodataUpdateMode {
+    Bootstrap,
+    Auto,
+    Manual,
+}
+
+/// Only signal a recorded PID when it still belongs to a Mihomo process, so a
+/// stale/replaced `mihomo.pid` can never kill an unrelated process.
+fn pid_looks_like_mihomo(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        std::process::Command::new("ps")
+            .arg("-p")
+            .arg(pid.to_string())
+            .arg("-o")
+            .arg("comm=")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .to_lowercase()
+                    .contains("mihomo")
+            })
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| {
+                String::from_utf8_lossy(&out.stdout)
+                    .to_lowercase()
+                    .contains("mihomo")
+            })
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// Startup warnings are kept as structured data so they can be rendered in the
+/// currently active language every time the runtime status is read.
+enum StartupWarning {
+    RestoreRolledBack,
+    RestoreRollbackFailed(String),
+    SettingsRecovered(String),
+    SettingsCorrupt { quarantined_file: Option<String> },
+    OverridesRecovered,
+    OverridesCorrupt,
+    OverridesUnsupportedVersion(u32),
+    SystemProxyUnverified(String),
+}
+
+fn render_startup_warning(warning: &StartupWarning) -> String {
+    match warning {
+        StartupWarning::RestoreRolledBack => {
+            t!("core.manager.unfinishedRestoreRolledBack")
+        }
+        StartupWarning::RestoreRollbackFailed(err) => {
+            t!("core.manager.rollbackInterruptedRestoreFailed", err = err)
+        }
+        StartupWarning::SettingsRecovered(err) => {
+            t!("core.manager.settingsRestoredFromBackup", err = err)
+        }
+        StartupWarning::SettingsCorrupt { quarantined_file } => {
+            let hint = quarantined_file
+                .as_ref()
+                .map(|name| t!("core.manager.corruptFileBackedUp", n = name))
+                .unwrap_or_default();
+            t!("core.manager.settingsCorruptFallback", hint = hint)
+        }
+        StartupWarning::OverridesRecovered => {
+            t!("core.manager.overridesRestoredFromBackup")
+        }
+        StartupWarning::OverridesCorrupt => {
+            t!("core.manager.overridesCorruptReset")
+        }
+        StartupWarning::OverridesUnsupportedVersion(version) => {
+            t!("commands.policyConfigNewerVersion", version = version)
+        }
+        StartupWarning::SystemProxyUnverified(err) => {
+            t!("core.manager.systemProxyStateUnverified", err = err)
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ComposeCacheKey {
+    composition: ProfileComposition,
+    profiles: Vec<(String, String, CompositionSourceMode, i64, u64, u64)>,
+}
+
+fn build_compose_cache_key(paths: &AppPaths, composition: &ProfileComposition) -> ComposeCacheKey {
+    let all_profiles = profile_store::load_profiles(paths);
+    let mut entries = Vec::with_capacity(composition.sources.len());
+    for source in &composition.sources {
+        let meta = all_profiles.iter().find(|p| p.id == source.profile_id);
+        let label = meta
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| source.profile_id.clone());
+        let updated_at = meta.map_or(0, |p| p.updated_at);
+        let (mtime_ms, size) = fs::metadata(paths.profile_yaml(&source.profile_id))
+            .ok()
+            .map(|m| {
+                let mtime = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_millis().min(u128::from(u64::MAX)) as u64);
+                (mtime, m.len())
+            })
+            .unwrap_or((0, 0));
+        entries.push((
+            source.profile_id.clone(),
+            label,
+            source.mode,
+            updated_at,
+            mtime_ms,
+            size,
+        ));
+    }
+    ComposeCacheKey {
+        composition: composition.clone(),
+        profiles: entries,
+    }
+}
+
+fn compose_sources_with_mode(
+    paths: &AppPaths,
+    composition: &ProfileComposition,
+    yaml_overrides: &std::collections::HashMap<String, String>,
+    label_overrides: &std::collections::HashMap<String, String>,
+    strict_missing: bool,
+) -> Result<Option<ComposeOutput>, String> {
+    if composition.is_empty() {
+        return Ok(None);
+    }
+    let profiles = profile_store::load_profiles(paths);
+    let name_by_id: std::collections::HashMap<&str, &str> = profiles
+        .iter()
+        .map(|p| (p.id.as_str(), p.name.as_str()))
+        .collect();
+
+    let mut loaded: Vec<(String, String, CompositionSourceMode, String)> =
+        Vec::with_capacity(composition.sources.len());
+    for source in &composition.sources {
+        let label = label_overrides
+            .get(&source.profile_id)
+            .map(String::as_str)
+            .or_else(|| name_by_id.get(source.profile_id.as_str()).copied())
+            .unwrap_or(source.profile_id.as_str())
+            .to_string();
+        let raw = if let Some(overridden) = yaml_overrides.get(&source.profile_id) {
+            overridden.clone()
+        } else {
+            match profile_store::read_profile_yaml(paths, &source.profile_id) {
+                Ok(yaml) => yaml,
+                Err(_) if !strict_missing && composition.sources.len() == 1 => return Ok(None),
+                Err(err) => {
+                    return Err(t!("core.manager.readProfileFailed", arg0 = label, e = err));
+                }
+            }
+        };
+        loaded.push((source.profile_id.clone(), label, source.mode, raw));
+    }
+
+    let inputs: Vec<SourceInput<'_>> = loaded
+        .iter()
+        .map(|(id, label, mode, raw)| SourceInput {
+            profile_id: id.as_str(),
+            label: label.as_str(),
+            mode: *mode,
+            raw_yaml: raw.as_str(),
+        })
+        .collect();
+
+    composer::compose_sources(&inputs, &ComposeOptions::default()).map(Some)
+}
+
+fn perform_v1_migration(
+    paths: &AppPaths,
+    v1: &LegacyOverrideConfigV1,
+    raw_json: &str,
+    topology: &ComposedTopology,
+) -> Result<(OverrideFileV2, Vec<Diagnostic>), String> {
+    // Write backup first; abort migration if backup fails so v1 is never lost.
+    profile_store::write_v1_backup_if_absent(paths, raw_json)?;
+    let (v2, diags) = policy::migrate::migrate_v1_to_v2(v1, topology);
+    profile_store::save_global_overrides(paths, &v2)?;
+    if let Err(err) = profile_store::save_migration_report(paths, &diags) {
+        eprintln!("[vanta] failed to persist migration report: {err}");
+    }
+    Ok((v2, diags))
+}
+
+fn render_startup_warnings(warnings: &[StartupWarning]) -> Option<String> {
+    if warnings.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = warnings.iter().map(render_startup_warning).collect();
+    Some(parts.join(&t!("core.leak.semicolonSeparator")))
+}
+
+pub struct CoreManager {
+    pub paths: AppPaths,
+    pub logs: Arc<LogStore>,
+    pub http_client: reqwest::Client,
+    pub settings: Mutex<AppSettings>,
+    pub ui_state: Mutex<UiState>,
+    pub overrides: Mutex<OverrideFileV2>,
+    pub overrides_revision: AtomicU64,
+    pub migration_report: Mutex<Option<Vec<Diagnostic>>>,
+    pending_v1_migration: Mutex<Option<(LegacyOverrideConfigV1, String)>>,
+    compose_cache: std::sync::Mutex<Option<(ComposeCacheKey, ComposeOutput)>>,
+    pub system_proxy: Mutex<SystemProxyManager>,
+    /// Serialises profile/overrides state mutations with snapshot export and restore.
+    pub state_lock: Mutex<()>,
+    /// Serialises manual and scheduled backup/restore operations.
+    pub backup_lock: Mutex<()>,
+    /// Backup configuration (contains secrets, persisted with 0600 permissions).
+    pub backup: Mutex<crate::core::backup::config::BackupConfig>,
+    geodata_lock: Mutex<()>,
+    core_update_lock: Mutex<()>,
+    app_update_lock: Mutex<()>,
+    /// Serialises core start/stop transitions so concurrent requests cannot interleave.
+    lifecycle_lock: Mutex<()>,
+    /// Serialises runtime.temp.yaml synthesis, validation, and atomic swap.
+    runtime_build_lock: Mutex<()>,
+    app_update_ready_version: Mutex<Option<String>>,
+    child: Mutex<Option<Child>>,
+    core_started_at: Mutex<Option<i64>>,
+    running_via_service: Mutex<bool>,
+    binary_path: Mutex<Option<PathBuf>>,
+    /// `None` until the version of a real core binary has been detected.
+    core_version: Mutex<Option<String>>,
+    last_error: Mutex<Option<String>>,
+    startup_warnings: Mutex<Vec<StartupWarning>>,
+    observed_mode_cache: Mutex<Option<(Instant, String)>>,
+    service_core_cache: Mutex<Option<(Instant, bool)>>,
+    service_log_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// True when the user explicitly stopped the core; suppresses auto-recovery.
+    user_stopped: AtomicBool,
+    /// One-shot exit transition state (see `ShutdownGate`).
+    shutdown_state: AtomicU8,
+    /// When the graceful exit transition started (watchdog for repeated quits).
+    shutdown_started_at: std::sync::Mutex<Option<Instant>>,
+}
+
+struct ValidationOutcome {
+    validated_by_core: bool,
+    needs_geodata_bootstrap: bool,
+}
+
+impl CoreManager {
+    pub fn new(paths: AppPaths) -> Self {
+        let ui_state = profile_store::load_ui_state(&paths);
+        crate::core::i18n::set_language(crate::core::i18n::Language::resolve(&ui_state.language));
+        let mut warnings: Vec<StartupWarning> = Vec::new();
+
+        // A restore that was interrupted by a crash is rolled back before any profile state is read.
+        match crate::core::snapshot::recover_incomplete_restore(&paths) {
+            Ok(Some(_)) => warnings.push(StartupWarning::RestoreRolledBack),
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!("[vanta] incomplete restore recovery failed: {err}");
+                warnings.push(StartupWarning::RestoreRollbackFailed(err));
+            }
+        }
+        let backup = crate::core::backup::config::load_config(&paths);
+
+        let settings = match profile_store::load_settings_outcome(&paths) {
+            LoadOutcome::Ok(s) => s,
+            LoadOutcome::Missing => {
+                let initial = AppSettings::default();
+                // Persist initial settings immediately so generated controller_secret remains stable across restarts.
+                let _ = profile_store::save_settings(&paths, &initial);
+                initial
+            }
+            LoadOutcome::Recovered { value, err } => {
+                eprintln!("[vanta] settings.json recovered from .bak: {err}");
+                warnings.push(StartupWarning::SettingsRecovered(err));
+                value
+            }
+            LoadOutcome::Corrupt { err, quarantined } => {
+                eprintln!(
+                    "[vanta] settings.json corrupt (quarantined: {:?}): {err}",
+                    quarantined
+                );
+                let quarantined_file = quarantined
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
+                warnings.push(StartupWarning::SettingsCorrupt { quarantined_file });
+                AppSettings::default()
+            }
+        };
+
+        let settings = settings.sanitized();
+
+        let mut migration_report: Option<Vec<Diagnostic>> = None;
+        let mut pending_v1_migration: Option<(LegacyOverrideConfigV1, String)> = None;
+        let overrides = match profile_store::load_global_overrides_disk_outcome(&paths) {
+            OverridesDiskOutcome::V2(o) => {
+                migration_report = profile_store::load_migration_report(&paths);
+                o
+            }
+            OverridesDiskOutcome::Missing => OverrideFileV2::default(),
+            OverridesDiskOutcome::RecoveredV2 { value, err } => {
+                eprintln!("[vanta] global overrides recovered from .bak: {err}");
+                warnings.push(StartupWarning::OverridesRecovered);
+                migration_report = profile_store::load_migration_report(&paths);
+                value
+            }
+            OverridesDiskOutcome::LegacyV1 { config, raw_json } => {
+                let candidate_topology = if settings.composition.is_empty() {
+                    Ok(ComposedTopology::from_base_yaml())
+                } else {
+                    compose_sources_with_mode(
+                        &paths,
+                        &settings.composition,
+                        &std::collections::HashMap::new(),
+                        &std::collections::HashMap::new(),
+                        true,
+                    )
+                    .and_then(|opt| {
+                        opt.map(|out| out.topology)
+                            .ok_or_else(|| "empty composed topology".to_string())
+                    })
+                };
+                match candidate_topology {
+                    Ok(topology) => {
+                        match perform_v1_migration(&paths, &config, &raw_json, &topology) {
+                            Ok((v2, diags)) => {
+                                if !diags.is_empty() {
+                                    migration_report = Some(diags);
+                                }
+                                v2
+                            }
+                            Err(err) => {
+                                eprintln!("[vanta] v1 overrides migration aborted: {err}");
+                                pending_v1_migration = Some((config, raw_json));
+                                OverrideFileV2::default()
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "[vanta] v1 overrides migration deferred (topology unavailable): {err}"
+                        );
+                        pending_v1_migration = Some((config, raw_json));
+                        OverrideFileV2::default()
+                    }
+                }
+            }
+            OverridesDiskOutcome::UnsupportedVersion(ver) => {
+                eprintln!("[vanta] unsupported overrides version {ver}; leaving file untouched");
+                warnings.push(StartupWarning::OverridesUnsupportedVersion(ver));
+                OverrideFileV2::default()
+            }
+            OverridesDiskOutcome::Corrupt { err, quarantined } => {
+                eprintln!(
+                    "[vanta] global overrides corrupt (quarantined: {:?}): {err}",
+                    quarantined
+                );
+                warnings.push(StartupWarning::OverridesCorrupt);
+                OverrideFileV2::default()
+            }
+        };
+
+        let mut system_proxy_manager = SystemProxyManager::new(owner_state_path(&paths.root));
+        let keep_system_proxy = settings.system_proxy.then_some(settings.mixed_port);
+        if let Err(err) = system_proxy_manager.recover_on_start(keep_system_proxy) {
+            eprintln!("[vanta] system proxy recovery skipped: {err}");
+            warnings.push(StartupWarning::SystemProxyUnverified(err));
+        }
+
+        let binary = discover_mihomo_binary(Some(&paths.root));
+
+        let logs = Arc::new(LogStore::new(
+            &paths.root,
+            LogPolicy::from_days(settings.log_retention_days),
+        ));
+
+        let http_client = reqwest::Client::builder()
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
+        Self {
+            paths,
+            logs,
+            http_client,
+            settings: Mutex::new(settings),
+            ui_state: Mutex::new(ui_state),
+            overrides: Mutex::new(overrides),
+            overrides_revision: AtomicU64::new(0),
+            migration_report: Mutex::new(migration_report),
+            pending_v1_migration: Mutex::new(pending_v1_migration),
+            compose_cache: std::sync::Mutex::new(None),
+            system_proxy: Mutex::new(system_proxy_manager),
+            state_lock: Mutex::new(()),
+            backup_lock: Mutex::new(()),
+            backup: Mutex::new(backup),
+            geodata_lock: Mutex::new(()),
+            core_update_lock: Mutex::new(()),
+            app_update_lock: Mutex::new(()),
+            lifecycle_lock: Mutex::new(()),
+            runtime_build_lock: Mutex::new(()),
+            app_update_ready_version: Mutex::new(None),
+            child: Mutex::new(None),
+            core_started_at: Mutex::new(None),
+            running_via_service: Mutex::new(false),
+            binary_path: Mutex::new(binary),
+            core_version: Mutex::new(None),
+            last_error: Mutex::new(None),
+            startup_warnings: Mutex::new(warnings),
+            observed_mode_cache: Mutex::new(None),
+            service_core_cache: Mutex::new(None),
+            service_log_task: Mutex::new(None),
+            user_stopped: AtomicBool::new(false),
+            shutdown_state: AtomicU8::new(SHUTDOWN_IDLE),
+            shutdown_started_at: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub fn mark_user_stopped(&self, stopped: bool) {
+        self.user_stopped.store(stopped, Ordering::Relaxed);
+    }
+
+    pub fn is_user_stopped(&self) -> bool {
+        self.user_stopped.load(Ordering::Relaxed)
+    }
+
+    pub async fn invalidate_service_core_cache(&self) {
+        *self.service_core_cache.lock().await = None;
+    }
+
+    /// Verify a self-updated core against the signed manifest (the verified cache
+    /// allows offline checks), then install the privileged service. Without a
+    /// signed hash the installer falls back to the bundled sidecar, which is
+    /// already covered by the app bundle's signature.
+    pub async fn install_service_verified(&self) -> Result<(), String> {
+        let app_data_dir = self.paths.root.clone();
+        let trusted_core_sha = core_updater::trusted_managed_binary_sha(&app_data_dir).await;
+        tokio::task::spawn_blocking(move || {
+            service::install_service(&app_data_dir, trusted_core_sha.as_deref())
+        })
+        .await
+        .map_err(|e| t!("core.manager.installServiceTaskFailed", e = e))??;
+        // The service core changed, so any cached version comparison is stale.
+        self.invalidate_service_core_cache().await;
+        Ok(())
+    }
+
+    /// True when an installed service runs a missing or different Mihomo core
+    /// than the binary the app would launch.
+    pub async fn service_core_outdated(&self) -> bool {
+        let installed = tokio::task::spawn_blocking(service::is_service_installed)
+            .await
+            .unwrap_or(false);
+        self.service_core_outdated_at(installed, &service::installed_core_path())
+            .await
+    }
+
+    /// True when the installed service runs a different Mihomo version than the
+    /// binary the app would launch. `mihomo -v` is cached briefly so frequent
+    /// status polls do not spawn processes each time.
+    async fn service_core_outdated_at(&self, service_installed: bool, service_core: &Path) -> bool {
+        if !service_installed {
+            return false;
+        }
+        // Hold the cache lock across the bounded probes so concurrent status
+        // polls coalesce instead of spawning duplicate `mihomo -v` processes.
+        let mut cache = self.service_core_cache.lock().await;
+        if let Some((checked_at, outdated)) = *cache {
+            if checked_at.elapsed() < SERVICE_CORE_CHECK_TTL {
+                return outdated;
+            }
+        }
+        let managed = self.binary_path.lock().await.clone();
+        let outdated = match managed {
+            None => false,
+            Some(_) if !service_core.is_file() => true,
+            Some(binary) => {
+                let (managed_version, service_version) = tokio::join!(
+                    core_updater::probe_version_tag(&binary),
+                    core_updater::probe_version_tag(service_core),
+                );
+                match (managed_version, service_version) {
+                    (Some(managed_version), Some(service_version)) => {
+                        managed_version != service_version
+                    }
+                    // Unknown versions: `start()` reports the precise mismatch
+                    // error when TUN mode actually needs the service core.
+                    _ => false,
+                }
+            }
+        };
+        *cache = Some((Instant::now(), outdated));
+        outdated
+    }
+
+    pub fn next_overrides_revision(&self) -> u64 {
+        self.overrides_revision.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub fn invalidate_compose_cache(&self) {
+        if let Ok(mut guard) = self.compose_cache.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn read_global_overrides(&self) -> OverrideFileV2 {
+        match profile_store::load_global_overrides_outcome(&self.paths) {
+            LoadOutcome::Ok(o) | LoadOutcome::Recovered { value: o, .. } => o,
+            LoadOutcome::Missing | LoadOutcome::Corrupt { .. } => OverrideFileV2::default(),
+        }
+    }
+
+    /// Retry a deferred v1->v2 migration when the active composition becomes readable.
+    /// Returns the migrated overrides when migration just completed so the caller can
+    /// reload the runtime and broadcast an `overrides-updated` event.
+    pub async fn try_complete_pending_migration(
+        &self,
+        settings: &AppSettings,
+    ) -> Option<OverrideFileV2> {
+        let pending = self.pending_v1_migration.lock().await.clone();
+        let (v1, raw_json) = pending?;
+        let topology = if settings.composition.is_empty() {
+            Ok(ComposedTopology::from_base_yaml())
+        } else {
+            self.compose_current_cached(settings, true).and_then(|opt| {
+                opt.map(|o| o.topology)
+                    .ok_or_else(|| "empty topology".to_string())
+            })
+        };
+        let Ok(topology) = topology else {
+            return None;
+        };
+        match perform_v1_migration(&self.paths, &v1, &raw_json, &topology) {
+            Ok((v2, diags)) => {
+                *self.overrides.lock().await = v2.clone();
+                *self.migration_report.lock().await = (!diags.is_empty()).then_some(diags);
+                *self.pending_v1_migration.lock().await = None;
+                Some(v2)
+            }
+            Err(err) => {
+                eprintln!("[vanta] deferred v1 migration retry failed: {err}");
+                None
+            }
+        }
+    }
+
+    /// Drop any deferred v1 migration once a newer v2 overrides draft is applied.
+    pub async fn clear_pending_v1_migration(&self) {
+        *self.pending_v1_migration.lock().await = None;
+    }
+
+    pub fn compose_for(
+        &self,
+        composition: &ProfileComposition,
+        yaml_overrides: &std::collections::HashMap<String, String>,
+    ) -> Result<Option<ComposeOutput>, String> {
+        self.compose_for_with_labels(
+            composition,
+            yaml_overrides,
+            &std::collections::HashMap::new(),
+        )
+    }
+
+    pub fn compose_for_with_labels(
+        &self,
+        composition: &ProfileComposition,
+        yaml_overrides: &std::collections::HashMap<String, String>,
+        label_overrides: &std::collections::HashMap<String, String>,
+    ) -> Result<Option<ComposeOutput>, String> {
+        compose_sources_with_mode(
+            &self.paths,
+            composition,
+            yaml_overrides,
+            label_overrides,
+            false,
+        )
+    }
+
+    pub fn compose_current_cached(
+        &self,
+        settings: &AppSettings,
+        strict_missing: bool,
+    ) -> Result<Option<ComposeOutput>, String> {
+        if settings.composition.is_empty() {
+            return Ok(None);
+        }
+        let cache_key = build_compose_cache_key(&self.paths, &settings.composition);
+        if let Ok(guard) = self.compose_cache.lock() {
+            if let Some((cached_key, cached_output)) = guard.as_ref() {
+                if *cached_key == cache_key {
+                    return Ok(Some(cached_output.clone()));
+                }
+            }
+        }
+        let output = compose_sources_with_mode(
+            &self.paths,
+            &settings.composition,
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+            strict_missing,
+        )?;
+        if let Some(ref value) = output {
+            if let Ok(mut guard) = self.compose_cache.lock() {
+                *guard = Some((cache_key, value.clone()));
+            }
+        }
+        Ok(output)
+    }
+
+    pub fn compose_current(&self, settings: &AppSettings) -> Result<Option<ComposeOutput>, String> {
+        self.compose_current_cached(settings, false)
+    }
+
+    pub async fn set_observed_mode(&self, mode: String) {
+        *self.observed_mode_cache.lock().await = Some((Instant::now(), mode));
+    }
+
+    pub async fn invalidate_observed_caches(&self) {
+        *self.observed_mode_cache.lock().await = None;
+        self.system_proxy.lock().await.invalidate_cache();
+    }
+
+    /// Cheap session fingerprint for the background traffic collector.
+    ///
+    /// Returns `None` while no core session is marked as started. A changed
+    /// start timestamp, controller port or secret means the collector must
+    /// re-baseline instead of carrying counters across core sessions.
+    pub async fn traffic_session(&self) -> Option<(u16, String, i64)> {
+        let started_at = (*self.core_started_at.lock().await)?;
+        let settings = self.settings.lock().await;
+        Some((
+            settings.controller_port,
+            settings.controller_secret.clone(),
+            started_at,
+        ))
+    }
+
+    async fn observe_system_proxy(&self, expected_port: u16, fallback: bool) -> bool {
+        if let Some(cached) = self
+            .system_proxy
+            .lock()
+            .await
+            .cached_observed(SYSPROXY_PROBE_TTL)
+        {
+            return cached;
+        }
+        let probed = tokio::task::spawn_blocking(SystemProxyManager::probe_os)
+            .await
+            .ok()
+            .flatten();
+        match probed {
+            Some(obs) => {
+                let active = obs.matches_vanta(expected_port);
+                self.system_proxy.lock().await.record_observed(active);
+                active
+            }
+            None => fallback,
+        }
+    }
+
+    async fn observe_core_mode(
+        &self,
+        running: bool,
+        controller_addr: &str,
+        controller_secret: &str,
+        fallback: &str,
+    ) -> String {
+        if !running {
+            *self.observed_mode_cache.lock().await = None;
+            return fallback.to_string();
+        }
+        {
+            let guard = self.observed_mode_cache.lock().await;
+            if let Some((ts, ref mode)) = *guard {
+                if ts.elapsed() <= MODE_PROBE_TTL {
+                    return mode.clone();
+                }
+            }
+        }
+
+        let url = format!("http://{controller_addr}/configs");
+        let observed = match self
+            .http_client
+            .get(&url)
+            .timeout(Duration::from_millis(450))
+            .bearer_auth(controller_secret)
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => resp
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| {
+                    v.get("mode")
+                        .and_then(|m| m.as_str())
+                        .map(|s| s.to_ascii_lowercase())
+                })
+                .filter(|m| matches!(m.as_str(), "rule" | "global" | "direct")),
+            _ => None,
+        };
+
+        if let Some(mode) = observed {
+            *self.observed_mode_cache.lock().await = Some((Instant::now(), mode.clone()));
+            mode
+        } else {
+            fallback.to_string()
+        }
+    }
+
+    pub async fn status(&self) -> RuntimeStatus {
+        let via_service = *self.running_via_service.lock().await;
+        let (service_installed, service_running, service_core_running, service_version) =
+            tokio::task::spawn_blocking(|| {
+                let installed = service::is_service_installed();
+                let (available, mihomo_up, version) = service::probe();
+                (installed, available, mihomo_up, version)
+            })
+            .await
+            .unwrap_or((false, false, false, None));
+        let service_compatible = service_version
+            .as_deref()
+            .map(|version| version == service::SERVICE_PROTOCOL_VERSION)
+            .unwrap_or(true);
+        let service_core_outdated = self
+            .service_core_outdated_at(service_installed, &service::installed_core_path())
+            .await;
+
+        let local_running = {
+            let mut guard = self.child.lock().await;
+            if let Some(child) = guard.as_mut() {
+                match child.try_wait() {
+                    Ok(None) => true,
+                    _ => {
+                        *guard = None;
+                        false
+                    }
+                }
+            } else {
+                false
+            }
+        };
+
+        let running = if via_service {
+            if !service_core_running {
+                *self.running_via_service.lock().await = false;
+                if let Some(task) = self.service_log_task.lock().await.take() {
+                    task.abort();
+                }
+            }
+            service_core_running
+        } else {
+            local_running || service_core_running
+        };
+
+        let core_started_at = {
+            let mut started_at = self.core_started_at.lock().await;
+            if !running {
+                *started_at = None;
+            }
+            *started_at
+        };
+
+        let settings = self.settings.lock().await.clone();
+        let binary = self.binary_path.lock().await.clone();
+        let version = self
+            .core_version
+            .lock()
+            .await
+            .clone()
+            .unwrap_or_else(|| t!("core.manager.coreNotRunning"));
+        let last_error = self.last_error.lock().await.clone();
+        let storage_warning = render_startup_warnings(&self.startup_warnings.lock().await);
+        let controller_addr = format!("127.0.0.1:{}", settings.controller_port);
+
+        let observed_system_proxy = self
+            .observe_system_proxy(settings.mixed_port, settings.system_proxy)
+            .await;
+        let observed_mode = self
+            .observe_core_mode(
+                running,
+                &controller_addr,
+                &settings.controller_secret,
+                &settings.mode,
+            )
+            .await;
+
+        RuntimeStatus {
+            core_running: running,
+            core_started_at,
+            core_version: version,
+            binary_found: binary.is_some(),
+            binary_path: binary.map(|p| p.to_string_lossy().to_string()),
+            observed_mode,
+            desired_mode: settings.mode,
+            system_proxy: observed_system_proxy,
+            tun_enabled: settings.tun_enabled,
+            leak_protection_enabled: settings.leak_protection_enabled,
+            service_installed,
+            service_running,
+            service_version,
+            service_compatible,
+            service_core_outdated,
+            tun_supported: cfg!(target_os = "macos"),
+            mixed_port: settings.mixed_port,
+            controller_addr,
+            controller_secret: settings.controller_secret,
+            last_error,
+            storage_warning,
+        }
+    }
+
+    pub async fn geodata_status(&self) -> GeodataStatus {
+        let settings = self.settings.lock().await.clone();
+        geodata::status(
+            &self.paths.root,
+            settings.geodata_auto_update,
+            settings.geodata_update_interval_hours,
+        )
+    }
+
+    async fn synthesize_active_config_with(
+        &self,
+        settings: &AppSettings,
+    ) -> Result<String, String> {
+        let overrides = self.overrides.lock().await.clone();
+        let composed = self.compose_current(settings)?;
+        merge_config_yaml(composed.as_ref(), settings, &overrides)
+    }
+
+    async fn synthesize_active_config(&self) -> Result<String, String> {
+        let settings = self.settings.lock().await.clone();
+        self.synthesize_active_config_with(&settings).await
+    }
+
+    pub async fn geodata_update_due(&self, now_ms: i64) -> bool {
+        let settings = self.settings.lock().await.clone();
+        if !settings.geodata_auto_update {
+            return false;
+        }
+        let interval_hours = settings.geodata_update_interval_hours;
+        if interval_hours == 0 {
+            return false;
+        }
+        // Avoid synthesizing the profile every scheduler tick: missing/stale base
+        // databases or an existing stale ASN database are due without inspecting rules.
+        if geodata::is_geodata_due(&self.paths.root, "", interval_hours, now_ms) {
+            return true;
+        }
+        if self.paths.root.join(geodata::ASN_FILE).is_file() {
+            return false;
+        }
+        let yaml = match self.synthesize_active_config_with(&settings).await {
+            Ok(yaml) => yaml,
+            Err(err) => {
+                eprintln!("[vanta] geodata due check skipped: {err}");
+                return false;
+            }
+        };
+        geodata::references_asn(&yaml)
+    }
+
+    /// Download fresh Geo databases through the running local proxy and hot-reload the core.
+    /// Manual updates include the optional ASN database so the Geo status becomes complete.
+    pub async fn update_geodata(&self, app: &AppHandle) -> Result<GeodataStatus, String> {
+        self.download_geodata_inner(app, GeodataUpdateMode::Manual)
+            .await
+    }
+
+    /// Background refresh keeps the optional ASN database on-demand.
+    pub async fn update_geodata_auto(&self, app: &AppHandle) -> Result<GeodataStatus, String> {
+        self.download_geodata_inner(app, GeodataUpdateMode::Auto)
+            .await
+    }
+
+    async fn download_geodata_inner(
+        &self,
+        app: &AppHandle,
+        mode: GeodataUpdateMode,
+    ) -> Result<GeodataStatus, String> {
+        let runtime = self.status().await;
+        if !runtime.core_running {
+            return Err(t!("core.manager.geoDataNeedsConnectedProxy"));
+        }
+        let proxy_url = format!("http://127.0.0.1:{}", runtime.mixed_port);
+        let yaml = self.synthesize_active_config().await?;
+        let skip_if_present = matches!(mode, GeodataUpdateMode::Bootstrap);
+        let include_optional_asn = matches!(mode, GeodataUpdateMode::Manual);
+        let targets = geodata::download_targets(&self.paths.root, &yaml, include_optional_asn);
+        // Serialize manual refreshes, post-connect bootstrap, and the background scheduler.
+        {
+            let _guard = self.geodata_lock.lock().await;
+            if skip_if_present && geodata::missing_geodata(&self.paths.root, &yaml).is_empty() {
+                return Ok(self.geodata_status().await);
+            }
+            geodata::download_databases(&self.paths.root, Some(&proxy_url), &targets).await?;
+        }
+        let status = self.geodata_status().await;
+        let _ = app.emit("geodata-updated", &status);
+
+        if self.status().await.core_running {
+            if let Err(err) = self.reload_or_start(app).await {
+                return Err(t!("core.manager.reloadFailedAfterUpdate", err = err));
+            }
+        }
+
+        Ok(status)
+    }
+
+    fn spawn_post_connect_geodata_bootstrap(app: &AppHandle, mixed_port: u16) {
+        let Some(core) = app
+            .try_state::<Arc<CoreManager>>()
+            .map(|state| state.inner().clone())
+        else {
+            return;
+        };
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let proxy_addr = format!("127.0.0.1:{mixed_port}");
+            let mut ready = false;
+            for _ in 0..25 {
+                if core.is_user_stopped() {
+                    return;
+                }
+                if tokio::net::TcpStream::connect(&proxy_addr).await.is_ok() {
+                    ready = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            if !ready {
+                eprintln!(
+                    "[vanta] post-connect geodata download skipped: proxy {proxy_addr} not ready"
+                );
+                return;
+            }
+            if let Err(err) = core
+                .download_geodata_inner(&app, GeodataUpdateMode::Bootstrap)
+                .await
+            {
+                eprintln!("[vanta] post-connect geodata download failed: {err}");
+            }
+        });
+    }
+
+    pub async fn core_update_status(&self) -> CoreUpdateStatus {
+        let settings = self.settings.lock().await.clone();
+        let state = core_updater::load_state(&self.paths.root);
+        let binary = self.binary_path.lock().await.clone();
+        let current_version = match &binary {
+            Some(bin) => core_updater::probe_version_tag(bin).await,
+            None => None,
+        };
+        let managed_path = self.paths.managed_binary_path();
+        let managed = binary
+            .as_ref()
+            .map(|path| path == &managed_path)
+            .unwrap_or(false);
+        let update_available = match (&state.latest_version, &current_version) {
+            (Some(latest), Some(current)) => core_updater::is_newer_version(latest, current),
+            (Some(_), None) => true,
+            _ => false,
+        };
+
+        CoreUpdateStatus {
+            current_version,
+            latest_version: state.latest_version,
+            update_available,
+            auto_update: settings.core_auto_update,
+            update_interval_hours: settings.core_update_interval_hours,
+            last_checked_at: state.last_checked_at,
+            managed,
+            source: core_updater::core_manifest_url(),
+        }
+    }
+
+    pub async fn app_update_status(&self) -> AppUpdateStatus {
+        let settings = self.settings.lock().await.clone();
+        let state = crate::core::app_updater::load_state(&self.paths.root);
+        let current_version = env!("CARGO_PKG_VERSION").to_string();
+        let update_available = state
+            .latest_version
+            .as_deref()
+            .map(|latest| core_updater::is_newer_version(latest, &current_version))
+            .unwrap_or(false);
+        let restart_required = self.app_update_ready_version.lock().await.is_some();
+
+        AppUpdateStatus {
+            current_version,
+            latest_version: state.latest_version,
+            update_available,
+            auto_check: settings.app_auto_check,
+            update_interval_hours: settings.app_auto_check_interval_hours,
+            last_checked_at: state.last_checked_at,
+            release_notes: state.release_notes,
+            release_date: state.release_date,
+            restart_required,
+            source: crate::core::app_updater::endpoint_url(),
+        }
+    }
+
+    async fn check_app_update_locked(
+        &self,
+        app: &AppHandle,
+    ) -> Result<(AppUpdateStatus, Option<tauri_plugin_updater::Update>), String> {
+        let update = crate::core::app_updater::check_for_update(app).await?;
+        crate::core::app_updater::persist_check(
+            &self.paths.root,
+            env!("CARGO_PKG_VERSION"),
+            update.as_ref(),
+        )?;
+        let status = self.app_update_status().await;
+        Ok((status, update))
+    }
+
+    /// Check for a newer desktop app release and persist the result.
+    pub async fn check_app_update(&self, app: &AppHandle) -> Result<AppUpdateStatus, String> {
+        let _guard = self.app_update_lock.lock().await;
+        let (status, _) = self.check_app_update_locked(app).await?;
+        Ok(status)
+    }
+
+    /// Snapshot local config/profiles/overrides before an app or core upgrade.
+    /// Best-effort: failures are logged but do not block the upgrade.
+    async fn write_pre_upgrade_backup(&self, reason: &str) {
+        let device_id = { self.backup.lock().await.device_id.clone() };
+        let _state = self.state_lock.lock().await;
+        match crate::core::snapshot::export_snapshot(
+            &self.paths,
+            &device_id,
+            env!("CARGO_PKG_VERSION"),
+        ) {
+            Ok(payload) => {
+                match crate::core::snapshot::write_pre_upgrade_backup(&self.paths, reason, &payload)
+                {
+                    Ok(name) => eprintln!("[vanta] pre-upgrade backup written: {name}"),
+                    Err(err) => eprintln!("[vanta] pre-upgrade backup failed: {err}"),
+                }
+            }
+            Err(err) => eprintln!("[vanta] pre-upgrade snapshot failed: {err}"),
+        }
+    }
+
+    /// Download and install the latest signed desktop app update.
+    ///
+    /// On macOS/Linux the caller must restart the app afterwards; on Windows the
+    /// updater launches the installer and exits the current process itself.
+    pub async fn install_app_update(&self, app: &AppHandle) -> Result<AppUpdateStatus, String> {
+        let _guard = self.app_update_lock.lock().await;
+        let (_, update) = self.check_app_update_locked(app).await?;
+        let Some(update) = update else {
+            return Ok(self.app_update_status().await);
+        };
+
+        let version = update.version.clone();
+        self.write_pre_upgrade_backup("app-update").await;
+        let downloaded = Arc::new(AtomicU64::new(0));
+        let downloaded_chunks = downloaded.clone();
+        let downloaded_finished = downloaded.clone();
+        let progress_app = app.clone();
+        let finished_app = app.clone();
+        let progress_version = version.clone();
+        let finished_version = version.clone();
+
+        update
+            .download_and_install(
+                move |chunk_len, content_length| {
+                    let total = downloaded_chunks.fetch_add(chunk_len as u64, Ordering::Relaxed)
+                        + chunk_len as u64;
+                    let _ = progress_app.emit(
+                        "app-update-progress",
+                        AppUpdateProgress {
+                            stage: "downloading".to_string(),
+                            version: progress_version.clone(),
+                            downloaded: total,
+                            total: content_length,
+                        },
+                    );
+                },
+                move || {
+                    let _ = finished_app.emit(
+                        "app-update-progress",
+                        AppUpdateProgress {
+                            stage: "installing".to_string(),
+                            version: finished_version.clone(),
+                            downloaded: downloaded_finished.load(Ordering::Relaxed),
+                            total: None,
+                        },
+                    );
+                },
+            )
+            .await
+            .map_err(|e| crate::core::app_updater::error_message(&e))?;
+
+        *self.app_update_ready_version.lock().await = Some(version);
+        Ok(self.app_update_status().await)
+    }
+
+    /// Check GitHub for a newer Mihomo release and install it.
+    ///
+    /// The new binary is staged and verified (`-v` + `-t`) before the running core is
+    /// stopped. It is installed under the app data dir (never into the signed app
+    /// bundle); when the core was running it is restarted, and rolled back on failure.
+    pub async fn update_core(&self, app: &AppHandle) -> Result<CoreUpdateStatus, String> {
+        let _guard = self.core_update_lock.lock().await;
+        if self.settings.lock().await.tun_enabled {
+            return Err(t!("core.manager.tunServiceCoreSync"));
+        }
+
+        let old_bin = {
+            let mut guard = self.binary_path.lock().await;
+            if guard.is_none() {
+                *guard = discover_mihomo_binary(Some(&self.paths.root));
+            }
+            guard.clone()
+        };
+        let current_version = match &old_bin {
+            Some(bin) => core_updater::probe_version_tag(bin).await,
+            None => None,
+        };
+
+        let release = core_updater::fetch_latest_release(&self.paths.root).await?;
+        let now = Utc::now().timestamp_millis();
+        let mut state = core_updater::load_state(&self.paths.root);
+        state.last_checked_at = now;
+        state.latest_version = Some(release.tag.clone());
+        core_updater::save_state(&self.paths.root, &state)?;
+
+        let need_update = match &current_version {
+            Some(current) => core_updater::is_newer_version(&release.tag, current),
+            None => true,
+        };
+        if !need_update {
+            return Ok(self.core_update_status().await);
+        }
+
+        let bin_dir = self.paths.root.join("bin");
+        fs::create_dir_all(&bin_dir).map_err(|e| t!("updater.core.createCoreDirFailed", e = e))?;
+        let staging = bin_dir.join(format!(".mihomo-staging-{}", std::process::id()));
+        let _ = fs::remove_file(&staging);
+
+        if let Err(err) = core_updater::download_asset(&release, &staging).await {
+            let _ = fs::remove_file(&staging);
+            return Err(err);
+        }
+        if let Err(err) = core_updater::verify_binary(
+            &staging,
+            &release.tag,
+            &self.paths.root,
+            &self.paths.runtime_yaml,
+        )
+        .await
+        {
+            let _ = fs::remove_file(&staging);
+            return Err(err);
+        }
+
+        self.write_pre_upgrade_backup("core-update").await;
+        if self.is_shutting_down() {
+            let _ = fs::remove_file(&staging);
+            return Err(shutdown_cancelled());
+        }
+        let was_running = self.status().await.core_running;
+        if was_running {
+            self.stop().await;
+        }
+        if self.is_shutting_down() {
+            let _ = fs::remove_file(&staging);
+            return Err(shutdown_cancelled());
+        }
+
+        let target = self.paths.managed_binary_path();
+        let prev = match core_updater::install_binary(&staging, &target) {
+            Ok(prev) => prev,
+            Err(err) => {
+                let _ = fs::remove_file(&staging);
+                if was_running && !self.is_shutting_down() {
+                    let _ = self.start(app).await;
+                }
+                return Err(err);
+            }
+        };
+        *self.binary_path.lock().await = Some(target.clone());
+        self.invalidate_service_core_cache().await;
+        if let Some(line) = core_updater::read_version_output(&target).await {
+            *self.core_version.lock().await = Some(line);
+        }
+
+        if was_running && !self.is_shutting_down() {
+            if let Err(err) = self.start(app).await {
+                if self.is_shutting_down() {
+                    return Err(err);
+                }
+                self.stop().await;
+                core_updater::rollback_binary(&target, prev.as_deref());
+                *self.binary_path.lock().await = old_bin.clone();
+                self.invalidate_service_core_cache().await;
+                if let Some(old) = old_bin.as_ref() {
+                    if let Some(line) = core_updater::read_version_output(old).await {
+                        *self.core_version.lock().await = Some(line);
+                    }
+                    let _ = self.start(app).await;
+                }
+                return Err(t!("core.manager.newCoreRolledBack", err = err));
+            }
+        }
+
+        let status = self.core_update_status().await;
+        let snapshot = self.status().await;
+        crate::core::tray::sync_tray_menu(app, &snapshot);
+        let _ = app.emit("runtime-status-changed", &snapshot);
+        Ok(status)
+    }
+
+    /// Write a synthesized config to `temp_path` and validate it with `mihomo -t` when
+    /// a core binary is available. Returns `Ok(false)` when only structural checks ran.
+    async fn write_and_validate_synthesized(
+        &self,
+        synthesized: &str,
+        temp_path: &Path,
+        write_error: &str,
+        validation_error: &str,
+    ) -> Result<ValidationOutcome, String> {
+        // Geo databases are never bundled and are only downloaded after the proxy is
+        // connected. When a profile references GEOIP/GEOSITE/IP-ASN while the databases
+        // are still absent, strip only the entries backed by missing databases for a
+        // bootstrap config so Mihomo can start and connect, then download via the local
+        // proxy and hot-reload. Missing ASN keeps working GEOIP/GEOSITE rules intact.
+        let missing = geodata::missing_geodata(&self.paths.root, synthesized);
+        let needs_geodata_bootstrap = !missing.is_empty();
+        let config_to_write: std::borrow::Cow<'_, str> = if needs_geodata_bootstrap {
+            std::borrow::Cow::Owned(geodata::strip_missing_geodata_references(
+                synthesized,
+                &missing,
+            )?)
+        } else {
+            std::borrow::Cow::Borrowed(synthesized)
+        };
+
+        if let Err(err) = fs::write(temp_path, config_to_write.as_ref()) {
+            let _ = fs::remove_file(temp_path);
+            return Err(format!("{write_error}: {err}"));
+        }
+
+        let Some(bin) = self.binary_path.lock().await.clone() else {
+            return Ok(ValidationOutcome {
+                validated_by_core: false,
+                needs_geodata_bootstrap,
+            });
+        };
+        let mut command = Command::new(&bin);
+        command
+            .arg("-t")
+            .arg("-d")
+            .arg(&self.paths.root)
+            .arg("-f")
+            .arg(temp_path);
+        // Mihomo's config validation is a short-lived, mostly serial workload.
+        // Limiting its scheduler threads avoids a known Windows stall when a
+        // third-party DLL suspends runtime threads during validation.
+        if std::env::var_os("GOMAXPROCS").is_none() {
+            command.env("GOMAXPROCS", "1");
+        }
+        let output = match run_bounded_validation(command, VALIDATION_TIMEOUT).await {
+            Ok(output) => output,
+            Err(err) => {
+                let _ = fs::remove_file(temp_path);
+                return Err(format!("{validation_error}: {err}"));
+            }
+        };
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let mut detail = if !stderr.trim().is_empty() {
+                stderr.trim().to_string()
+            } else {
+                stdout.trim().to_string()
+            };
+            if geodata::is_geodata_error(&detail) {
+                if let Some(hint) = geodata::missing_geodata_hint(&missing) {
+                    detail.push('\n');
+                    detail.push_str(&hint);
+                }
+            }
+            let _ = fs::remove_file(temp_path);
+            return Err(format!("{validation_error}: {detail}"));
+        }
+
+        Ok(ValidationOutcome {
+            validated_by_core: true,
+            needs_geodata_bootstrap,
+        })
+    }
+
+    /// Synthesize `runtime.yaml`, validate with `mihomo -t` if binary exists, and atomically swap.
+    /// Returns `Ok(true)` when geo-dependent entries were stripped for bootstrap and a
+    /// post-connect proxy download should restore the full config once connected.
+    pub async fn build_and_validate_runtime(&self) -> Result<bool, String> {
+        let _build_guard = self.runtime_build_lock.lock().await;
+        let synthesized = self.synthesize_active_config().await?;
+        let outcome = self
+            .write_and_validate_synthesized(
+                &synthesized,
+                &self.paths.runtime_temp_yaml,
+                &t!("core.manager.writeTempConfigFailed"),
+                &t!("core.manager.configValidationFailed"),
+            )
+            .await?;
+
+        fs::rename(&self.paths.runtime_temp_yaml, &self.paths.runtime_yaml)
+            .map_err(|e| t!("core.manager.replaceRuntimeYamlFailed", e = e))?;
+
+        Ok(outcome.needs_geodata_bootstrap)
+    }
+
+    /// Validate a synthesized YAML string with `mihomo -t` using a temp file and clean it up.
+    pub async fn validate_synthesized_yaml_with_mihomo(
+        &self,
+        synthesized: &str,
+    ) -> Result<bool, String> {
+        let temp_path = self.paths.root.join("overrides.validate.yaml");
+        let result = self
+            .write_and_validate_synthesized(
+                synthesized,
+                &temp_path,
+                &t!("core.manager.writeCandidateConfigFailed"),
+                &t!("core.manager.configValidationFailed"),
+            )
+            .await
+            .map(|outcome| outcome.validated_by_core);
+        let _ = fs::remove_file(&temp_path);
+        result
+    }
+
+    /// Validate a hypothetical multi-subscription composition without touching runtime.yaml or live state.
+    pub async fn validate_candidate_composition(
+        &self,
+        composition: &crate::core::models::ProfileComposition,
+        yaml_overrides: &std::collections::HashMap<String, String>,
+        overrides: &OverrideFileV2,
+    ) -> Result<bool, String> {
+        self.validate_candidate_composition_with_labels(
+            composition,
+            yaml_overrides,
+            &std::collections::HashMap::new(),
+            overrides,
+        )
+        .await
+    }
+
+    pub async fn validate_candidate_composition_with_labels(
+        &self,
+        composition: &crate::core::models::ProfileComposition,
+        yaml_overrides: &std::collections::HashMap<String, String>,
+        label_overrides: &std::collections::HashMap<String, String>,
+        overrides: &OverrideFileV2,
+    ) -> Result<bool, String> {
+        let settings = self.settings.lock().await.clone();
+        let composed =
+            self.compose_for_with_labels(composition, yaml_overrides, label_overrides)?;
+        let synthesized = merge_config_yaml(composed.as_ref(), &settings, overrides)?;
+        let temp_path = self.paths.root.join("candidate.validate.yaml");
+        let result = self
+            .write_and_validate_synthesized(
+                &synthesized,
+                &temp_path,
+                &t!("core.manager.writeCandidateConfigFailed"),
+                &t!("core.manager.candidateConfigInvalid"),
+            )
+            .await
+            .map(|outcome| outcome.validated_by_core);
+        let _ = fs::remove_file(&temp_path);
+        result
+    }
+
+    /// Refresh a remote profile and validate it against `active_composition` when present.
+    /// Rolls back both YAML and profile metadata and notifies the frontend if validation fails.
+    /// Caller must hold `self.state_lock`.
+    pub async fn refresh_remote_profile_validated(
+        &self,
+        app: &AppHandle,
+        profile_id: &str,
+        profile_name: &str,
+        active_composition: Option<&crate::core::models::ProfileComposition>,
+    ) -> Result<crate::core::models::ProfileMeta, String> {
+        let previous_yaml = active_composition
+            .and_then(|_| profile_store::read_profile_yaml(&self.paths, profile_id).ok());
+        let previous_meta = active_composition.and_then(|_| {
+            profile_store::load_profiles(&self.paths)
+                .into_iter()
+                .find(|item| item.id == profile_id)
+        });
+        let updated = profile_store::refresh_remote_profile(&self.paths, profile_id).await?;
+        if let (Some(composition), Some(previous)) = (active_composition, previous_yaml) {
+            let overrides = self.overrides.lock().await.clone();
+            if let Err(err) = self
+                .validate_candidate_composition(
+                    composition,
+                    &std::collections::HashMap::new(),
+                    &overrides,
+                )
+                .await
+            {
+                let _ = profile_store::write_profile_yaml(&self.paths, profile_id, &previous);
+                if let Some(meta) = &previous_meta {
+                    let _ = profile_store::restore_profile_meta(&self.paths, meta);
+                }
+                let _ = app.emit(
+                    "subscription-refresh-blocked",
+                    format!("{profile_name}: {err}"),
+                );
+                return Err(err);
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Discover a binary when none is cached yet, invalidating the service-core
+    /// comparison cache if discovery finds one.
+    async fn discover_binary_if_missing(&self) -> Option<PathBuf> {
+        let mut discovered = false;
+        let binary = {
+            let mut guard = self.binary_path.lock().await;
+            if guard.is_none() {
+                *guard = discover_mihomo_binary(Some(&self.paths.root));
+                discovered = guard.is_some();
+            }
+            guard.clone()
+        };
+        if discovered {
+            self.invalidate_service_core_cache().await;
+        }
+        binary
+    }
+
+    /// Make sure a usable Mihomo binary is available.
+    ///
+    /// Release builds ship the core as a bundle sidecar, so first launch works offline.
+    /// If no bundled/updated binary is found (for example a dev build without the
+    /// sidecar), fetch the latest matching GitHub release into `<appData>/bin` through
+    /// the same verified updater path used for core auto-updates.
+    pub async fn ensure_core_installed(&self, app: &AppHandle) -> Result<(), String> {
+        if self.discover_binary_if_missing().await.is_some() {
+            return Ok(());
+        }
+        // `update_core` restarts a running core via `start`, so box this future to
+        // break the async recursion cycle (`start` → here → `update_core` → `start`).
+        Box::pin(self.update_core(app)).await?;
+        Ok(())
+    }
+
+    pub async fn start(&self, app: &AppHandle) -> Result<RuntimeStatus, String> {
+        // Never resurrect the core while the app is shutting down: a scheduler
+        // tick racing the exit path would undo the graceful teardown.
+        if self.is_shutting_down() {
+            return Err(shutdown_cancelled());
+        }
+        // Any explicit or automatic start clears the user-stopped marker.
+        self.user_stopped.store(false, Ordering::Relaxed);
+        // Refresh binary discovery in case the core was installed after launch.
+        let mut bin = self.discover_binary_if_missing().await;
+
+        if bin.is_none() {
+            if let Err(err) = self.ensure_core_installed(app).await {
+                let msg = t!("core.manager.coreAutoDownloadFailed", err = err);
+                *self.last_error.lock().await = Some(msg.clone());
+                return Err(msg);
+            }
+            bin = self.binary_path.lock().await.clone();
+        }
+
+        let Some(bin_path) = bin else {
+            let msg = t!("core.manager.coreBinaryNotFound");
+            *self.last_error.lock().await = Some(msg.clone());
+            return Err(msg);
+        };
+
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        // An exit may have claimed the shutdown while we waited for the lock.
+        if self.is_shutting_down() {
+            return Err(shutdown_cancelled());
+        }
+        let needs_geodata_bootstrap = match self.build_and_validate_runtime().await {
+            Ok(needs_bootstrap) => needs_bootstrap,
+            Err(err) => {
+                *self.last_error.lock().await = Some(err.clone());
+                return Err(err);
+            }
+        };
+        let _ = app.emit("geodata-updated", &self.geodata_status().await);
+        self.stop_unlocked().await;
+        self.cleanup_stale_pid();
+
+        let (want_tun, log_retention_days, mixed_port) = {
+            let settings = self.settings.lock().await;
+            (
+                settings.tun_enabled,
+                settings.log_retention_days,
+                settings.mixed_port,
+            )
+        };
+        let service_core = service::installed_core_path();
+        if want_tun {
+            // Refresh a stale privileged service automatically (older protocol or
+            // older service core) so an app upgrade does not strand TUN users on
+            // "please reinstall the service". A cancelled authorization prompt
+            // falls through to the actionable errors below.
+            if cfg!(target_os = "macos") && service::is_service_installed() {
+                let (available, _, version) = tokio::task::spawn_blocking(service::probe)
+                    .await
+                    .unwrap_or((false, false, None));
+                let core_outdated = self.service_core_outdated().await;
+                if tun_service_needs_refresh(true, available, version.as_deref(), core_outdated) {
+                    if let Err(err) = self.install_service_verified().await {
+                        eprintln!("[vanta] automatic service refresh skipped: {err}");
+                    }
+                }
+            }
+            if !service_core.is_file() {
+                let msg = t!("core.manager.serviceCoreMissing");
+                *self.last_error.lock().await = Some(msg.clone());
+                return Err(msg);
+            }
+            if let (Some(user_ver), Some(service_ver)) = (
+                core_updater::probe_version_tag(&bin_path).await,
+                core_updater::probe_version_tag(&service_core).await,
+            ) {
+                if user_ver != service_ver {
+                    let msg = t!("core.manager.serviceCoreVersionMismatch");
+                    *self.last_error.lock().await = Some(msg.clone());
+                    return Err(msg);
+                }
+            }
+        }
+
+        // Detect version of the core that will actually run.
+        let probe_bin = if want_tun { &service_core } else { &bin_path };
+        if let Ok(out) = Command::new(probe_bin).arg("-v").output().await {
+            let ver = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()
+                .unwrap_or("Mihomo")
+                .trim()
+                .to_string();
+            if !ver.is_empty() {
+                *self.core_version.lock().await = Some(ver);
+            }
+        }
+
+        if want_tun {
+            let bin_for_svc = service_core;
+            let dir_for_svc = self.paths.root.clone();
+            let cfg_for_svc = self.paths.runtime_yaml.clone();
+            // Capture the current service-log EOF before starting Mihomo. The
+            // tail task waits for this baseline so startup lines are not missed.
+            let (tail_ready_tx, tail_ready_rx) = tokio::sync::oneshot::channel();
+            let tail_task =
+                spawn_service_log_tail(app.clone(), self.logs.clone(), Some(tail_ready_tx));
+            let _ = tail_ready_rx.await;
+            let start_res = match tokio::task::spawn_blocking(move || {
+                if !cfg!(target_os = "macos") {
+                    return Err(t!("core.manager.tunServiceModeUnsupported"));
+                }
+                // A running daemon is only reusable when its protocol matches:
+                // silently reusing an old/stale service skips the reinstall
+                // prompt and lets it manage the core with outdated behavior.
+                let (available, _, version) = service::probe();
+                if !available {
+                    return Err(t!("core.manager.tunRequiresServiceMode"));
+                }
+                if !service::protocol_compatible(available, version.as_deref()) {
+                    return Err(t!("core.manager.serviceComponentOutdated"));
+                }
+                service::service_start_mihomo(
+                    &bin_for_svc,
+                    &dir_for_svc,
+                    &cfg_for_svc,
+                    log_retention_days,
+                )
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(err) => {
+                    tail_task.abort();
+                    return Err(t!("core.manager.serviceStartTaskFailed", err = err));
+                }
+            };
+
+            match start_res {
+                Ok(_) => {
+                    *self.running_via_service.lock().await = true;
+                    *self.core_started_at.lock().await = Some(Utc::now().timestamp_millis());
+                    *self.last_error.lock().await = None;
+                    *self.service_log_task.lock().await = Some(tail_task);
+                    if self.is_shutting_down() {
+                        // An exit raced the service start: tear the core down
+                        // again instead of leaving a root Mihomo orphan behind.
+                        self.stop_unlocked().await;
+                        return Err(shutdown_cancelled());
+                    }
+                    let status = self.publish_status(app).await;
+                    if needs_geodata_bootstrap {
+                        Self::spawn_post_connect_geodata_bootstrap(app, mixed_port);
+                    }
+                    return Ok(status);
+                }
+                Err(err) => {
+                    tail_task.abort();
+                    *self.last_error.lock().await = Some(err.clone());
+                    return Err(err);
+                }
+            }
+        }
+
+        let mut child = Command::new(&bin_path)
+            .arg("-d")
+            .arg(&self.paths.root)
+            .arg("-f")
+            .arg(&self.paths.runtime_yaml)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| t!("core.manager.startMihomoFailed", e = e))?;
+
+        if let Some(pid) = child.id() {
+            let _ = fs::write(&self.paths.pid_file, pid.to_string());
+        }
+
+        if let Some(stdout) = child.stdout.take() {
+            let app_clone = app.clone();
+            let logs = self.logs.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    publish_core_log(&app_clone, &logs, line);
+                }
+            });
+        }
+
+        if let Some(stderr) = child.stderr.take() {
+            let app_clone = app.clone();
+            let logs = self.logs.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    publish_core_log(&app_clone, &logs, format!("[stderr] {line}"));
+                }
+            });
+        }
+
+        *self.child.lock().await = Some(child);
+        *self.core_started_at.lock().await = Some(Utc::now().timestamp_millis());
+        *self.last_error.lock().await = None;
+
+        if self.is_shutting_down() {
+            // An exit raced the spawn: terminate the child instead of leaving an
+            // orphaned Mihomo holding the proxy/controller ports.
+            self.stop_unlocked().await;
+            return Err(shutdown_cancelled());
+        }
+
+        let status = self.publish_status(app).await;
+        if needs_geodata_bootstrap {
+            Self::spawn_post_connect_geodata_bootstrap(app, mixed_port);
+        }
+        Ok(status)
+    }
+
+    pub async fn publish_status(&self, app: &AppHandle) -> RuntimeStatus {
+        let snapshot = self.status().await;
+        crate::core::tray::sync_tray_menu(app, &snapshot);
+        let _ = app.emit("runtime-status-changed", &snapshot);
+        snapshot
+    }
+
+    pub async fn stop(&self) {
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        self.stop_unlocked().await;
+    }
+
+    async fn stop_unlocked(&self) {
+        if let Some(task) = self.service_log_task.lock().await.take() {
+            task.abort();
+        }
+        let mut guard = self.child.lock().await;
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        let _ = fs::remove_file(&self.paths.pid_file);
+
+        let _ = tokio::task::spawn_blocking(service::service_stop_mihomo).await;
+        *self.running_via_service.lock().await = false;
+        *self.core_started_at.lock().await = None;
+    }
+
+    fn cleanup_stale_pid(&self) {
+        let Ok(raw) = fs::read_to_string(&self.paths.pid_file) else {
+            return;
+        };
+        if let Ok(pid) = raw.trim().parse::<u32>() {
+            if pid_looks_like_mihomo(pid) {
+                #[cfg(unix)]
+                {
+                    let _ = std::process::Command::new("kill")
+                        .arg("-TERM")
+                        .arg(pid.to_string())
+                        .status();
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    while Instant::now() < deadline && pid_looks_like_mihomo(pid) {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    if pid_looks_like_mihomo(pid) {
+                        let _ = std::process::Command::new("kill")
+                            .arg("-KILL")
+                            .arg(pid.to_string())
+                            .status();
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/PID", &pid.to_string(), "/T", "/F"])
+                        .status();
+                }
+            }
+        }
+        let _ = fs::remove_file(&self.paths.pid_file);
+    }
+
+    /// Hot-reload Mihomo via External Controller; if not running and binary exists, start it.
+    pub async fn reload_or_start(&self, app: &AppHandle) -> Result<RuntimeStatus, String> {
+        if self.is_shutting_down() {
+            return Err(shutdown_cancelled());
+        }
+        let needs_geodata_bootstrap = self.build_and_validate_runtime().await?;
+        let _ = app.emit("geodata-updated", &self.geodata_status().await);
+
+        let current = self.status().await;
+        if !current.core_running {
+            // Never fight an explicit user stop: a config change validates the
+            // runtime but does not silently restart a core the user stopped.
+            if !self.is_user_stopped() && current.binary_found {
+                return self.start(app).await;
+            }
+            let _ = app.emit("runtime-status-changed", &current);
+            return Ok(current);
+        }
+
+        let url = format!("http://{}/configs?force=true", current.controller_addr);
+        let body = serde_json::json!({
+            "path": self.paths.runtime_yaml.to_string_lossy().to_string()
+        });
+
+        let response = self
+            .http_client
+            .put(&url)
+            .timeout(std::time::Duration::from_secs(5))
+            .bearer_auth(&current.controller_secret)
+            .json(&body)
+            .send()
+            .await;
+
+        match response {
+            Ok(r) if r.status().is_success() => {
+                let status = self.publish_status(app).await;
+                if needs_geodata_bootstrap {
+                    Self::spawn_post_connect_geodata_bootstrap(app, current.mixed_port);
+                }
+                Ok(status)
+            }
+            _ => {
+                // Re-check user-stopped so a concurrent stop_core cannot be undone by fallback restart.
+                if self.is_user_stopped() {
+                    return Ok(self.publish_status(app).await);
+                }
+                // Fallback to clean restart if hot-reload endpoint is temporarily unreachable
+                self.start(app).await
+            }
+        }
+    }
+
+    /// Claim the one-shot graceful shutdown transition.
+    pub fn begin_shutdown(&self) -> ShutdownGate {
+        match self.shutdown_state.compare_exchange(
+            SHUTDOWN_IDLE,
+            SHUTDOWN_RUNNING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => {
+                *self
+                    .shutdown_started_at
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner()) = Some(Instant::now());
+                ShutdownGate::Start
+            }
+            Err(state) if state == SHUTDOWN_DONE => ShutdownGate::Done,
+            Err(_) => repeated_exit_gate(self.shutdown_started_at(), Instant::now()),
+        }
+    }
+
+    fn shutdown_started_at(&self) -> Option<Instant> {
+        *self
+            .shutdown_started_at
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+    }
+
+    pub fn finish_shutdown(&self) {
+        self.shutdown_state.store(SHUTDOWN_DONE, Ordering::Release);
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutdown_state.load(Ordering::Acquire) != SHUTDOWN_IDLE
+    }
+
+    /// Graceful teardown used by the `ExitRequested` hook and app restarts.
+    ///
+    /// Ordering matters for the local network environment:
+    /// 1. take TUN down while Mihomo still runs so it restores routes/DNS and new
+    ///    traffic immediately goes direct,
+    /// 2. hand the OS system proxy back while the local endpoint is still alive,
+    /// 3. close the connections Mihomo still holds so apps reconnect directly
+    ///    instead of hanging on a dying socket (and are not cut a second time),
+    /// 4. stop Mihomo with SIGTERM (so sing-tun can still clean up) before any
+    ///    SIGKILL escalation,
+    /// 5. flush the macOS resolver cache so fake-ip answers are dropped.
+    pub async fn shutdown_async(&self) {
+        // Bounded wait: a stuck start/stop transition must not hang the exit.
+        let _lifecycle =
+            tokio::time::timeout(SHUTDOWN_LIFECYCLE_TIMEOUT, self.lifecycle_lock.lock())
+                .await
+                .ok();
+
+        let (controller_port, controller_secret, tun_enabled) = {
+            let settings = self.settings.lock().await;
+            (
+                settings.controller_port,
+                settings.controller_secret.clone(),
+                settings.tun_enabled,
+            )
+        };
+        let via_service = *self.running_via_service.lock().await;
+        let core_present = via_service || self.child.lock().await.is_some();
+
+        // TUN: tear down the virtual interface, routes and DNS hijack while
+        // Mihomo is still alive and reachable.
+        if core_present && tun_enabled && via_service {
+            self.exit_disable_tun(controller_port, &controller_secret)
+                .await;
+        }
+
+        self.restore_system_proxy_on_exit().await;
+
+        if core_present {
+            // End long-lived streams cleanly instead of dropping them mid-flight
+            // when the proxy port disappears. New connections already bypass
+            // Mihomo at this point, so they are not cut a second time.
+            self.exit_close_connections(controller_port, &controller_secret)
+                .await;
+        }
+
+        self.stop_core_for_exit().await;
+
+        if tun_enabled && cfg!(target_os = "macos") {
+            let _ = tokio::task::spawn_blocking(flush_macos_dns_cache).await;
+        }
+    }
+
+    async fn exit_disable_tun(&self, port: u16, secret: &str) {
+        self.exit_controller_request(
+            reqwest::Method::PATCH,
+            port,
+            secret,
+            "/configs",
+            Some(serde_json::json!({ "tun": { "enable": false } })),
+        )
+        .await;
+    }
+
+    async fn exit_close_connections(&self, port: u16, secret: &str) {
+        self.exit_controller_request(reqwest::Method::DELETE, port, secret, "/connections", None)
+            .await;
+    }
+
+    async fn exit_controller_request(
+        &self,
+        method: reqwest::Method,
+        port: u16,
+        secret: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) {
+        let url = format!("http://127.0.0.1:{port}{path}");
+        let mut request = self
+            .http_client
+            .request(method, &url)
+            .timeout(SHUTDOWN_CONTROLLER_TIMEOUT);
+        if !secret.is_empty() {
+            request = request.bearer_auth(secret);
+        }
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let _ = request.send().await;
+    }
+
+    async fn restore_system_proxy_on_exit(&self) {
+        match tokio::time::timeout(SHUTDOWN_LOCK_TIMEOUT, self.system_proxy.lock()).await {
+            Ok(mut manager) => manager.restore_on_exit(),
+            Err(_) => {
+                // The lock is held by a stuck task; fall back to the persisted
+                // ownership record so the OS proxy never points at a dead port.
+                let path = owner_state_path(&self.paths.root);
+                let _ = tokio::task::spawn_blocking(move || {
+                    SystemProxyManager::restore_persisted_on_exit(path)
+                })
+                .await;
+            }
+        }
+    }
+
+    async fn stop_core_for_exit(&self) {
+        if let Some(task) = self.service_log_task.lock().await.take() {
+            task.abort();
+        }
+        if let Some(mut child) = self.child.lock().await.take() {
+            terminate_child_gracefully(&mut child).await;
+        }
+        // The privileged daemon stops its core with SIGTERM + wait. Only talk to
+        // it when a service is actually installed: on a fresh/sidecar-only setup
+        // the socket request would just burn its timeout on exit.
+        if service::is_service_installed() {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(6),
+                tokio::task::spawn_blocking(service::service_stop_mihomo),
+            )
+            .await;
+        }
+        *self.running_via_service.lock().await = false;
+        *self.core_started_at.lock().await = None;
+        let _ = fs::remove_file(&self.paths.pid_file);
+    }
+
+    /// Last-resort synchronous cleanup for exits that bypassed the async hook.
+    /// Every step is idempotent and time-bounded; when a lock cannot be taken in
+    /// time the persisted/recorded state on disk is used instead.
+    pub fn shutdown_blocking(&self) {
+        // Restore system proxy synchronously on exit
+        if let Some(mut sp) = try_lock_with_retry(&self.system_proxy, SHUTDOWN_LOCK_TIMEOUT) {
+            sp.restore_on_exit();
+        } else {
+            SystemProxyManager::restore_persisted_on_exit(owner_state_path(&self.paths.root));
+        }
+        // Kill managed mihomo child process synchronously (SIGTERM first)
+        if let Some(mut guard) = try_lock_with_retry(&self.child, SHUTDOWN_LOCK_TIMEOUT) {
+            if let Some(mut child) = guard.take() {
+                terminate_child_blocking(&mut child);
+            }
+        }
+        // Also catches a core spawned by a racing `start` that had not published
+        // its child handle yet, or whose handle lock was unavailable. No-op once
+        // the pid file is gone.
+        self.terminate_recorded_pid();
+        if service::is_service_installed() {
+            let _ = service::service_stop_mihomo();
+        }
+    }
+
+    /// Fallback used when the child handle lock is unavailable at exit: signal
+    /// the PID recorded in `mihomo.pid` if it still belongs to a Mihomo process.
+    fn terminate_recorded_pid(&self) {
+        let pid = fs::read_to_string(&self.paths.pid_file)
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u32>().ok())
+            .filter(|pid| pid_looks_like_mihomo(*pid));
+        if let Some(pid) = pid {
+            #[cfg(unix)]
+            {
+                let _ = std::process::Command::new("kill")
+                    .arg("-TERM")
+                    .arg(pid.to_string())
+                    .status();
+                let deadline = Instant::now() + SHUTDOWN_CORE_GRACE;
+                while Instant::now() < deadline && pid_looks_like_mihomo(pid) {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                if pid_looks_like_mihomo(pid) {
+                    let _ = std::process::Command::new("kill")
+                        .arg("-KILL")
+                        .arg(pid.to_string())
+                        .status();
+                }
+            }
+            #[cfg(windows)]
+            {
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .status();
+            }
+        }
+        let _ = fs::remove_file(&self.paths.pid_file);
+    }
+}
+
+/// Send SIGTERM to our child so Mihomo can close its listeners, connections and
+/// TUN device. Returns false when the platform has no graceful signal path.
+#[cfg(unix)]
+fn signal_child_terminate(child: &Child) -> bool {
+    match child.id() {
+        Some(pid) => {
+            // SAFETY: plain signal delivery to our own child process.
+            unsafe {
+                libc::kill(pid as libc::pid_t, libc::SIGTERM);
+            }
+            true
+        }
+        None => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn signal_child_terminate(_child: &Child) -> bool {
+    false
+}
+
+/// Stop a managed core gracefully, escalating to SIGKILL only when it does not
+/// exit within the grace window.
+async fn terminate_child_gracefully(child: &mut Child) {
+    if signal_child_terminate(child)
+        && tokio::time::timeout(SHUTDOWN_CORE_GRACE, child.wait())
+            .await
+            .is_ok()
+    {
+        return;
+    }
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
+/// Blocking variant used by the final `RunEvent::Exit` safety net.
+fn terminate_child_blocking(child: &mut Child) {
+    if signal_child_terminate(child) {
+        let deadline = Instant::now() + SHUTDOWN_CORE_GRACE;
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let _ = child.start_kill();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// Drop resolver entries cached while TUN `fake-ip` answers were in use, so apps
+/// re-resolve through the system DNS that sing-tun restored on teardown.
+#[cfg(target_os = "macos")]
+fn flush_macos_dns_cache() {
+    let _ = std::process::Command::new("/usr/bin/dscacheutil")
+        .arg("-flushcache")
+        .status();
+    let _ = std::process::Command::new("/usr/bin/killall")
+        .args(["-HUP", "mDNSResponder"])
+        .status();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn flush_macos_dns_cache() {}
+
+/// Run a configuration-check command with a hard deadline. `kill_on_drop`
+/// makes dropping the timed-out output future terminate the child instead of
+/// leaving an orphaned `mihomo -t` process behind.
+async fn run_bounded_validation(
+    mut command: Command,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let child = command
+        .spawn()
+        .map_err(|err| t!("core.manager.startValidationProcessFailed", err = err))?;
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(err)) => Err(t!("core.manager.waitValidationProcessFailed", err = err)),
+        Err(_) => Err(t!(
+            "core.manager.validationTimeout",
+            arg0 = timeout.as_secs()
+        )),
+    }
+}
+
+fn publish_core_log(app: &AppHandle, logs: &LogStore, line: String) {
+    let level = level_for_mihomo_line(&line);
+    logs.record(level, "mihomo", &line);
+    let _ = app.emit("core-log", line);
+}
+
+/// Updates warning/reopen state for a failed service-log metadata check or
+/// open, returning the message to publish when it is new.
+#[cfg(unix)]
+fn note_service_log_error(
+    err: &std::io::Error,
+    warned: &mut Option<String>,
+    reopen_at_end: &mut bool,
+) -> Option<String> {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        // Path briefly missing mid-rotation: the next file starts fresh.
+        *warned = None;
+        *reopen_at_end = false;
+        return None;
+    }
+    // The service log lives in a root-owned directory and is created 0600;
+    // surface an unreadable file once instead of failing silently forever.
+    *reopen_at_end = true;
+    let message = err.to_string();
+    if warned.as_deref() == Some(message.as_str()) {
+        return None;
+    }
+    *warned = Some(message.clone());
+    Some(message)
+}
+
+#[cfg(unix)]
+fn report_service_log_read_error(
+    err: &std::io::Error,
+    app: &AppHandle,
+    logs: &LogStore,
+    warned: &mut Option<String>,
+    reopen_at_end: &mut bool,
+) {
+    let Some(message) = note_service_log_error(err, warned, reopen_at_end) else {
+        return;
+    };
+    publish_core_log(
+        app,
+        logs,
+        t!(
+            "core.manager.readServiceLogFailed",
+            PATH = SERVICE_LOG_PATH,
+            err = message
+        ),
+    );
+}
+
+#[cfg(unix)]
+const SERVICE_LOG_PATH: &str = "/Library/Application Support/Vanta/mihomo.log";
+
+#[cfg(unix)]
+fn spawn_service_log_tail(
+    app: AppHandle,
+    logs: Arc<LogStore>,
+    ready: Option<tokio::sync::oneshot::Sender<()>>,
+) -> tokio::task::JoinHandle<()> {
+    use std::io::SeekFrom;
+    use std::os::unix::fs::MetadataExt;
+    use tokio::fs::File;
+    use tokio::io::AsyncSeekExt;
+
+    tokio::spawn(async move {
+        let mut file: Option<File> = None;
+        let mut identity: Option<(u64, u64)> = None;
+        let mut pending: Vec<u8> = Vec::new();
+        let mut warned_open_error: Option<String> = None;
+        // Set whenever a failed open/read leaves the file position unknown; the
+        // next successful open must jump to EOF instead of replaying the whole
+        // retained log from offset zero.
+        let mut reopen_at_end = false;
+
+        // Attach at EOF: records written before this session are already in the
+        // persistent store. If the file does not exist yet, the first open below
+        // starts at offset zero so newly emitted lines are not missed.
+        if let Ok(meta) = tokio::fs::metadata(SERVICE_LOG_PATH).await {
+            if let Ok(mut opened) = File::open(SERVICE_LOG_PATH).await {
+                if opened.seek(SeekFrom::End(0)).await.is_ok() {
+                    identity = Some((meta.dev(), meta.ino()));
+                    file = Some(opened);
+                }
+            }
+        }
+        if let Some(ready) = ready {
+            let _ = ready.send(());
+        }
+
+        loop {
+            if let Some(active) = file.as_mut() {
+                if read_new_log_lines(active, &mut pending, &app, &logs)
+                    .await
+                    .is_err()
+                {
+                    file = None;
+                    identity = None;
+                    pending.clear();
+                    reopen_at_end = true;
+                }
+            }
+
+            match tokio::fs::metadata(SERVICE_LOG_PATH).await {
+                Ok(meta) => {
+                    let current = (meta.dev(), meta.ino());
+                    if identity != Some(current) {
+                        // The helper rotates by rename. Drain the old inode before
+                        // switching so no final lines are lost, then start the new
+                        // inode from offset zero unless recovering from a failure.
+                        if let Some(old) = file.as_mut() {
+                            let _ = read_new_log_lines(old, &mut pending, &app, &logs).await;
+                        }
+                        pending.clear();
+                        match File::open(SERVICE_LOG_PATH).await {
+                            Ok(mut opened) => {
+                                if reopen_at_end {
+                                    let _ = opened.seek(SeekFrom::End(0)).await;
+                                    reopen_at_end = false;
+                                }
+                                identity = Some(current);
+                                file = Some(opened);
+                                warned_open_error = None;
+                            }
+                            Err(err) => {
+                                file = None;
+                                identity = None;
+                                report_service_log_read_error(
+                                    &err,
+                                    &app,
+                                    &logs,
+                                    &mut warned_open_error,
+                                    &mut reopen_at_end,
+                                );
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    if let Some(old) = file.as_mut() {
+                        let _ = read_new_log_lines(old, &mut pending, &app, &logs).await;
+                    }
+                    file = None;
+                    identity = None;
+                    pending.clear();
+                    report_service_log_read_error(
+                        &err,
+                        &app,
+                        &logs,
+                        &mut warned_open_error,
+                        &mut reopen_at_end,
+                    );
+                }
+            }
+
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn spawn_service_log_tail(
+    _app: AppHandle,
+    _logs: Arc<LogStore>,
+    _ready: Option<tokio::sync::oneshot::Sender<()>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async {})
+}
+
+#[cfg(unix)]
+async fn read_new_log_lines(
+    file: &mut tokio::fs::File,
+    pending: &mut Vec<u8>,
+    app: &AppHandle,
+    logs: &LogStore,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    const MAX_PENDING_BYTES: usize = 1024 * 1024;
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = file.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        pending.extend_from_slice(&buffer[..read]);
+
+        let mut consumed = 0;
+        while let Some(relative) = pending[consumed..].iter().position(|byte| *byte == b'\n') {
+            let end = consumed + relative;
+            let mut line = &pending[consumed..end];
+            if line.ends_with(b"\r") {
+                line = &line[..line.len() - 1];
+            }
+            let line = String::from_utf8_lossy(line).into_owned();
+            if !line.trim().is_empty() {
+                publish_core_log(app, logs, line);
+            }
+            consumed = end + 1;
+        }
+        if consumed > 0 {
+            pending.drain(..consumed);
+        }
+        // Mihomo lines are short. Avoid unbounded memory growth if a malformed
+        // stream ever produces a line without a newline.
+        if pending.len() > MAX_PENDING_BYTES {
+            pending.clear();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod validation_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn validation_timeout_terminates_a_stalled_check() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec sleep 2"]);
+        let started = Instant::now();
+
+        let error = run_bounded_validation(command, Duration::from_millis(60))
+            .await
+            .expect_err("a stalled validator must time out");
+
+        assert!(error.contains("校验超时"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "timeout should not wait for the child to exit"
+        );
+    }
+
+    #[tokio::test]
+    async fn validation_returns_stdout_and_status() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf ok; exit 7"]);
+
+        let output = run_bounded_validation(command, Duration::from_secs(2))
+            .await
+            .expect("completed validator should return output");
+
+        assert_eq!(output.stdout, b"ok");
+        assert_eq!(output.status.code(), Some(7));
+    }
+
+    #[test]
+    fn shutdown_gate_is_one_shot() {
+        let root = std::env::temp_dir().join(format!(
+            "vanta-shutdown-gate-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let core = CoreManager::new(paths);
+        assert!(!core.is_shutting_down());
+        assert_eq!(core.begin_shutdown(), ShutdownGate::Start);
+        assert!(core.is_shutting_down());
+        assert_eq!(core.begin_shutdown(), ShutdownGate::Wait);
+        core.finish_shutdown();
+        assert_eq!(core.begin_shutdown(), ShutdownGate::Done);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn tun_service_refresh_only_triggers_for_stale_but_answering_daemons() {
+        assert!(!tun_service_needs_refresh(
+            false,
+            false,
+            Some(service::SERVICE_PROTOCOL_VERSION),
+            false
+        ));
+        assert!(!tun_service_needs_refresh(true, false, None, false));
+        assert!(tun_service_needs_refresh(true, true, Some("0.5.2"), false));
+        assert!(tun_service_needs_refresh(
+            true,
+            true,
+            Some(service::SERVICE_PROTOCOL_VERSION),
+            true
+        ));
+        assert!(!tun_service_needs_refresh(
+            true,
+            true,
+            Some(service::SERVICE_PROTOCOL_VERSION),
+            false
+        ));
+    }
+
+    #[tokio::test]
+    async fn shutdown_async_is_bounded_without_a_running_core() {
+        let root = std::env::temp_dir().join(format!(
+            "vanta-shutdown-noop-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let core = CoreManager::new(paths);
+        let started = Instant::now();
+
+        core.shutdown_async().await;
+
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "an idle shutdown must not wait on controller or service timeouts"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn repeated_exit_is_allowed_once_cleanup_wedges_past_the_grace_window() {
+        let start = Instant::now();
+        assert_eq!(repeated_exit_gate(None, start), ShutdownGate::Wait);
+        assert_eq!(
+            repeated_exit_gate(Some(start), start + Duration::from_secs(1)),
+            ShutdownGate::Wait
+        );
+        assert_eq!(
+            repeated_exit_gate(Some(start), start + SHUTDOWN_ABORT_GRACE),
+            ShutdownGate::Done
+        );
+    }
+
+    #[tokio::test]
+    async fn graceful_terminate_prefers_sigterm_over_sigkill() {
+        let mut child = Command::new("sh")
+            .args(["-c", "trap 'exit 0' TERM; while true; do sleep 1; done"])
+            .spawn()
+            .expect("shell should start");
+        let started = Instant::now();
+
+        terminate_child_gracefully(&mut child).await;
+
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "SIGTERM should end the child well before the SIGKILL escalation"
+        );
+    }
+
+    #[test]
+    fn startup_warnings_render_in_active_language() {
+        let warnings = [
+            StartupWarning::OverridesRecovered,
+            StartupWarning::SettingsCorrupt {
+                quarantined_file: Some("settings.json.corrupt".into()),
+            },
+        ];
+        assert!(render_startup_warnings(&[]).is_none());
+        let zh = render_startup_warnings(&warnings).expect("warnings should render");
+        assert!(zh.starts_with("当前订阅的覆写文件解析异常"));
+        assert!(zh.contains("；"));
+
+        let en = crate::core::i18n::with_language(crate::core::i18n::Language::EnUs, || {
+            render_startup_warnings(&warnings)
+        })
+        .expect("warnings should render");
+        assert!(en.starts_with("The active profile's overrides file failed to parse"));
+        assert!(en.contains("; "));
+        assert!(en.contains("(corrupt file backed up as settings.json.corrupt)"));
+    }
+
+    #[test]
+    fn service_log_error_state_dedups_and_resets_on_not_found() {
+        let denied = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+        let io = std::io::Error::other("broken");
+        let missing = std::io::Error::new(std::io::ErrorKind::NotFound, "gone");
+        let mut warned = None;
+        let mut reopen_at_end = false;
+
+        assert!(note_service_log_error(&denied, &mut warned, &mut reopen_at_end).is_some());
+        assert!(reopen_at_end);
+        assert!(note_service_log_error(&denied, &mut warned, &mut reopen_at_end).is_none());
+        assert!(note_service_log_error(&io, &mut warned, &mut reopen_at_end).is_some());
+
+        assert!(note_service_log_error(&missing, &mut warned, &mut reopen_at_end).is_none());
+        assert!(warned.is_none());
+        assert!(!reopen_at_end);
+        assert!(note_service_log_error(&denied, &mut warned, &mut reopen_at_end).is_some());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod service_core_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_fake_core(path: &Path, version: &str) {
+        fs::write(
+            path,
+            format!("#!/bin/sh\necho \"Mihomo Meta {version} linux amd64\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "vanta-manager-{name}-{}",
+            uuid::Uuid::new_v4().simple()
+        ))
+    }
+
+    async fn core_with_managed_binary(root: &Path, version: &str) -> CoreManager {
+        let paths = AppPaths::resolve(root.to_path_buf()).unwrap();
+        let core = CoreManager::new(paths);
+        let managed = root.join("managed-mihomo");
+        write_fake_core(&managed, version);
+        *core.binary_path.lock().await = Some(managed);
+        core
+    }
+
+    #[tokio::test]
+    async fn service_core_outdated_caches_result_until_invalidated() {
+        let root = temp_root("service-core");
+        let core = core_with_managed_binary(&root, "v1.19.0").await;
+        let service_core = root.join("service-mihomo");
+        write_fake_core(&service_core, "v1.19.0");
+
+        assert!(!core.service_core_outdated_at(true, &service_core).await);
+        assert!(!core.service_core_outdated_at(false, &service_core).await);
+
+        // A changed service core stays hidden by the cache until it is invalidated.
+        write_fake_core(&service_core, "v1.18.0");
+        assert!(!core.service_core_outdated_at(true, &service_core).await);
+        core.invalidate_service_core_cache().await;
+        assert!(core.service_core_outdated_at(true, &service_core).await);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn service_core_outdated_reports_missing_service_core() {
+        let root = temp_root("service-core-missing");
+        let core = core_with_managed_binary(&root, "v1.19.0").await;
+
+        assert!(
+            core.service_core_outdated_at(true, &root.join("missing"))
+                .await
+        );
+        assert!(
+            !core
+                .service_core_outdated_at(false, &root.join("missing"))
+                .await
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+}

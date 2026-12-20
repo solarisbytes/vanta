@@ -1,0 +1,153 @@
+import { useState } from "react";
+import { Loader2 } from "lucide-react";
+import { useTranslation } from "react-i18next";
+import { Button, FormField, Icon, InlineAlert, Input, TextButton } from "@/components/ui";
+import { signInGoogleDrive } from "@/services/tauri";
+import type { BackupBackendConfig } from "@/types/vanta";
+
+type GDriveBackend = Extract<BackupBackendConfig, { kind: "gdrive" }>;
+
+export function GDriveForm({
+  backend,
+  onChange,
+  secret,
+  onSecretChange,
+  savedSecretMatchesBackend,
+}: {
+  backend: GDriveBackend;
+  onChange: (next: GDriveBackend) => void;
+  secret: string;
+  onSecretChange: (value: string) => void;
+  savedSecretMatchesBackend: boolean;
+}) {
+  const { t } = useTranslation();
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [clientSecret, setClientSecret] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const clientId = backend.clientId ?? "";
+  const authorized = savedSecretMatchesBackend || secret.trim().length > 0;
+  const connected = Boolean(backend.accountEmail.trim()) && authorized;
+
+  const handleSignIn = async () => {
+    if (signingIn) return;
+    const trimmedClientId = clientId.trim();
+    const trimmedClientSecret = clientSecret.trim();
+    if (trimmedClientId && !trimmedClientSecret) {
+      setAuthError(t("settings.backup.connection.gdrive.clientSecretRequired"));
+      return;
+    }
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      const result = await signInGoogleDrive(
+        trimmedClientId || undefined,
+        trimmedClientSecret || undefined
+      );
+      if (!result) return;
+      const credential: { refreshToken: string; clientSecret?: string } = {
+        refreshToken: result.refreshToken,
+      };
+      if (trimmedClientSecret) credential.clientSecret = trimmedClientSecret;
+      onSecretChange(JSON.stringify(credential));
+      onChange({
+        ...backend,
+        clientId: trimmedClientId,
+        accountEmail: result.accountEmail,
+      });
+      setClientSecret("");
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  let actionLabel = t("settings.backup.connection.gdrive.signIn");
+  if (connected) actionLabel = t("settings.backup.connection.gdrive.reauth");
+  if (signingIn) actionLabel = t("settings.backup.connection.gdrive.signingIn");
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-between gap-3 rounded-md border border-line bg-subtle/30 px-3 py-2">
+        <div className="min-w-0">
+          <p className="truncate text-body text-fg">
+            {connected
+              ? t("settings.backup.connection.gdrive.connectedAs", { email: backend.accountEmail })
+              : t("settings.backup.connection.gdrive.notConnected")}
+          </p>
+          <p className="mt-0.5 text-caption leading-relaxed text-fg-muted">
+            {t("settings.backup.connection.gdrive.signInHint")}
+          </p>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="shrink-0"
+          disabled={signingIn}
+          onClick={() => void handleSignIn()}
+        >
+          {signingIn && <Icon icon={Loader2} className="animate-spin" />}
+          {actionLabel}
+        </Button>
+      </div>
+
+      {authError && <InlineAlert variant="error">{authError}</InlineAlert>}
+
+      <FormField
+        label={t("settings.backup.connection.gdrive.folderIdLabel")}
+        hint={t("settings.backup.connection.gdrive.folderIdHint")}
+      >
+        <Input
+          aria-label={t("settings.backup.connection.gdrive.folderIdAriaLabel")}
+          placeholder={t("settings.backup.connection.gdrive.folderIdPlaceholder")}
+          spellCheck={false}
+          autoComplete="off"
+          value={backend.folderId}
+          onChange={(event) => onChange({ ...backend, folderId: event.target.value })}
+        />
+      </FormField>
+
+      <TextButton
+        tone="muted"
+        className="text-caption"
+        aria-expanded={showAdvanced}
+        onClick={() => setShowAdvanced((value) => !value)}
+      >
+        {t("settings.backup.connection.gdrive.advanced")}
+      </TextButton>
+
+      {showAdvanced && (
+        <div className="space-y-3">
+          <FormField
+            label={t("settings.backup.connection.gdrive.clientIdLabel")}
+            hint={t("settings.backup.connection.gdrive.clientIdHint")}
+          >
+            <Input
+              aria-label={t("settings.backup.connection.gdrive.clientIdAriaLabel")}
+              placeholder="1234567890-abcdef.apps.googleusercontent.com"
+              spellCheck={false}
+              autoComplete="off"
+              value={clientId}
+              onChange={(event) => onChange({ ...backend, clientId: event.target.value })}
+            />
+          </FormField>
+          <FormField
+            label={t("settings.backup.connection.gdrive.clientSecretLabel")}
+            hint={t("settings.backup.connection.gdrive.clientSecretHint")}
+          >
+            <Input
+              aria-label={t("settings.backup.connection.gdrive.clientSecretAriaLabel")}
+              type="password"
+              autoComplete="new-password"
+              placeholder={t("settings.backup.connection.gdrive.clientSecretPlaceholder")}
+              value={clientSecret}
+              onChange={(event) => setClientSecret(event.target.value)}
+            />
+          </FormField>
+        </div>
+      )}
+    </div>
+  );
+}

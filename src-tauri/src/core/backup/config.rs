@@ -1,0 +1,1552 @@
+use crate::core::backup::models::{BackupChannelView, BackupConfigView, PlatformHints};
+use crate::core::paths::AppPaths;
+use crate::core::storage::{JsonFile, LoadOutcome};
+use crate::t;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use url::Url;
+use uuid::Uuid;
+
+pub const DEFAULT_INTERVAL_HOURS: u32 = 24;
+pub const DEFAULT_KEEP_SNAPSHOTS: u32 = 3;
+
+const KEYRING_SERVICE: &str = "io.github.solarisbytes.vanta";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AddressingStyle {
+    #[default]
+    Auto,
+    Path,
+    Virtual,
+}
+
+/// Per-backend non-secret configuration. Every variant declares its tag
+/// explicitly so acronyms such as `S3` never depend on rename rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all_fields = "camelCase")]
+pub enum BackendConfig {
+    #[serde(rename = "webdav")]
+    WebDav {
+        #[serde(default)]
+        server_url: String,
+        #[serde(default)]
+        username: String,
+        #[serde(default = "default_remote_path")]
+        remote_path: String,
+    },
+    #[serde(rename = "folder")]
+    Folder {
+        #[serde(default)]
+        path: String,
+    },
+    #[serde(rename = "s3")]
+    S3 {
+        #[serde(default)]
+        endpoint: String,
+        #[serde(default = "default_s3_region")]
+        region: String,
+        #[serde(default)]
+        bucket: String,
+        #[serde(default = "default_remote_path")]
+        prefix: String,
+        #[serde(default)]
+        access_key_id: String,
+        #[serde(default)]
+        addressing_style: AddressingStyle,
+    },
+    #[serde(rename = "gdrive")]
+    GDrive {
+        #[serde(default)]
+        folder_id: String,
+        #[serde(default)]
+        account_email: String,
+        /// Optional bring-your-own OAuth desktop client id; empty uses the built-in client.
+        #[serde(default)]
+        client_id: String,
+    },
+}
+
+fn default_remote_path() -> String {
+    "vanta-mihomo-backup".to_string()
+}
+
+fn default_s3_region() -> String {
+    "auto".to_string()
+}
+
+impl Default for BackendConfig {
+    fn default() -> Self {
+        Self::WebDav {
+            server_url: String::new(),
+            username: String::new(),
+            remote_path: default_remote_path(),
+        }
+    }
+}
+
+impl BackendConfig {
+    /// Must stay identical to the serde tag for each variant.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::WebDav { .. } => "webdav",
+            Self::Folder { .. } => "folder",
+            Self::S3 { .. } => "s3",
+            Self::GDrive { .. } => "gdrive",
+        }
+    }
+
+    pub fn requires_secret(&self) -> bool {
+        !matches!(self, Self::Folder { .. })
+    }
+
+    pub fn normalize(&mut self) {
+        match self {
+            Self::WebDav {
+                server_url,
+                username,
+                remote_path,
+            } => {
+                *server_url = server_url.trim().to_string();
+                *username = username.trim().to_string();
+                *remote_path = remote_path.trim().trim_matches('/').to_string();
+            }
+            Self::Folder { path } => {
+                *path = path.trim().to_string();
+            }
+            Self::S3 {
+                endpoint,
+                region,
+                bucket,
+                prefix,
+                access_key_id,
+                ..
+            } => {
+                *endpoint = endpoint.trim().trim_end_matches('/').to_string();
+                *region = region.trim().to_string();
+                *bucket = bucket.trim().to_string();
+                *prefix = prefix.trim().trim_matches('/').to_string();
+                *access_key_id = access_key_id.trim().to_string();
+            }
+            Self::GDrive {
+                folder_id,
+                account_email,
+                client_id,
+            } => {
+                *folder_id = folder_id.trim().to_string();
+                *account_email = account_email.trim().to_string();
+                *client_id = client_id.trim().to_string();
+            }
+        }
+    }
+
+    /// Validate non-secret fields. Never creates directories.
+    pub fn validate(&self, app_data_dir: &Path) -> Result<(), String> {
+        match self {
+            Self::WebDav {
+                server_url,
+                username,
+                remote_path,
+            } => {
+                if server_url.trim().is_empty() {
+                    crate::core::backup::webdav::parse_remote_segments(remote_path)?;
+                    Ok(())
+                } else {
+                    crate::core::backup::webdav::WebDavClient::new(
+                        server_url,
+                        username,
+                        "",
+                        remote_path,
+                    )
+                    .map(|_| ())
+                }
+            }
+            Self::Folder { path } => validate_folder_path(path, app_data_dir),
+            Self::S3 {
+                endpoint,
+                region,
+                bucket,
+                prefix,
+                access_key_id,
+                ..
+            } => {
+                validate_s3_endpoint(endpoint)?;
+                if !region.is_empty()
+                    && (region.len() > 64
+                        || !region
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+                {
+                    return Err(t!("backup.config.s3InvalidRegion"));
+                }
+                if !bucket.is_empty()
+                    && (bucket.len() > 63
+                        || !bucket
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')))
+                {
+                    return Err(t!("backup.config.s3BucketNameInvalidChars"));
+                }
+                validate_s3_prefix(prefix)?;
+                if access_key_id
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control())
+                {
+                    return Err(t!("backup.config.s3InvalidAccessKeyIdFormat"));
+                }
+                Ok(())
+            }
+            Self::GDrive {
+                folder_id,
+                client_id,
+                ..
+            } => {
+                let folder_id = folder_id.trim();
+                if !folder_id.is_empty()
+                    && !crate::core::backup::gdrive::is_valid_folder_id(folder_id)
+                {
+                    return Err(t!("backup.config.gdriveInvalidFolderId"));
+                }
+                let client_id = client_id.trim();
+                if !client_id.is_empty()
+                    && !crate::core::backup::gdrive::is_valid_client_id(client_id)
+                {
+                    return Err(t!("backup.config.gdriveInvalidClientId"));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn is_configured(&self) -> bool {
+        match self {
+            Self::WebDav { server_url, .. } => !server_url.trim().is_empty(),
+            Self::Folder { path } => !path.trim().is_empty(),
+            Self::S3 {
+                region,
+                bucket,
+                access_key_id,
+                ..
+            } => {
+                !region.trim().is_empty()
+                    && !bucket.trim().is_empty()
+                    && !access_key_id.trim().is_empty()
+            }
+            Self::GDrive { account_email, .. } => !account_email.trim().is_empty(),
+        }
+    }
+
+    pub fn ensure_auto_backup_ready(&self, has_secret: bool) -> Result<(), String> {
+        match self {
+            Self::WebDav { server_url, .. } => {
+                if server_url.trim().is_empty() {
+                    return Err(t!("backup.config.autoBackupNeedsWebdavUrl"));
+                }
+                if !has_secret {
+                    return Err(t!("backup.config.autoBackupNeedsWebdavPassword"));
+                }
+                Ok(())
+            }
+            Self::Folder { path } => {
+                if path.trim().is_empty() {
+                    return Err(t!("backup.config.autoBackupNeedsBackupFolder"));
+                }
+                Ok(())
+            }
+            Self::S3 {
+                region,
+                bucket,
+                access_key_id,
+                ..
+            } => {
+                if region.trim().is_empty() {
+                    return Err(t!("backup.config.autoBackupNeedsS3Region"));
+                }
+                if bucket.trim().is_empty() {
+                    return Err(t!("backup.config.autoBackupNeedsS3Bucket"));
+                }
+                if access_key_id.trim().is_empty() || !has_secret {
+                    return Err(t!("backup.config.autoBackupNeedsS3Keys"));
+                }
+                Ok(())
+            }
+            Self::GDrive { account_email, .. } => {
+                if account_email.trim().is_empty() || !has_secret {
+                    return Err(t!("backup.config.autoBackupNeedsGdriveAuth"));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for BackendConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = match self {
+            Self::WebDav { .. } => "WebDAV".to_string(),
+            Self::Folder { .. } => t!("backup.config.folderLabel"),
+            Self::S3 { .. } => t!("backup.config.s3Compatible"),
+            Self::GDrive { .. } => "Google Drive".to_string(),
+        };
+        f.write_str(&label)
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// One configured backup channel (a named backend + its own stored secret).
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupChannel {
+    #[serde(default)]
+    pub id: String,
+    /// Optional display name. Empty falls back to the localized backend kind.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub backend: BackendConfig,
+    /// Plaintext fallback secret, persisted only when the OS keyring is
+    /// unavailable. Keyring-held secrets are loaded lazily into this field on
+    /// first use.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub secret: String,
+    /// Persisted marker: a secret exists in the OS keyring for this channel.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub has_keyring_secret: bool,
+    #[serde(default)]
+    pub last_backup_at: i64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// In-memory: keyring lookup has been attempted for this process.
+    #[serde(skip)]
+    pub secret_loaded: bool,
+    /// In-memory: the secret was supplied by the user and still needs writing
+    /// to the keyring on the next save.
+    #[serde(skip)]
+    pub secret_dirty: bool,
+    /// In-memory: the cached secret came from the keyring; never write it back
+    /// to the plaintext fallback file.
+    #[serde(skip)]
+    pub secret_from_keyring: bool,
+}
+
+impl BackupChannel {
+    fn new(id: String, name: String, backend: BackendConfig, secret: Option<&str>) -> Self {
+        Self {
+            id,
+            name,
+            backend,
+            secret: secret.unwrap_or_default().to_string(),
+            has_keyring_secret: false,
+            last_backup_at: 0,
+            last_error: None,
+            secret_loaded: true,
+            secret_dirty: secret.is_some(),
+            secret_from_keyring: false,
+        }
+    }
+
+    fn keyring_account(&self) -> Option<String> {
+        keyring_account_for(&self.id, &self.backend)
+    }
+
+    pub fn has_secret(&self) -> bool {
+        !self.secret.is_empty() || self.has_keyring_secret
+    }
+
+    /// Fetch the secret from the OS keyring the first time it is actually
+    /// needed, so app start-up never touches the credential store.
+    pub fn ensure_secret_loaded(&mut self) -> Result<(), String> {
+        if self.secret_loaded {
+            return Ok(());
+        }
+        self.secret_loaded = true;
+        if !self.secret.is_empty() {
+            return Ok(());
+        }
+        if self.has_keyring_secret {
+            if let Some(account) = self.keyring_account() {
+                if let Some(value) = read_keyring_secret(&account)? {
+                    self.secret = value;
+                    self.secret_from_keyring = true;
+                    return Ok(());
+                }
+            }
+        }
+        if self.has_keyring_secret && self.secret.is_empty() {
+            // Stored flag out of sync (credential was removed from the keyring).
+            self.has_keyring_secret = false;
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for BackupChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BackupChannel")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("backend", &self.backend)
+            .field(
+                "secret",
+                if self.secret.is_empty() {
+                    &""
+                } else {
+                    &"<redacted>"
+                },
+            )
+            .field("last_backup_at", &self.last_backup_at)
+            .field("last_error", &self.last_error)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupConfig {
+    #[serde(default)]
+    pub channels: Vec<BackupChannel>,
+    #[serde(default)]
+    pub auto_backup: bool,
+    #[serde(default = "default_interval_hours")]
+    pub interval_hours: u32,
+    #[serde(default = "default_keep_snapshots")]
+    pub keep_snapshots: u32,
+    #[serde(default)]
+    pub device_id: String,
+    /// Timestamp of the last successful backup run (any channel).
+    #[serde(default)]
+    pub last_backup_at: i64,
+    /// Summary error of the last backup run, if it failed (partially or fully).
+    #[serde(default)]
+    pub last_error: Option<String>,
+    /// Timestamp of the last completed restore.
+    #[serde(default)]
+    pub last_restore_at: i64,
+    /// Timestamp of the snapshot that was restored last.
+    #[serde(default)]
+    pub last_restore_snapshot_at: i64,
+    /// Channel the last restore was read from.
+    #[serde(default)]
+    pub last_restore_channel_id: String,
+}
+
+fn default_interval_hours() -> u32 {
+    DEFAULT_INTERVAL_HOURS
+}
+
+fn default_keep_snapshots() -> u32 {
+    DEFAULT_KEEP_SNAPSHOTS
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self {
+            channels: Vec::new(),
+            auto_backup: false,
+            interval_hours: DEFAULT_INTERVAL_HOURS,
+            keep_snapshots: DEFAULT_KEEP_SNAPSHOTS,
+            device_id: String::new(),
+            last_backup_at: 0,
+            last_error: None,
+            last_restore_at: 0,
+            last_restore_snapshot_at: 0,
+            last_restore_channel_id: String::new(),
+        }
+    }
+}
+
+/// Non-secret fields of a single channel upsert.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupChannelPatch {
+    /// Client-generated channel id (`""` allocates a new one).
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub backend: BackendConfig,
+    /// Non-empty = write to keyring for this channel; empty/None = unchanged.
+    pub secret: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupConfigPatch {
+    pub upsert_channel: Option<BackupChannelPatch>,
+    #[serde(default)]
+    pub delete_channel_ids: Vec<String>,
+    pub auto_backup: Option<bool>,
+    pub interval_hours: Option<u32>,
+    pub keep_snapshots: Option<u32>,
+}
+
+// Unit tests must not touch the developer's real OS credential store.
+fn keyring_enabled() -> bool {
+    !cfg!(test)
+}
+
+fn keyring_entry(account: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, account).map_err(|err| err.to_string())
+}
+
+fn read_keyring_secret(account: &str) -> Result<Option<String>, String> {
+    if !keyring_enabled() {
+        return Ok(None);
+    }
+    match keyring_entry(account)?.get_password() {
+        Ok(password) => Ok(Some(password)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn write_keyring_secret(account: &str, secret: &str) -> Result<(), String> {
+    if !keyring_enabled() {
+        return Err("keyring disabled in tests".to_string());
+    }
+    let entry = keyring_entry(account)?;
+    if secret.is_empty() {
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(err.to_string()),
+        }
+    } else {
+        entry.set_password(secret).map_err(|err| err.to_string())
+    }
+}
+
+pub(crate) fn delete_keyring_secret(account: &str) {
+    if !keyring_enabled() {
+        return;
+    }
+    if let Err(err) = write_keyring_secret(account, "") {
+        eprintln!("[vanta] failed to delete backup secret from keyring: {err}");
+    }
+}
+
+fn keyring_account_for(channel_id: &str, backend: &BackendConfig) -> Option<String> {
+    match backend {
+        BackendConfig::Folder { .. } => None,
+        _ => Some(format!("backup-secret:{channel_id}:{}", backend.kind())),
+    }
+}
+
+pub fn load_config(paths: &AppPaths) -> BackupConfig {
+    let mut config = match JsonFile::secret(&paths.backup_file).load::<BackupConfig>() {
+        LoadOutcome::Ok(value) | LoadOutcome::Recovered { value, .. } => value,
+        LoadOutcome::Missing | LoadOutcome::Corrupt { .. } => BackupConfig::default(),
+    };
+    let mut dirty = !paths.backup_file.exists();
+    // Never touch the OS keyring while loading: secrets are fetched lazily the
+    // first time a channel is actually used (backup / test / restore).
+    for channel in &mut config.channels {
+        if !channel.backend.requires_secret() {
+            channel.secret.clear();
+            channel.has_keyring_secret = false;
+            channel.secret_loaded = true;
+        } else {
+            channel.secret_loaded = !channel.secret.is_empty();
+        }
+    }
+    if config.device_id.trim().is_empty() {
+        config.device_id = Uuid::new_v4().simple().to_string();
+        dirty = true;
+    }
+    if config.interval_hours == 0 {
+        config.interval_hours = DEFAULT_INTERVAL_HOURS;
+        dirty = true;
+    }
+    if config.keep_snapshots == 0 {
+        config.keep_snapshots = DEFAULT_KEEP_SNAPSHOTS;
+        dirty = true;
+    }
+    if dirty {
+        let _ = save_config(paths, &mut config);
+    }
+    config
+}
+
+pub fn save_config(paths: &AppPaths, config: &mut BackupConfig) -> Result<(), String> {
+    let mut persisted = config.clone();
+    for channel in &mut persisted.channels {
+        if channel.secret_from_keyring {
+            // Lazily loaded keyring secret: never write it back to the fallback file.
+            channel.secret.clear();
+            continue;
+        }
+        if !channel.secret_dirty || channel.secret.is_empty() {
+            // Unchanged fallback plaintext (if any) persists as-is.
+            continue;
+        }
+        match channel.keyring_account() {
+            Some(account) => match write_keyring_secret(&account, &channel.secret) {
+                Ok(()) => {
+                    channel.has_keyring_secret = true;
+                    channel.secret.clear();
+                    channel.secret_dirty = false;
+                    channel.secret_from_keyring = true;
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[vanta] failed to store backup secret in keyring, falling back to 0600 file: {err}"
+                    );
+                    channel.has_keyring_secret = false;
+                    channel.secret_dirty = false;
+                }
+            },
+            None => {
+                channel.secret.clear();
+                channel.secret_dirty = false;
+            }
+        }
+    }
+    let file = JsonFile::secret(&paths.backup_file);
+    file.save(&persisted)?;
+    if persisted
+        .channels
+        .iter()
+        .all(|channel| channel.secret.is_empty())
+    {
+        // The save rotated the previous primary into `.bak`, which may still hold
+        // a plaintext fallback secret. Replace it with the secretless copy.
+        file.refresh_backup();
+    }
+    for (live, stored) in config.channels.iter_mut().zip(persisted.channels.iter()) {
+        live.secret_dirty = stored.secret_dirty;
+        live.secret_from_keyring = stored.secret_from_keyring;
+        live.has_keyring_secret = stored.has_keyring_secret;
+    }
+    Ok(())
+}
+
+pub fn platform_hints() -> PlatformHints {
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::env::var_os("HOME").map(PathBuf::from).map(|home| {
+            home.join("Library")
+                .join("Mobile Documents")
+                .join("com~apple~CloudDocs")
+        });
+        let available = path.as_ref().map(|p| p.is_dir()).unwrap_or(false);
+        PlatformHints {
+            icloud_drive_available: available,
+            icloud_drive_path: if available {
+                path.map(|p| p.to_string_lossy().into_owned())
+            } else {
+                None
+            },
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        PlatformHints {
+            icloud_drive_available: false,
+            icloud_drive_path: None,
+        }
+    }
+}
+
+pub fn to_view(config: &BackupConfig) -> BackupConfigView {
+    BackupConfigView {
+        channels: config
+            .channels
+            .iter()
+            .map(|channel| BackupChannelView {
+                id: channel.id.clone(),
+                name: channel.name.clone(),
+                backend: channel.backend.clone(),
+                has_secret: channel.has_secret(),
+                last_backup_at: channel.last_backup_at,
+                last_error: channel.last_error.clone(),
+            })
+            .collect(),
+        auto_backup: config.auto_backup,
+        interval_hours: config.interval_hours,
+        keep_snapshots: config.keep_snapshots,
+        device_id: config.device_id.clone(),
+        last_backup_at: config.last_backup_at,
+        last_error: config.last_error.clone(),
+        last_restore_at: config.last_restore_at,
+        last_restore_snapshot_at: config.last_restore_snapshot_at,
+        last_restore_channel_id: config.last_restore_channel_id.clone(),
+        platform_hints: platform_hints(),
+    }
+}
+
+fn validate_channel_id(id: &str) -> Result<(), String> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err(t!("backup.config.backupInvalidChannelId"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub fn apply_patch(
+    config: &mut BackupConfig,
+    patch: &BackupConfigPatch,
+    app_data_dir: &Path,
+) -> Result<(), String> {
+    let removed_accounts = apply_patch_deferred(config, patch, app_data_dir)?;
+    for account in removed_accounts {
+        delete_keyring_secret(&account);
+    }
+    Ok(())
+}
+
+/// Apply `patch` to `config` without deleting removed keyring secrets yet, so
+/// callers can commit the file to disk before executing irreversible side effects.
+pub fn apply_patch_deferred(
+    config: &mut BackupConfig,
+    patch: &BackupConfigPatch,
+    app_data_dir: &Path,
+) -> Result<Vec<String>, String> {
+    let mut candidate = config.clone();
+    let mut removed_accounts: Vec<String> = Vec::new();
+
+    for id in &patch.delete_channel_ids {
+        if let Some(position) = candidate
+            .channels
+            .iter()
+            .position(|channel| &channel.id == id)
+        {
+            let removed = candidate.channels.remove(position);
+            if let Some(account) = removed.keyring_account() {
+                removed_accounts.push(account);
+            }
+        }
+    }
+
+    if let Some(channel_patch) = &patch.upsert_channel {
+        let mut backend = channel_patch.backend.clone();
+        backend.normalize();
+        let provided_secret = channel_patch
+            .secret
+            .as_deref()
+            .filter(|value| !value.trim().is_empty());
+        let name = channel_patch.name.trim().to_string();
+        if name.chars().count() > 100 {
+            return Err(t!("backup.config.backupChannelNameTooLong"));
+        }
+        let id = channel_patch.id.trim();
+        if id.is_empty() {
+            let mut generated = String::new();
+            while generated.is_empty() || candidate.channels.iter().any(|c| c.id == generated) {
+                generated = Uuid::new_v4().simple().to_string();
+            }
+            candidate.channels.push(BackupChannel::new(
+                generated,
+                name,
+                backend,
+                provided_secret,
+            ));
+        } else {
+            validate_channel_id(id)?;
+            if let Some(existing) = candidate
+                .channels
+                .iter_mut()
+                .find(|channel| channel.id == id)
+            {
+                let kind_changed = existing.backend.kind() != backend.kind();
+                if kind_changed {
+                    if let Some(account) = existing.keyring_account() {
+                        removed_accounts.push(account);
+                    }
+                    existing.secret.clear();
+                    existing.has_keyring_secret = false;
+                    existing.secret_dirty = false;
+                    existing.secret_from_keyring = false;
+                    existing.secret_loaded = true;
+                    existing.last_error = None;
+                }
+                if let Some(secret) = provided_secret {
+                    existing.secret = secret.to_string();
+                    existing.has_keyring_secret = false;
+                    existing.secret_dirty = true;
+                    existing.secret_from_keyring = false;
+                    existing.secret_loaded = true;
+                }
+                existing.name = name;
+                existing.backend = backend;
+            } else {
+                candidate.channels.push(BackupChannel::new(
+                    id.to_string(),
+                    name,
+                    backend,
+                    provided_secret,
+                ));
+            }
+        }
+    }
+
+    if let Some(value) = patch.auto_backup {
+        candidate.auto_backup = value;
+    }
+    if let Some(value) = patch.interval_hours {
+        if !(1..=720).contains(&value) {
+            return Err(t!("backup.config.autoBackupIntervalRange"));
+        }
+        candidate.interval_hours = value;
+    }
+    if let Some(value) = patch.keep_snapshots {
+        if !(1..=100).contains(&value) {
+            return Err(t!("backup.config.remoteSnapshotKeepRange"));
+        }
+        candidate.keep_snapshots = value;
+    }
+
+    for channel in &candidate.channels {
+        channel.backend.validate(app_data_dir)?;
+    }
+    if candidate.auto_backup && !candidate.channels.iter().any(is_channel_configured) {
+        if let Some(channel) = candidate.channels.first() {
+            channel
+                .backend
+                .ensure_auto_backup_ready(channel.has_secret())?;
+        }
+        return Err(t!("backup.config.autoBackupNeedsChannel"));
+    }
+    *config = candidate;
+    Ok(removed_accounts)
+}
+
+/// Whether a single channel has enough configuration (including a secret when
+/// required) to run a backup.
+pub fn is_channel_configured(channel: &BackupChannel) -> bool {
+    if !channel.backend.is_configured() {
+        return false;
+    }
+    if channel.backend.requires_secret() && !channel.has_secret() {
+        return false;
+    }
+    true
+}
+
+/// Whether at least one channel is configured well enough to run a backup.
+/// Does not consider the `auto_backup` flag.
+pub fn is_configured(config: &BackupConfig) -> bool {
+    config.channels.iter().any(is_channel_configured)
+}
+
+pub(crate) fn validate_folder_path(path: &str, app_data_dir: &Path) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let candidate = Path::new(trimmed);
+    if !candidate.is_absolute() {
+        return Err(t!("backup.config.backupFolderNotAbsolute"));
+    }
+    if candidate
+        .components()
+        .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(t!("backup.config.backupFolderPathTraversal"));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(t!("backup.config.backupFolderPathInvalidChars"));
+    }
+
+    // Reject dangling symlinks inside the candidate path and compare the
+    // nearest existing ancestor with the canonical app data dir; validation
+    // must never create directories.
+    let is_symlink = fs::symlink_metadata(candidate)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false);
+    if is_symlink {
+        if let Ok(target) = fs::read_link(candidate) {
+            let resolved = if target.is_absolute() {
+                target
+            } else {
+                candidate.parent().unwrap_or(Path::new("/")).join(target)
+            };
+            if resolved.starts_with(app_data_dir) {
+                return Err(t!("backup.config.backupFolderPointsInsideAppData"));
+            }
+        }
+    }
+    let mut probe = candidate.to_path_buf();
+    loop {
+        if probe.exists() {
+            break;
+        }
+        match probe.parent() {
+            Some(parent) => probe = parent.to_path_buf(),
+            None => break,
+        }
+    }
+    let canonical_probe = fs::canonicalize(&probe).unwrap_or(probe);
+    let canonical_app_data =
+        fs::canonicalize(app_data_dir).unwrap_or_else(|_| app_data_dir.to_path_buf());
+    if canonical_probe.starts_with(&canonical_app_data) {
+        return Err(t!("backup.config.backupFolderInsideAppData"));
+    }
+    Ok(())
+}
+
+fn validate_s3_endpoint(endpoint: &str) -> Result<(), String> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let url = Url::parse(trimmed).map_err(|_| t!("backup.config.s3InvalidEndpoint"))?;
+    match url.scheme() {
+        "https" => {}
+        "http" => {
+            if !crate::core::backup::is_loopback_host(&url) {
+                return Err(t!("backup.config.s3EndpointHttpsOnly"));
+            }
+        }
+        _ => return Err(t!("backup.config.s3EndpointScheme")),
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(t!("backup.config.s3EndpointCredentials"));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(t!("backup.config.s3EndpointQueryOrFragment"));
+    }
+    if url.path() != "/" && !url.path().is_empty() {
+        return Err(t!("backup.config.s3EndpointPath"));
+    }
+    Ok(())
+}
+
+fn validate_s3_prefix(prefix: &str) -> Result<(), String> {
+    let trimmed = prefix.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let mut segments = 0usize;
+    for segment in trimmed.split('/') {
+        segments += 1;
+        if segment.is_empty() || segment == "." || segment == ".." || segment.contains('\\') {
+            return Err(t!("backup.config.s3PrefixInvalidSegment"));
+        }
+        if segment.chars().count() > 200 {
+            return Err(t!("backup.config.s3PrefixDirNameTooLong"));
+        }
+        if !segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'))
+        {
+            return Err(t!("backup.config.s3PrefixInvalidChars"));
+        }
+    }
+    if segments > 32 {
+        return Err(t!("backup.config.s3PrefixTooDeep"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::paths::AppPaths;
+    use std::fs;
+
+    fn temp_paths(label: &str) -> AppPaths {
+        let dir = std::env::temp_dir().join(format!(
+            "vanta-backup-config-test-{label}-{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        AppPaths::resolve(dir).unwrap()
+    }
+
+    fn webdav_backend() -> BackendConfig {
+        BackendConfig::WebDav {
+            server_url: "https://dav.example.com/dav/".to_string(),
+            username: "user".to_string(),
+            remote_path: "backups".to_string(),
+        }
+    }
+
+    fn s3_backend() -> BackendConfig {
+        BackendConfig::S3 {
+            endpoint: String::new(),
+            region: "us-east-1".to_string(),
+            bucket: "my-bucket".to_string(),
+            prefix: "vanta-mihomo-backup".to_string(),
+            access_key_id: "AKIA".to_string(),
+            addressing_style: AddressingStyle::Auto,
+        }
+    }
+
+    fn channel(id: &str, backend: BackendConfig, secret: &str) -> BackupChannel {
+        BackupChannel {
+            id: id.to_string(),
+            name: String::new(),
+            backend,
+            secret: secret.to_string(),
+            has_keyring_secret: false,
+            last_backup_at: 0,
+            last_error: None,
+            secret_loaded: !secret.is_empty(),
+            secret_dirty: false,
+            secret_from_keyring: false,
+        }
+    }
+
+    #[test]
+    fn backend_kind_matches_serde_tags() {
+        let samples = [
+            (
+                webdav_backend(),
+                "webdav",
+                r#"{"kind":"webdav","serverUrl":"https://dav.example.com/dav/","username":"user","remotePath":"backups"}"#,
+            ),
+            (
+                BackendConfig::Folder {
+                    path: "/tmp/backups".to_string(),
+                },
+                "folder",
+                r#"{"kind":"folder","path":"/tmp/backups"}"#,
+            ),
+            (
+                s3_backend(),
+                "s3",
+                r#"{"kind":"s3","endpoint":"","region":"us-east-1","bucket":"my-bucket","prefix":"vanta-mihomo-backup","accessKeyId":"AKIA","addressingStyle":"auto"}"#,
+            ),
+            (
+                BackendConfig::GDrive {
+                    folder_id: "folder".to_string(),
+                    account_email: "a@example.com".to_string(),
+                    client_id: String::new(),
+                },
+                "gdrive",
+                r#"{"kind":"gdrive","folderId":"folder","accountEmail":"a@example.com","clientId":""}"#,
+            ),
+        ];
+        for (backend, kind, expected_json) in samples {
+            assert_eq!(backend.kind(), kind);
+            let json = serde_json::to_string(&backend).unwrap();
+            assert_eq!(json, expected_json);
+            let parsed: BackendConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, backend);
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(value["kind"], kind);
+        }
+    }
+
+    #[test]
+    fn save_with_empty_secret_keeps_persisted_secret_out_of_file() {
+        let paths = temp_paths("empty-secret");
+        let mut config = BackupConfig {
+            channels: vec![channel("chan1", webdav_backend(), "")],
+            ..BackupConfig::default()
+        };
+        save_config(&paths, &mut config).unwrap();
+        let raw = fs::read_to_string(&paths.backup_file).unwrap();
+        assert!(!raw.contains("secret"));
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn patch_validates_ranges_and_ignores_empty_secret() {
+        let paths = temp_paths("patch");
+        let mut config = BackupConfig {
+            channels: vec![channel("chan1", webdav_backend(), "existing")],
+            ..BackupConfig::default()
+        };
+        let err = apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                interval_hours: Some(0),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap_err();
+        assert!(err.contains("1 - 720"));
+        let err = apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                keep_snapshots: Some(101),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap_err();
+        assert!(err.contains("1 - 100"));
+
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "chan1".to_string(),
+                    name: "Primary".to_string(),
+                    backend: webdav_backend(),
+                    secret: Some(String::new()),
+                }),
+                interval_hours: Some(720),
+                keep_snapshots: Some(1),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert_eq!(config.channels[0].secret, "existing");
+        assert_eq!(config.channels[0].name, "Primary");
+        assert_eq!(config.interval_hours, 720);
+        assert_eq!(config.keep_snapshots, 1);
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn supports_multiple_channels_with_independent_secrets() {
+        let paths = temp_paths("multi");
+        let mut config = BackupConfig::default();
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "webdav1".to_string(),
+                    name: "Home".to_string(),
+                    backend: webdav_backend(),
+                    secret: Some("webdav-pass".to_string()),
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "s31".to_string(),
+                    name: String::new(),
+                    backend: s3_backend(),
+                    secret: Some("s3-secret".to_string()),
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert_eq!(config.channels.len(), 2);
+        assert_eq!(config.channels[0].secret, "webdav-pass");
+        assert_eq!(config.channels[1].secret, "s3-secret");
+
+        // Updating without a secret keeps the stored one.
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "s31".to_string(),
+                    name: "Cloud".to_string(),
+                    backend: s3_backend(),
+                    secret: None,
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert_eq!(config.channels[1].secret, "s3-secret");
+
+        // Switching kind drops the previous kind's secret.
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "s31".to_string(),
+                    name: "Cloud".to_string(),
+                    backend: webdav_backend(),
+                    secret: None,
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert!(config.channels[1].secret.is_empty());
+
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                delete_channel_ids: vec!["webdav1".to_string()],
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert_eq!(config.channels.len(), 1);
+        assert_eq!(config.channels[0].id, "s31");
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn auto_backup_requires_active_channel_fields_and_secret() {
+        let paths = temp_paths("auto");
+        let mut config = BackupConfig::default();
+        let err = apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                auto_backup: Some(true),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap_err();
+        assert!(err.contains("备份渠道"));
+
+        let err = apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "chan1".to_string(),
+                    name: String::new(),
+                    backend: webdav_backend(),
+                    secret: None,
+                }),
+                auto_backup: Some(true),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap_err();
+        assert!(err.contains("WebDAV 应用密码"));
+
+        // Folder needs no secret.
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "folder1".to_string(),
+                    name: String::new(),
+                    backend: BackendConfig::Folder {
+                        path: "/tmp/vanta-backup-test".to_string(),
+                    },
+                    secret: None,
+                }),
+                auto_backup: Some(true),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert!(config.channels[0].secret.is_empty());
+        assert!(config.auto_backup);
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn upsert_rejects_long_name_and_ignores_whitespace_secret() {
+        let paths = temp_paths("validation");
+        let mut config = BackupConfig {
+            channels: vec![channel("chan1", webdav_backend(), "existing")],
+            ..BackupConfig::default()
+        };
+        let long_name = "x".repeat(101);
+        let err = apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "chan1".to_string(),
+                    name: long_name,
+                    backend: webdav_backend(),
+                    secret: None,
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap_err();
+        assert!(err.contains("名称过长"));
+
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "chan1".to_string(),
+                    name: "ok".to_string(),
+                    backend: webdav_backend(),
+                    secret: Some("   ".to_string()),
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert_eq!(config.channels[0].secret, "existing");
+        assert_eq!(config.channels[0].name, "ok");
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn load_defers_keyring_secret_until_used() {
+        let paths = temp_paths("lazy");
+        let stored = serde_json::json!({
+            "channels": [{
+                "id": "chan1",
+                "name": "Cloud",
+                "backend": {
+                    "kind": "webdav",
+                    "serverUrl": "https://dav.example.com/dav/",
+                    "username": "user",
+                    "remotePath": "backups"
+                },
+                "hasKeyringSecret": true,
+                "lastBackupAt": 500,
+                "lastError": null
+            }],
+            "autoBackup": false,
+            "intervalHours": 24,
+            "keepSnapshots": 10,
+            "deviceId": "device-1"
+        });
+        fs::write(
+            &paths.backup_file,
+            serde_json::to_string_pretty(&stored).unwrap(),
+        )
+        .unwrap();
+
+        let mut config = load_config(&paths);
+        let channel = &config.channels[0];
+        assert!(channel.secret.is_empty());
+        assert!(channel.has_keyring_secret);
+        assert!(!channel.secret_loaded);
+        assert!(channel.has_secret());
+        assert!(is_configured(&config));
+        assert_eq!(config.channels[0].last_backup_at, 500);
+
+        let raw = fs::read_to_string(&paths.backup_file).unwrap();
+        assert!(!raw.contains("secret"));
+
+        // Loading the secret attempts the keyring only when the channel is used
+        // (keyring is disabled under tests, so the stored flag is cleared).
+        let channel = &mut config.channels[0];
+        channel.ensure_secret_loaded().unwrap();
+        assert!(channel.secret_loaded);
+        assert!(!channel.has_keyring_secret);
+
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn keyring_disabled_falls_back_to_0600_file_and_reloads_secret() {
+        let paths = temp_paths("fallback");
+        let mut config = BackupConfig {
+            channels: vec![channel("chan1", webdav_backend(), "file-secret")],
+            ..BackupConfig::default()
+        };
+        save_config(&paths, &mut config).unwrap();
+        let raw = fs::read_to_string(&paths.backup_file).unwrap();
+        assert!(raw.contains("file-secret"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&paths.backup_file)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let loaded = load_config(&paths);
+        assert_eq!(loaded.channels[0].secret, "file-secret");
+        assert_eq!(loaded.channels[0].backend.kind(), "webdav");
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn folder_validation_rejects_relative_parent_and_app_data() {
+        let paths = temp_paths("folder");
+        assert!(validate_folder_path("relative/dir", &paths.root).is_err());
+        assert!(validate_folder_path("/tmp/../etc", &paths.root).is_err());
+        let inside = paths.root.join("nested").join("backup");
+        let err = validate_folder_path(&inside.to_string_lossy(), &paths.root).unwrap_err();
+        assert!(err.contains("应用数据目录"));
+        assert!(!paths.root.join("nested").exists());
+        let outside =
+            std::env::temp_dir().join(format!("vanta-backup-outside-{}", Uuid::new_v4().simple()));
+        assert!(validate_folder_path(&outside.to_string_lossy(), &paths.root).is_ok());
+        assert!(!outside.exists());
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn s3_validation_rejects_insecure_remote_http_and_bad_bucket() {
+        let paths = temp_paths("s3");
+        let mut config = BackupConfig::default();
+        let err = apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "s3a".to_string(),
+                    name: String::new(),
+                    backend: BackendConfig::S3 {
+                        endpoint: "http://s3.example.com".to_string(),
+                        region: "us-east-1".to_string(),
+                        bucket: "bucket".to_string(),
+                        prefix: "prefix".to_string(),
+                        access_key_id: "AKIA".to_string(),
+                        addressing_style: AddressingStyle::Auto,
+                    },
+                    secret: None,
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap_err();
+        assert!(err.contains("https://"));
+        let err = apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "s3a".to_string(),
+                    name: String::new(),
+                    backend: BackendConfig::S3 {
+                        endpoint: "http://localhost:9000".to_string(),
+                        region: "us-east-1".to_string(),
+                        bucket: "bad bucket".to_string(),
+                        prefix: "prefix".to_string(),
+                        access_key_id: "AKIA".to_string(),
+                        addressing_style: AddressingStyle::Auto,
+                    },
+                    secret: None,
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap_err();
+        assert!(err.contains("Bucket"));
+        assert!(validate_s3_endpoint("http://[::1]:9000").is_ok());
+
+        let redacted = BackupConfig {
+            channels: vec![channel("chan1", webdav_backend(), "super-secret")],
+            ..BackupConfig::default()
+        };
+        let debug_str = format!("{redacted:?}");
+        assert!(!debug_str.contains("super-secret"));
+        assert!(debug_str.contains("<redacted>"));
+
+        let mut switch_err = BackupConfig {
+            channels: vec![BackupChannel {
+                last_error: Some("old webdav error".to_string()),
+                ..channel("chan1", webdav_backend(), "")
+            }],
+            ..BackupConfig::default()
+        };
+        apply_patch(
+            &mut switch_err,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "chan1".to_string(),
+                    name: String::new(),
+                    backend: BackendConfig::Folder {
+                        path: "/tmp/vanta-backup-switch".to_string(),
+                    },
+                    secret: None,
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert!(switch_err.channels[0].last_error.is_none());
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn gdrive_validates_ids_and_requires_authorization_for_auto_backup() {
+        let paths = temp_paths("gdrive");
+        let mut config = BackupConfig::default();
+        let gdrive =
+            |folder_id: &str, account_email: &str, client_id: &str| BackendConfig::GDrive {
+                folder_id: folder_id.to_string(),
+                account_email: account_email.to_string(),
+                client_id: client_id.to_string(),
+            };
+
+        let err = apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "gd1".to_string(),
+                    name: String::new(),
+                    backend: gdrive("bad id", "user@example.com", ""),
+                    secret: Some("rt".to_string()),
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap_err();
+        assert!(err.contains("目录 ID"));
+
+        let err = apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "gd1".to_string(),
+                    name: String::new(),
+                    backend: gdrive("", "user@example.com", "bad client"),
+                    secret: Some("rt".to_string()),
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap_err();
+        assert!(err.contains("Client ID"));
+
+        // Without a connected account/secret the channel is not backup-ready.
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "gd1".to_string(),
+                    name: String::new(),
+                    backend: gdrive("", "", ""),
+                    secret: None,
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert!(!is_channel_configured(&config.channels[0]));
+
+        let err = apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                auto_backup: Some(true),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap_err();
+        assert!(err.contains("Google 账号"));
+
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "gd1".to_string(),
+                    name: String::new(),
+                    backend: gdrive("folder_123", "user@example.com", ""),
+                    secret: Some("{\"refreshToken\":\"rt\"}".to_string()),
+                }),
+                auto_backup: Some(true),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert!(is_channel_configured(&config.channels[0]));
+        assert!(config.auto_backup);
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+}

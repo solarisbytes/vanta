@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vanta</title>
+    <script>
+      (function () {
+        try {
+          var s = window.__VANTA_INITIAL_UI_STATE__;
+          if (!s) {
+            var raw = window.localStorage.getItem("vanta:ui-state");
+            if (raw) s = JSON.parse(raw);
+          }
+          var t = (s && s.theme) || "system";
+          var dark =
+            t === "dark" ||
+            (t !== "light" &&
+              window.matchMedia &&
+              window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.classList.toggle("dark", !!dark);
+        } catch (_) {}
+      })();
+    </script>
+  </head>
+  <body class="antialiased selection:bg-accent-soft selection:text-accent">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

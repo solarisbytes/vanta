@@ -1,0 +1,63 @@
+[package]
+name = "vanta"
+version = "0.4.0"
+description = "Modern Vanta Mihomo Desktop Client"
+authors = ["solarisbytes"]
+edition = "2021"
+default-run = "vanta"
+
+[lib]
+name = "vanta_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-png"] }
+tauri-plugin-os = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-dialog = "=2.8.4"
+async-trait = "0.1"
+hmac = "0.13"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "fs", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+sysproxy = "0.3"
+uuid = { version = "1", features = ["v4"] }
+chrono = "0.4"
+flate2 = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+quick-xml = "0.42"
+url = "2"
+minisign-verify = "0.3"
+sha2 = "0.11"
+sha1 = "0.10"
+regex = "1"
+base64 = "0.22"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# # Must match the `muda` major/minor version used by `tauri` so `muda::MenuEvent`
+# from our native NSStatusItem menu reaches Tauri's global menu event handler.
+muda = "0.20"
+objc2 = "0.6"
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["block2", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSFont", "NSMenu", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-foundation = "0.3"
+
+# Size-optimized release profile (Tauri's recommended defaults): the shipped binary
+# doesn't need to be debuggable, so trade compile time / peak memory for a smaller app.
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

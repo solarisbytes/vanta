@@ -1,0 +1,141 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ProxiesPage } from "@/pages/Proxies";
+import { useAppStore } from "@/stores/useAppStore";
+import { GroupCard, type FilteredProxyGroup } from "./GroupCard";
+
+const parentGroup: FilteredProxyGroup = {
+  name: "PROXY",
+  type: "Selector",
+  now: "DIRECT",
+  filteredAll: ["AUTO", "DIRECT"],
+  fixed: null,
+};
+
+const autoGroup: FilteredProxyGroup = {
+  name: "AUTO",
+  type: "URLTest",
+  now: "US-01",
+  filteredAll: ["US-01", "HK-01"],
+  fixed: "HK-01",
+};
+
+beforeEach(() => {
+  useAppStore.setState({
+    coreRunning: true,
+    mode: "rule",
+    activeProfileId: "p1",
+    autoTestOnEnter: false,
+    groups: [
+      { name: "PROXY", type: "Selector", now: "DIRECT", all: ["AUTO", "DIRECT"] },
+      { name: "OpenAI", type: "Selector", now: "US-01", all: ["US-01", "DIRECT"] },
+      { name: "AUTO", type: "URLTest", now: "US-01", all: ["US-01", "HK-01"], fixed: "HK-01" },
+      { name: "ORPHAN", type: "Selector", now: "HK-01", all: ["HK-01"] },
+    ],
+    rules: [
+      { id: 1, type: "DomainSuffix", payload: "openai.com", proxy: "OpenAI" },
+      { id: 2, type: "Match", payload: "", proxy: "PROXY" },
+    ],
+    nodes: {
+      "US-01": { name: "US-01", type: "Shadowsocks", udp: true, delay: 80 },
+      "HK-01": { name: "HK-01", type: "Shadowsocks", udp: true, delay: 40 },
+      DIRECT: { name: "DIRECT", type: "Direct", udp: false, delay: null },
+    },
+    policySaved: { version: 2, policies: [], rules: [] },
+  });
+});
+
+describe("GroupCard flat interaction", () => {
+  it("selects a subgroup member via row click and jumps via trailing button without nesting", () => {
+    const onJump = vi.fn();
+    const groupsByName = new Map(useAppStore.getState().groups.map((g) => [g.name, g]));
+
+    render(
+      <GroupCard
+        group={parentGroup}
+        allGroupsByName={groupsByName}
+        expanded
+        canJumpToSubgroup
+        onToggleExpand={vi.fn()}
+        onJumpToGroup={onJump}
+      />
+    );
+
+    const selectBtn = screen.getByRole("button", { name: "选择策略组 AUTO" });
+    const jumpBtn = screen.getByRole("button", { name: "跳转到策略组 AUTO" });
+
+    // Jumping must not alter selection.
+    fireEvent.click(jumpBtn);
+    expect(onJump).toHaveBeenCalledWith("AUTO");
+    expect(useAppStore.getState().groups.find((g) => g.name === "PROXY")?.now).toBe("DIRECT");
+
+    fireEvent.click(selectBtn);
+    expect(useAppStore.getState().groups.find((g) => g.name === "PROXY")?.now).toBe("AUTO");
+  });
+
+  it("keeps URLTest pinFailed alert visible even when collapsed", () => {
+    const groupsByName = new Map(useAppStore.getState().groups.map((g) => [g.name, g]));
+
+    render(
+      <GroupCard
+        group={autoGroup}
+        allGroupsByName={groupsByName}
+        expanded={false}
+        onToggleExpand={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("固定失效")).toBeTruthy();
+    expect(screen.getByText(/固定节点 HK-01 不可用/)).toBeTruthy();
+  });
+
+  it("hides jump arrow in global mode", () => {
+    const groupsByName = new Map(useAppStore.getState().groups.map((g) => [g.name, g]));
+
+    render(
+      <GroupCard
+        group={parentGroup}
+        allGroupsByName={groupsByName}
+        expanded
+        canJumpToSubgroup={false}
+        onToggleExpand={vi.fn()}
+        onJumpToGroup={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByRole("button", { name: "跳转到策略组 AUTO" })).toBeNull();
+  });
+});
+
+describe("ProxiesPage three-layer layout", () => {
+  it("expands only default entry by default, jumps to subgroup, and temporarily expands on search", () => {
+    render(<ProxiesPage />);
+
+    // Layer 1 shows default egress breadcrumb.
+    const summary = screen.getByRole("region", { name: "默认出口" });
+    expect(within(summary).getByText("PROXY")).toBeTruthy();
+    expect(within(summary).getByText("DIRECT")).toBeTruthy();
+
+    // Default entry (PROXY) expanded, other entry (OpenAI) and subgroup (AUTO) collapsed.
+    const proxyCard = document.querySelector('[data-group-name="PROXY"]') as HTMLElement;
+    const openaiCard = document.querySelector('[data-group-name="OpenAI"]') as HTMLElement;
+    const autoCard = document.querySelector('[data-group-name="AUTO"]') as HTMLElement;
+    expect(within(proxyCard).getByRole("button", { name: "选择策略组 AUTO" })).toBeTruthy();
+    expect(within(openaiCard).queryByRole("button", { name: "选择节点 US-01" })).toBeNull();
+    expect(within(autoCard).queryByText("HK-01")).toBeNull();
+
+    // Jumping from PROXY to AUTO expands AUTO.
+    fireEvent.click(within(proxyCard).getByRole("button", { name: "跳转到策略组 AUTO" }));
+    expect(within(autoCard).getByText("HK-01")).toBeTruthy();
+
+    // Search temporarily expands OpenAI for direct member US-01, then restores collapse on clear.
+    const search = screen.getByLabelText("搜索节点");
+    fireEvent.change(search, { target: { value: "US-01" } });
+    expect(within(openaiCard).getByRole("button", { name: "选择节点 US-01" })).toBeTruthy();
+    expect(document.querySelector('[data-group-name="PROXY"]')).toBeNull();
+
+    fireEvent.change(search, { target: { value: "" } });
+    const openaiAfterClear = document.querySelector('[data-group-name="OpenAI"]') as HTMLElement;
+    expect(within(openaiAfterClear).queryByRole("button", { name: "选择节点 US-01" })).toBeNull();
+  });
+});

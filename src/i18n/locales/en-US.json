@@ -1,0 +1,1907 @@
+{
+  "common": {
+    "language": {
+      "label": "Language",
+      "system": "Follow system",
+      "zhCN": "简体中文",
+      "enUS": "English"
+    },
+    "time": {
+      "secondsAgo": "{{value}}s ago",
+      "minutesAgo": "{{value}}m ago",
+      "hoursAgo": "{{value}}h ago",
+      "daysAgo": "{{value}}d ago",
+      "daysDuration": "{{days}}d {{clock}}"
+    },
+    "errorBoundary": {
+      "title": "UI render error",
+      "description": "This page failed to render. Reload the interface to recover.",
+      "reload": "Reload interface",
+      "copy": "Copy diagnostics",
+      "copied": "Copied",
+      "copyFailed": "Copy failed"
+    }
+  },
+  "nav": {
+    "dashboard": "Overview",
+    "proxies": "Proxies",
+    "profiles": "Profiles",
+    "connections": "Connections",
+    "traffic": "Traffic",
+    "rules": "Rules",
+    "logs": "Logs",
+    "settings": "Settings",
+    "expandSidebar": "Expand sidebar",
+    "collapseSidebar": "Collapse sidebar",
+    "quickCommand": "Quick command",
+    "quickCommandTitle": "Quick command (⌘K)",
+    "updateAvailable": "Update available",
+    "policies": "Policies"
+  },
+  "settings": {
+    "pageTitle": "Settings",
+    "appearance": {
+      "section": "Appearance",
+      "theme": {
+        "title": "Theme",
+        "ariaLabel": "Appearance theme",
+        "options": {
+          "system": "Follow system",
+          "light": "Light",
+          "dark": "Dark"
+        }
+      },
+      "traySpeed": {
+        "title": "Show speed in tray"
+      }
+    },
+    "general": {
+      "section": "General & core",
+      "autostart": {
+        "title": "Launch at login"
+      },
+      "silentStart": {
+        "title": "Silent launch"
+      },
+      "findProcessMode": {
+        "title": "Process identification",
+        "ariaLabel": "Process identification mode",
+        "options": {
+          "off": "Off",
+          "strict": "On demand",
+          "always": "Always"
+        }
+      },
+      "controllerAddr": "Controller address",
+      "copyControllerAddr": "Copy controller address",
+      "copiedControllerAddr": "Controller address copied",
+      "copyFailed": "Copy failed"
+    },
+    "softwareUpdate": {
+      "section": "Software update",
+      "currentVersion": "Current version",
+      "status": {
+        "title": "Update status",
+        "checking": "Checking for updates…",
+        "downloading": "Downloading update…",
+        "installing": "Installing update…",
+        "restartRequired": "Update installed — restart to finish",
+        "available": "Version v{{version}} is available",
+        "upToDate": "You're up to date",
+        "notChecked": "Not checked yet"
+      },
+      "lastChecked": "Last checked {{time}}",
+      "releaseDate": "Published {{date}}",
+      "releaseNotes": "Release notes",
+      "actions": {
+        "title": "Check & install",
+        "check": "Check for updates",
+        "checking": "Checking…",
+        "install": "Download & install",
+        "installing": "Updating…",
+        "restart": "Restart & update"
+      },
+      "autoCheck": {
+        "title": "Automatically check for app updates"
+      },
+      "interval": {
+        "title": "Check interval",
+        "ariaLabel": "App update check interval"
+      }
+    },
+    "common": {
+      "cancel": "Cancel",
+      "save": "Save",
+      "close": "Close",
+      "clear": "Clear"
+    },
+    "intervals": {
+      "daily": "Daily",
+      "everyTwoDays": "Every 2 days",
+      "everyThreeDays": "Every 3 days",
+      "weekly": "Weekly",
+      "everyHours": "Every {{hours}} hours"
+    },
+    "effectiveConfig": {
+      "section": "Effective config",
+      "entryTitle": "Config diff",
+      "entrySummary": "Rules: {{rules}}",
+      "entrySummaryWithOverrides": "Rules: {{rules}} · Overrides: {{overridden}}",
+      "subpage": {
+        "overviewSection": "Overview",
+        "yamlSection": "Effective YAML"
+      },
+      "loadError": "Unable to read the effective configuration",
+      "rules": {
+        "title": "Rules",
+        "summary": "{{total}} total (custom {{custom}} / subscription {{subscription}} / implicit {{implicit}} / leak guard {{guard}})"
+      },
+      "overrides": {
+        "title": "Custom overrides",
+        "summary": "Rules: {{rules}} · Groups: {{groups}}"
+      },
+      "tun": {
+        "title": "TUN parameters",
+        "disabled": "Disabled"
+      },
+      "fields": {
+        "title": "Field diff",
+        "key": "Field",
+        "effective": "Effective value",
+        "profile": "Profile value",
+        "source": "Source",
+        "overridden": "Overridden",
+        "onlyOverridden": "Overridden only",
+        "showAll": "Show all",
+        "empty": "No overridden fields",
+        "groups": {
+          "general": "General",
+          "tun": "TUN",
+          "dns": "DNS"
+        }
+      },
+      "sources": {
+        "appSetting": "App setting",
+        "profile": "Profile",
+        "leakProtection": "Leak protection",
+        "customOverride": "Custom override"
+      }
+    },
+    "dnsProtection": {
+      "section": "DNS & leak protection",
+      "summary": {
+        "modeFakeIp": "Fake-IP",
+        "modeRedirHost": "Redir-Host",
+        "modeDisabled": "DNS disabled",
+        "upstream": "Upstream resolvers",
+        "loading": "Reading effective DNS…",
+        "loadError": "Unable to read the current DNS configuration",
+        "retry": "Retry"
+      },
+      "protection": {
+        "title": "Leak protection",
+        "offHint": "Enables full-tunnel TUN and DNS takeover, and blocks QUIC, DoT, and known DoH endpoints. UDP or encrypted-DNS apps may be affected.",
+        "browserNote": "Kernel protection is configured automatically; disable browser secure DNS and WebRTC on the browser side, then verify with the self-check below.",
+        "strictTitle": "Strict mode",
+        "strictHint": "Also rejects common WebRTC STUN/TURN ports and may break web meetings. It does not replace browser-side controls for non-proxied UDP.",
+        "degradedHint": "Protection is not fully active. Make sure the service and core are running; if you just enabled it, the status will refresh shortly.",
+        "statusLoading": "Reading kernel protection status…",
+        "statusUnknown": "Unable to read protection status. Check that the core is running, or toggle leak protection again.",
+        "badge": {
+          "checking": "Checking…",
+          "active": "Kernel protection active",
+          "degraded": "Protection degraded"
+        },
+        "checks": {
+          "core": "Mihomo core",
+          "tun": "TUN full tunnel",
+          "dns": "DNS takeover & encrypted upstream",
+          "rules": "Leak guard rules"
+        },
+        "checkState": {
+          "ok": "Active",
+          "missing": "Inactive"
+        }
+      },
+      "policy": {
+        "title": "DNS policy",
+        "leak_safe": "Leak-safe",
+        "custom": "Custom",
+        "profile": "Follow subscription",
+        "lockedHint": "Leak protection is enabled, so the DNS policy is locked to leak-safe encrypted DNS.",
+        "tunOffHint": "TUN is off, so the DNS policy has no effect; the subscription DNS is used.",
+        "warning": "Custom or subscription DNS may reduce leak protection. Make sure the upstreams are trusted."
+      },
+      "customNameservers": {
+        "title": "Custom encrypted DNS upstreams",
+        "hint": "One per line; https:// / tls:// / quic:// / h3:// only, up to 8 entries",
+        "count": "{{count}} / 8",
+        "invalid": "Unsupported encrypted DNS entries: {{entries}}",
+        "tooMany": "At most 8 upstreams are allowed",
+        "placeholder": "https://1.1.1.1/dns-query",
+        "save": "Save DNS upstreams",
+        "fallback": "All custom entries were invalid; fell back to leak-safe encrypted DNS.",
+        "rejected": "Ignored by the effective config: {{entries}}"
+      },
+      "selfCheck": {
+        "title": "Leak self-check",
+        "run": "Run check",
+        "running": "Checking…",
+        "emptyReport": "No leak check report returned",
+        "disclaimer": "Contacts ipleak.net, ipinfo.io, and icanhazip.com; verify browser WebRTC and secure DNS separately in an incognito window.",
+        "openBrowser": "Open ipleak in a browser",
+        "openBrowserShort": "ipleak",
+        "staleBadge": "Result outdated",
+        "staleHint": "Configuration changed since the last check; run it again to verify the current state.",
+        "goFix": "Fix",
+        "overall": {
+          "pass": "All passed",
+          "warn": "Warnings",
+          "fail": "Risks found",
+          "info": "Not completed"
+        },
+        "status": {
+          "pass": "Pass",
+          "warn": "Warning",
+          "fail": "Risk",
+          "info": "Skipped"
+        },
+        "toast": {
+          "completed": "Leak self-check complete",
+          "failed": "Leak self-check failed",
+          "openFailed": "Failed to open browser"
+        },
+        "generic": {
+          "pass": "This check passed.",
+          "warn": "This check needs attention; review the technical detail below.",
+          "fail": "This check failed; fix the issue and run it again.",
+          "info": "This check was not run."
+        },
+        "items": {
+          "tunMode": {
+            "title": "TUN takeover",
+            "desc": {
+              "pass": "TUN is running and the core is handling system traffic.",
+              "fail": "TUN is off or the core is not running; network checks were skipped."
+            }
+          },
+          "systemDns": {
+            "title": "System DNS & fake-IP",
+            "desc": {
+              "pass": "System DNS points at TUN and a random hostname resolved to a fake-IP.",
+              "fail": "System resolution did not return a fake-IP; DNS may bypass TUN.",
+              "warn": "Could not confirm the system resolution result. Try again shortly."
+            }
+          },
+          "upstreamDns": {
+            "title": "Mihomo upstream DNS",
+            "desc": {
+              "pass": "The DNS probe only saw proxy egress or overseas encrypted resolvers.",
+              "fail": "Local or China-based DNS resolvers answered probes; DNS is leaking.",
+              "warn": "The DNS probe was incomplete or found an unexpected resolver; check the config and retry."
+            }
+          },
+          "ipv4Exit": {
+            "title": "IPv4 egress",
+            "desc": {
+              "pass": "The check process reaches the internet through the current proxy egress.",
+              "warn": "Could not obtain IPv4 egress information; check network connectivity."
+            }
+          },
+          "ipv6Leak": {
+            "title": "IPv6 leak",
+            "desc": {
+              "pass": "No direct IPv6 egress was detected, or the IPv6 egress matches the proxy.",
+              "fail": "IPv6 egress differs from the current proxy and may bypass it.",
+              "warn": "An IPv6 egress was detected but could not be verified against the proxy; recheck with ipleak."
+            }
+          }
+        }
+      },
+      "advanced": {
+        "showYaml": "View effective DNS YAML"
+      }
+    },
+    "network": {
+      "section": "Proxy & network",
+      "systemProxy": {
+        "title": "System proxy",
+        "ariaLabel": "Toggle system proxy"
+      },
+      "tun": {
+        "title": "TUN mode",
+        "unsupported": "TUN service mode is not supported on this platform (macOS only)"
+      },
+      "service": {
+        "title": "Service mode",
+        "statusRunning": "Running",
+        "statusInstalledNotRunning": "Installed, not running",
+        "statusNotInstalled": "Not installed",
+        "statusOutdated": "Version mismatch, reinstall required",
+        "processing": "Processing…",
+        "uninstall": "Uninstall service",
+        "authorizing": "Authorizing…",
+        "install": "Install service",
+        "reinstall": "Reinstall service"
+      },
+      "allowLan": {
+        "title": "Allow LAN connections"
+      },
+      "mixedPort": {
+        "title": "Mixed port"
+      },
+      "bypass": {
+        "title": "Proxy bypass list",
+        "ruleCount_one": "{{count}} rule",
+        "ruleCount_other": "{{count}} rules"
+      },
+      "confirmUninstall": {
+        "title": "Uninstall macOS service mode?",
+        "description": "This removes the privileged background LaunchDaemon service. If TUN mode is currently enabled, the app will switch back to regular user mode.",
+        "confirm": "Uninstall"
+      }
+    },
+    "automation": {
+      "section": "Automation",
+      "autoTestOnStartup": {
+        "title": "Test latency at startup"
+      },
+      "autoTestOnEnter": {
+        "title": "Test latency when entering Proxies"
+      },
+      "autoSelectFastest": {
+        "title": "Auto-select the lowest-latency node after tests"
+      },
+      "scheduledTest": {
+        "title": "Scheduled latency tests",
+        "ariaLabel": "Scheduled latency test interval",
+        "options": {
+          "off": "Off",
+          "every15Minutes": "Every 15 minutes",
+          "every30Minutes": "Every 30 minutes",
+          "hourly": "Hourly",
+          "every2Hours": "Every 2 hours"
+        }
+      },
+      "autoUpdateSubscriptions": {
+        "title": "Auto-update subscriptions"
+      },
+      "subUpdateInterval": {
+        "title": "Subscription update interval"
+      },
+      "coreAutoUpdate": {
+        "title": "Auto-update Mihomo core"
+      },
+      "coreUpdateInterval": {
+        "title": "Core update interval"
+      },
+      "version": {
+        "title": "Core version"
+      },
+      "actions": {
+        "updating": "Checking…",
+        "updateCore": "Check for updates",
+        "checkUpdates": "Check for updates"
+      }
+    },
+    "geodata": {
+      "section": "Geo data",
+      "fileTitle": "{{label}} database",
+      "missing": "Missing",
+      "optional": "On demand",
+      "optionalHint": "Downloaded when IP-ASN rules are used",
+      "updatedAt": "Updated {{time}}",
+      "notDownloaded": "Not downloaded yet",
+      "autoUpdate": {
+        "title": "Auto-update Geo data"
+      },
+      "interval": {
+        "title": "Update interval",
+        "ariaLabel": "Geo data update interval"
+      },
+      "updateNow": {
+        "title": "Update now"
+      },
+      "actions": {
+        "updating": "Checking…",
+        "update": "Check for updates"
+      }
+    },
+    "logging": {
+      "section": "Logs",
+      "cleared": "All logs cleared",
+      "rotation": {
+        "title": "Daily rotation",
+        "retention_one": "{{count}} day",
+        "retention_other": "{{count}} days"
+      },
+      "clearAll": {
+        "title": "Clear all logs",
+        "confirmTitle": "Clear all logs?",
+        "confirmDescription": "This deletes the log files saved by the app (including rotated files) and clears the current view. This cannot be undone.",
+        "confirm": "Clear logs"
+      },
+      "dialog": {
+        "title": "Log rotation & retention",
+        "description": "Rotates daily by local date, keeping one log file per day with no per-file or total size limit. Daily archives older than the retention period are deleted automatically during rotation or at startup. Changes take effect immediately after saving; TUN mode restarts the core once to apply the new configuration.",
+        "retentionDays": "Retention days",
+        "retentionError": "Retention days must be an integer from 1 to 365",
+        "retentionDaysAriaLabel": "Log retention days"
+      },
+      "level": {
+        "title": "Core log level",
+        "ariaLabel": "Core log level",
+        "options": {
+          "error": "Error",
+          "warning": "Warning",
+          "info": "Info",
+          "debug": "Debug"
+        }
+      }
+    },
+    "data": {
+      "section": "Data",
+      "clearStats": {
+        "title": "Clear traffic statistics",
+        "cleared": "Traffic statistics cleared",
+        "failed": "Failed to clear traffic statistics",
+        "confirmTitle": "Clear traffic statistics?",
+        "confirmDescription": "This deletes all daily, 15-minute trend, and distribution records saved on this device. Current connections and proxy settings are not affected. This cannot be undone.",
+        "confirm": "Clear statistics"
+      }
+    },
+    "dialogs": {
+      "port": {
+        "title": "Change mixed port",
+        "invalidTitle": "Invalid port number",
+        "invalidDescription": "Enter an integer port from 1 to 65535",
+        "label": "Port",
+        "hint": "Range 1–65535; saving reloads the core to apply the new port",
+        "ariaLabel": "Mixed port"
+      },
+      "bypass": {
+        "title": "Proxy bypass list",
+        "rulesLabel": "Bypass rules",
+        "add": "Add rule",
+        "confirm": "Confirm bypass rule {{index}}",
+        "cancel": "Cancel editing bypass rule {{index}}",
+        "empty": "No bypass rules yet. Click \"Add rule\" to create one.",
+        "rulePlaceholder": "e.g. 127.0.0.1, *.local, or 192.168.0.0/16",
+        "ruleAriaLabel": "Bypass rule {{index}}",
+        "edit": "Edit bypass rule {{index}}",
+        "remove": "Remove bypass rule {{index}}",
+        "hint": "Supports wildcard domains and CIDR ranges, e.g. 127.0.0.1, *.local, 192.168.0.0/16"
+      }
+    },
+    "backup": {
+      "desktopOnly": "Desktop app only",
+      "tabs": {
+        "backup": "Backup",
+        "restore": "Restore"
+      },
+      "backupBadge": {
+        "lastFailed": "Last attempt failed",
+        "backedUp": "Backed up",
+        "notBackedUp": "Not backed up",
+        "loading": "Loading…"
+      },
+      "actions": {
+        "add": "Add",
+        "overwrite": "Overwrite",
+        "skip": "Skip"
+      },
+      "modal": {
+        "closeLabel": "Close backup settings"
+      },
+      "restoreConfirm": {
+        "title": "Restore this snapshot?",
+        "confirm": "Restore",
+        "add_one": "Will add {{count}} profile. Rolls back automatically on failure.",
+        "add_other": "Will add {{count}} profiles. Rolls back automatically on failure.",
+        "addWithSkipped_one": "Will add {{count}} profile, skipping {{skipped}} already present on this device. Rolls back automatically on failure.",
+        "addWithSkipped_other": "Will add {{count}} profiles, skipping {{skipped}} already present on this device. Rolls back automatically on failure.",
+        "overwrite_one": "Will write {{count}} profile (new or overwritten). Rolls back automatically on failure.",
+        "overwrite_other": "Will write {{count}} profiles (new or overwritten). Rolls back automatically on failure.",
+        "overwriteWithSkipped_one": "Will write {{count}} profile (new or overwritten), skipping {{skipped}} already present on this device. Rolls back automatically on failure.",
+        "overwriteWithSkipped_other": "Will write {{count}} profiles (new or overwritten), skipping {{skipped}} already present on this device. Rolls back automatically on failure."
+      },
+      "toast": {
+        "readConfigFailed": "Failed to load settings",
+        "saveFailed": "Save failed",
+        "saved": "Saved",
+        "connectionSuccess": "Connection successful",
+        "serverReachable": "Server is reachable",
+        "connectionFailed": "Connection failed",
+        "backupComplete": "Backup complete",
+        "backupFailed": "Backup failed",
+        "previewFailed": "Preview failed",
+        "restoreComplete": "Restore complete",
+        "restoreFailed": "Restore failed",
+        "backupPartial": "Backup finished with {{count}} failed channel(s)"
+      },
+      "restoreResult": {
+        "summary_one": "Restored {{count}} profile, skipped {{skipped}}",
+        "summary_other": "Restored {{count}} profiles, skipped {{skipped}}",
+        "summarySyntaxOnly_one": "Restored {{count}} profile, skipped {{skipped}} · syntax validation only",
+        "summarySyntaxOnly_other": "Restored {{count}} profiles, skipped {{skipped}} · syntax validation only"
+      },
+      "backup": {
+        "autoBackup": {
+          "title": "Auto backup"
+        },
+        "intervalLabel": "Backup interval",
+        "intervalAriaLabel": "Auto backup interval",
+        "keepSnapshots": "Keep snapshots",
+        "keepSnapshotsAriaLabel": "Snapshots to keep remotely",
+        "keepSnapshotsOption_one": "{{count}} snapshot",
+        "keepSnapshotsOption_other": "{{count}} snapshots",
+        "statusTitle": "Backup status",
+        "backingUp": "Backing up…",
+        "backupNow": "Back up now",
+        "neverBackedUp": "Never backed up",
+        "lastBackupAt": "Last backup {{time}}",
+        "summary_one": "{{count}} profile · {{size}}",
+        "summary_other": "{{count}} profiles · {{size}}",
+        "summaryWithPruned_one": "{{count}} profile · {{size}} · {{pruned}}",
+        "summaryWithPruned_other": "{{count}} profiles · {{size}} · {{pruned}}",
+        "pruned_one": "cleaned up {{count}} old backup",
+        "pruned_other": "cleaned up {{count}} old backups",
+        "targetsHint": "Backups are uploaded to every configured channel."
+      },
+      "channels": {
+        "add": "Add channel",
+        "empty": "No backup channels yet. Click “Add channel” in the top right to create one.",
+        "back": "Back",
+        "newTitle": "New channel",
+        "nameLabel": "Channel name",
+        "nameAriaLabel": "Backup channel name",
+        "incomplete": "Fill in the required fields to save.",
+        "delete": "Delete",
+        "deleteAriaLabel": "Delete channel {{name}}",
+        "deleteConfirmTitle": "Delete backup channel?",
+        "deleteConfirmDescription": "The configuration and stored secret for “{{name}}” will be removed. Remote snapshots are kept.",
+        "discardTitle": "Discard unsaved changes?",
+        "discardDescription": "Your changes to this channel are not saved and will be lost if you leave.",
+        "discardConfirm": "Discard changes",
+        "listTitle": "Channel list",
+        "backupAria": "Back up to {{name}}"
+      },
+      "connection": {
+        "serverLabel": "Server URL",
+        "serverHint": "Use HTTPS for remote addresses (HTTP is allowed for localhost)",
+        "serverAriaLabel": "WebDAV server URL",
+        "remoteDirLabel": "Remote directory",
+        "remoteDirAriaLabel": "WebDAV remote directory",
+        "usernameLabel": "Username",
+        "usernameAriaLabel": "WebDAV username",
+        "passwordLabel": "App password",
+        "passwordHint": "An app-specific password is recommended",
+        "passwordAriaLabel": "WebDAV app password",
+        "passwordSavedPlaceholder": "Saved — leave blank to keep",
+        "passwordPlaceholder": "App password",
+        "testing": "Testing…",
+        "test": "Test connection",
+        "saving": "Saving…",
+        "folder": {
+          "pathLabel": "Backup folder",
+          "pathHint": "Local or synced folder (e.g. iCloud Drive, OneDrive, Dropbox). Sync timing is controlled by the system.",
+          "pathPlaceholder": "/Users/you/Library/Mobile Documents/com~apple~CloudDocs/Vanta Backups",
+          "pathAriaLabel": "Backup folder path",
+          "choose": "Choose folder",
+          "chooseFailed": "Failed to choose folder",
+          "icloudPreset": "Use iCloud Drive",
+          "icloudUnavailable": "iCloud Drive was not detected. Enable iCloud Drive in System Settings first."
+        },
+        "s3": {
+          "endpointLabel": "Endpoint",
+          "endpointHint": "Leave blank for the default AWS S3 endpoint; custom endpoints default to path-style addressing.",
+          "endpointAriaLabel": "S3 Endpoint",
+          "regionLabel": "Region",
+          "regionAriaLabel": "S3 region",
+          "bucketLabel": "Bucket",
+          "bucketPlaceholder": "my-bucket",
+          "bucketAriaLabel": "S3 Bucket",
+          "prefixLabel": "Prefix",
+          "prefixPlaceholder": "vanta-mihomo-backup",
+          "prefixAriaLabel": "S3 prefix",
+          "accessKeyIdLabel": "Access Key ID",
+          "accessKeyIdAriaLabel": "S3 Access Key ID",
+          "secretKeyLabel": "Secret Access Key",
+          "secretKeyAriaLabel": "S3 Secret Access Key",
+          "secretKeyHint": "The secret key is stored in the system keychain.",
+          "secretKeySavedPlaceholder": "Saved — leave blank to keep",
+          "secretKeyPlaceholder": "Secret Access Key",
+          "addressingStyleLabel": "Addressing style",
+          "addressingStyleAriaLabel": "S3 addressing style",
+          "addressingStyleAuto": "Auto",
+          "addressingStylePath": "Path",
+          "addressingStyleVirtual": "Virtual-host"
+        },
+        "gdrive": {
+          "notConnected": "Not connected",
+          "connectedAs": "Connected: {{email}}",
+          "signIn": "Connect Google account",
+          "reauth": "Re-authorize",
+          "signingIn": "Waiting for browser authorization…",
+          "signInHint": "Your browser will open to authorize Google; only files created by this app are accessible.",
+          "folderIdLabel": "Backup folder ID",
+          "folderIdPlaceholder": "Leave blank to use the default Vanta Backup folder",
+          "folderIdHint": "Copy it from the folder URL in Google Drive; leave blank to create a Vanta Backup folder in My Drive automatically. A custom folder must be visible to this app (drive.file scope only).",
+          "folderIdAriaLabel": "Google Drive backup folder ID",
+          "advanced": "Advanced",
+          "clientIdLabel": "OAuth Client ID",
+          "clientIdHint": "Leave blank to use the built-in client, or provide your own Desktop app OAuth client.",
+          "clientIdAriaLabel": "Google OAuth Client ID",
+          "clientSecretLabel": "OAuth Client Secret",
+          "clientSecretHint": "Required when using your own OAuth client; re-enter it when re-authorizing.",
+          "clientSecretAriaLabel": "Google OAuth Client Secret",
+          "clientSecretRequired": "Enter the matching OAuth Client Secret when using a custom Client ID",
+          "clientSecretPlaceholder": "Client Secret"
+        }
+      },
+      "restore": {
+        "refreshing": "Loading…",
+        "refresh": "Refresh",
+        "loading": "Loading…",
+        "retry": "Retry",
+        "empty": "No snapshots yet",
+        "currentDevice": "This device",
+        "otherDevice": "Device {{id}}",
+        "overwriteTitle": "Overwrite existing profiles",
+        "previewLoading": "Loading…",
+        "preview": "Preview restore",
+        "previewHint": "Preview only — no local configuration is changed",
+        "summary": "Will restore {{applied}} profiles and skip {{skipped}}; app settings are not included.",
+        "typeRemote": "Remote profile",
+        "typeLocal": "Local profile",
+        "hasOverrides": "With overrides",
+        "confirm": "Confirm restore",
+        "sourceChannelLabel": "Source channel",
+        "sourceChannelHint": "Only snapshots from the selected channel are read.",
+        "noChannels": "No usable backup channel yet. Configure one under “Channels” first.",
+        "channelNotConfigured": "This channel is not fully configured, so snapshots cannot be loaded.",
+        "allSkipped": "All profiles already exist and were skipped. Enable “Overwrite existing profiles” and preview again to replace them.",
+        "noProfiles": "This snapshot contains no profiles to restore."
+      },
+      "rowTitle": "Backup & restore",
+      "backends": {
+        "webdav": "WebDAV",
+        "folder": "Folder",
+        "s3": "S3 compatible",
+        "gdrive": "Google Drive"
+      },
+      "backendSelectorAriaLabel": "Backup storage backend",
+      "lastRestore": "Last restore: {{time}}",
+      "lastRestoreWithChannel": "Last restore: {{channel}} · {{time}}"
+    }
+  },
+  "dashboard": {
+    "missingBinary": {
+      "description": "No Mihomo core binary found. The app will download it from GitHub automatically (internet connection required); if that fails, check your network and try again.",
+      "retry": "Download again and start"
+    },
+    "coreStopped": {
+      "title": "Core is not running",
+      "description": "Traffic forwarding starts after the Mihomo core is running.",
+      "start": "Start core"
+    },
+    "profile": {
+      "section": "Profile",
+      "empty": "No profile imported",
+      "composedTitle": "{{count}} subscriptions composed"
+    },
+    "controls": {
+      "section": "Connection controls",
+      "proxyMode": {
+        "label": "Proxy mode"
+      },
+      "systemProxy": {
+        "label": "System proxy"
+      },
+      "tun": {
+        "label": "TUN mode",
+        "waitingAuth": "Waiting for system authorization",
+        "installService": "Requires a system service on first use",
+        "toggleLabel": "Toggle TUN mode"
+      }
+    },
+    "core": {
+      "title": "Mihomo core",
+      "running": "Running",
+      "restart": "Restart",
+      "stop": "Stop",
+      "expandDetails": "Show core details",
+      "collapseDetails": "Hide core details",
+      "version": "Version",
+      "uptime": "Uptime",
+      "startedAt": "Started at",
+      "controller": "Controller",
+      "mixedPort": "Mixed port",
+      "memory": "Memory",
+      "memoryChart": {
+        "label": "Memory usage",
+        "pending": "Waiting for samples…",
+        "legend": "Memory",
+        "idleHint": "Hover to inspect memory over time",
+        "readout": "{{time}} · {{value}}",
+        "tooltip": "{{time}} · Memory {{value}}",
+        "pointAria": "{{time}}: memory {{value}}",
+        "ago60s": "60s ago",
+        "ago30s": "30s ago",
+        "now": "Now"
+      },
+      "uptimeTooltip": "Core started at {{time}}",
+      "stopConfirm": {
+        "title": "Stop Mihomo core?",
+        "description": "All proxy traffic will stop immediately. If the system proxy is still enabled, turn it off first or restart the core afterward.",
+        "confirm": "Stop core"
+      },
+      "restartConfirm": {
+        "title": "Restart Mihomo core?",
+        "description": "All proxy connections will briefly drop during the restart and then recover automatically.",
+        "confirm": "Restart core"
+      },
+      "stopped": "Stopped"
+    },
+    "proxyModes": {
+      "rule": "Rule",
+      "global": "Global",
+      "direct": "Direct"
+    },
+    "hero": {
+      "sectionLabel": "Current exit and live traffic",
+      "currentExit": "Current exit",
+      "noProxyExit": "No proxy exit",
+      "noActiveConnections": "No active connections",
+      "timeout": "Timed out",
+      "proxyBypassed": "Both system proxy and TUN are off, so traffic is not being proxied.",
+      "totalDown": "Total ↓",
+      "totalUp": "Total ↑",
+      "uptime": "Uptime",
+      "activeConnections": "Active connections"
+    },
+    "traffic": {
+      "download": "Download",
+      "upload": "Upload",
+      "peak": "Peak",
+      "idleHint": "Hover for 60-second details",
+      "ago60s": "60s ago",
+      "ago30s": "30s ago",
+      "now": "Now"
+    }
+  },
+  "profiles": {
+    "pageTitle": "Profiles",
+    "composition": {
+      "modeFull": "Full",
+      "modeNodesOnly": "Nodes only",
+      "toggleModeTitle": "Switch participation mode (Full rules / Nodes only)",
+      "moveUpAria": "Raise priority of {{name}}",
+      "moveDownAria": "Lower priority of {{name}}",
+      "summaryLine": "{{sources}} subscriptions · {{proxies}} nodes · {{groups}} groups · {{rules}} rules",
+      "renamedCount": "{{count}} name collisions automatically renamed",
+      "multiFullWarning": "Multiple “Full” subscriptions enabled: rules match top-down by priority, so broad rules in higher-priority sources take precedence."
+    },
+    "actions": {
+      "add": "Add profile",
+      "cancel": "Cancel",
+      "close": "Close",
+      "save": "Save",
+      "saving": "Saving…",
+      "delete": "Delete profile",
+      "refresh": "Update subscription",
+      "refreshAria": "Update subscription {{name}}",
+      "more": "More actions",
+      "moreAria": "More actions for {{name}}",
+      "copyUrl": "Copy subscription link",
+      "saveLocalCopy": "Save as local copy",
+      "editMeta": "Edit name and link",
+      "rename": "Rename profile",
+      "viewYaml": "View original YAML",
+      "editYaml": "Edit YAML",
+      "exportYaml": "Export YAML file"
+    },
+    "filters": {
+      "ariaLabel": "Filter profiles",
+      "all": "All ({{total}})",
+      "remote": "Remote ({{total}})",
+      "local": "Local ({{total}})"
+    },
+    "refreshAll": {
+      "label": "Update all remote profiles",
+      "refreshing": "Updating all profiles…"
+    },
+    "empty": {
+      "all": "No profiles yet. Use the button in the top right to add a remote subscription or a local YAML profile.",
+      "remote": "No remote subscriptions",
+      "local": "No local profiles"
+    },
+    "badges": {
+      "remote": "Remote",
+      "local": "Local"
+    },
+    "row": {
+      "expireSummary": "Expires <date>{{date}}</date> · Days left: <days>{{days}}</days>",
+      "noUrl": "No subscription URL provided",
+      "remoteSubscription": "Remote subscription",
+      "localYaml": "Local YAML profile",
+      "activeAria": "Current profile: {{name}}",
+      "activateAria": "Activate profile: {{name}}",
+      "usageAria": "Subscription traffic usage",
+      "nodeRuleSummary": "Nodes: {{nodes}} · Rules: {{rules}}"
+    },
+    "toasts": {
+      "copiedUrl": "Subscription link copied",
+      "copyFailed": "Copy failed",
+      "exportedYaml": "YAML file exported",
+      "exportFailed": "Export failed"
+    },
+    "delete": {
+      "title": "Delete profile “{{name}}”?",
+      "activeDescription": "This profile is currently in use. Deleting it will automatically switch to another profile and reload the core. This action cannot be undone.",
+      "description": "This will permanently remove the locally saved profile file. This action cannot be undone.",
+      "confirm": "Delete"
+    },
+    "defaults": {
+      "remoteName": "Remote subscription",
+      "localName": "Local profile {{number}}"
+    },
+    "errors": {
+      "fetchFailed": "Failed to fetch subscription. Check the link or your network connection.",
+      "yamlInvalid": "YAML validation failed",
+      "saveFailed": "Failed to save",
+      "fileReadFailed": "Failed to read the local file"
+    },
+    "add": {
+      "title": "Add profile",
+      "sourceAria": "Profile source",
+      "remoteTab": "Remote subscription link",
+      "localTab": "Local file / YAML",
+      "fetching": "Fetching…",
+      "validatingCreate": "Validating and creating…",
+      "fetchAndImport": "Fetch and import",
+      "validateAndCreate": "Validate and create"
+    },
+    "meta": {
+      "remoteTitle": "Edit subscription details",
+      "localTitle": "Rename local profile"
+    },
+    "fields": {
+      "displayName": "Display name",
+      "url": "Subscription URL",
+      "nameOptional": "Name (optional)",
+      "namePlaceholder": "Leave blank to use the subscription domain",
+      "profileName": "Profile name",
+      "yamlContent": "YAML content",
+      "headers": "Custom request headers (optional)",
+      "headersPlaceholder": "Authorization: Bearer ...",
+      "headersHint": "One Header-Name: value per line for token-protected subscriptions; stored with profile metadata (including backups)"
+    },
+    "local": {
+      "importFile": "Import YAML file"
+    },
+    "yaml": {
+      "viewTitle": "View original YAML",
+      "editTitle": "Edit YAML",
+      "viewTitleWithName": "View original YAML · {{name}}",
+      "editTitleWithName": "Edit YAML · {{name}}",
+      "readOnly": "Read-only",
+      "readOnlyDescription": "The original remote subscription file is read-only. To make changes, configure this subscription's overrides under Rules / Proxies, or use Save as local copy.",
+      "validatingSave": "Validating and saving…",
+      "validateAndSave": "Validate and save"
+    },
+    "targetRepair": {
+      "title": "Target references would break",
+      "description": "This change breaks subscription groups referenced by some rules or custom groups. Point the affected targets at the default exit and continue, or edit them first.",
+      "confirm": "Use the default exit and continue",
+      "editTargets": "Edit rule targets"
+    }
+  },
+  "proxies": {
+    "pageTitle": "Proxies",
+    "modeAriaLabel": "Proxy mode",
+    "customGroups": "Custom groups",
+    "searchAriaLabel": "Search nodes",
+    "searchPlaceholder": "Search node names (e.g. Hong Kong / Silicon Valley / IPLC)…",
+    "hideTimeout": "Hide timed-out nodes",
+    "sort": {
+      "default": "Default",
+      "delay": "By latency",
+      "name": "By name"
+    },
+    "empty": {
+      "noGroups": "No proxy groups to display in the current configuration",
+      "coreStopped": "The Mihomo core is not running. Start the core first.",
+      "noRuleTargets": "No rules point to a proxy group; open Diagnostics to view unconnected groups",
+      "noSearchResults": "No matching proxy groups or nodes"
+    },
+    "summary": {
+      "defaultExit": "Default egress",
+      "globalExit": "Global egress"
+    },
+    "sections": {
+      "subgroups": "Subgroups & node pools"
+    },
+    "diagnostics": {
+      "button": "Diagnostics",
+      "title": "Routing diagnostics",
+      "subtitle": "Unconnected groups, rule entry counts, and auto-group policies",
+      "closeLabel": "Close routing diagnostics",
+      "noOrphans": "All policy groups are referenced by rules or parent groups.",
+      "ruleDistributionTitle": "Rule entry distribution",
+      "noRuleDistribution": "No rules directly target a policy group.",
+      "autoGroupsTitle": "Auto-select groups",
+      "noAutoGroups": "No auto-select policy groups in this configuration."
+    },
+    "directModeNotice": "You are in <strong>Direct mode</strong>. All traffic bypasses proxy nodes and is sent directly.",
+    "actions": {
+      "testLatency": "Test",
+      "timeout": "Timeout"
+    },
+    "group": {
+      "kind": "Group · {{type}}",
+      "ruleCount_one": "{{count}} rule",
+      "ruleCount_other": "{{count}} rules",
+      "activeConnections_one": "{{count}} active connection",
+      "activeConnections_other": "{{count}} active connections",
+      "nodeCount_one": "{{count}} node",
+      "nodeCount_other": "{{count}} nodes",
+      "testLatencyTitle": "Test group latency",
+      "currentLeaf": "Current → {{leaf}}",
+      "currentThrough": "{{selected}} → {{leaf}}",
+      "jumpToGroupAria": "Jump to group {{name}}",
+      "jumpToGroupTitle": "Scroll to and expand target group"
+    },
+    "route": {
+      "active": "Active now",
+      "unselected": "Not selected"
+    },
+    "urlTest": {
+      "autoSelect": "Auto-select",
+      "autoSelectDescription": "Automatically selects the fastest available node by test latency; members are view-only",
+      "pinFailed": "Pin inactive",
+      "pinFailedDescription": "Pinned node {{fixed}} is unavailable; currently falling back to {{current}}",
+      "pinned": "Pinned",
+      "pinnedDescription": "Pinned to {{fixed}} (falls back automatically if the node fails)"
+    },
+    "member": {
+      "selectionEffective": "Currently active node",
+      "selectionCandidate": "Group candidate (not currently active)",
+      "selectionAuto": "Currently auto-selected node",
+      "effective": "Active",
+      "candidate": "Candidate",
+      "selectNodeAria": "Select node {{name}}",
+      "testNodeAria": "Test latency for {{name}}",
+      "testNodeTitle": "Click to test this node"
+    },
+    "nested": {
+      "selectGroupAria": "Select group {{name}}",
+      "inUse": "In use",
+      "standby": "Standby",
+      "expandAria": "Expand group {{name}}",
+      "collapseAria": "Collapse group {{name}}",
+      "expandTitle": "Expand members",
+      "collapseTitle": "Collapse members"
+    },
+    "orphans": {
+      "title": "Unconnected groups",
+      "description": "No rules or other groups reference them, so they are not used for routing. Add a rule pointing to one in “My Rules”.",
+      "current": "Current: {{current}}",
+      "badge": "Unconnected"
+    }
+  },
+  "connections": {
+    "pageTitle": "Connections",
+    "disconnectAll": "Disconnect all ({{count}})",
+    "tabsAriaLabel": "Connection list",
+    "tab": {
+      "active": "Active ({{count}})",
+      "closed": "Closed ({{count}})"
+    },
+    "view": {
+      "ariaLabel": "Connections view",
+      "list": "List",
+      "flow": "Flow"
+    },
+    "flow": {
+      "openSettings": "Open settings",
+      "processHint": "Process matching is not set to \"Always\", so ingress cannot be split by app and is merged into one node. Set Settings → General → Process matching to \"Always\" to see flows per app.",
+      "noActive": "No active connections",
+      "unknownProcess": "Unknown process",
+      "connectionCount": "{{count}} connections",
+      "connectionCount_one": "{{count}} connection",
+      "connectionCount_other": "{{count}} connections",
+      "nodeAria": "{{name}}: download {{down}}, upload {{up}}",
+      "columns": {
+        "ingress": "Ingress · source",
+        "core": "Core",
+        "rules": "Matched rule",
+        "egress": "Egress · node"
+      },
+      "ruleEgressKicker": "Rule → egress",
+      "hub": {
+        "kicker": "CORE",
+        "title": "Mihomo",
+        "sub": "Rule routing",
+        "download": "Download",
+        "upload": "Upload"
+      },
+      "openConnections": "View connections of this node",
+      "dockAria": "Node connections",
+      "dockHint": "Hover a node or lane for rates · Click a node to list its connections",
+      "collapseDock": "Collapse connection panel",
+      "expandDock": "Expand connection panel",
+      "closePanel": "Close node connections",
+      "backToNode": "Back to {{name}}",
+      "fullDetail": "Full details",
+      "established": "Established {{ago}}",
+      "hopNode": "Egress · node",
+      "hopGroup": "Proxy group",
+      "hopBlocked": "Blocked · dropped"
+    },
+    "filterAriaLabel": "Filter connections",
+    "filterPlaceholder": "Filter by domain, rule, or egress node…",
+    "sortAriaLabel": "Connection sort order",
+    "sort": {
+      "default": "Default",
+      "speed": "Live speed",
+      "total": "Total traffic"
+    },
+    "columns": {
+      "host": "Destination host",
+      "protocol": "Protocol",
+      "rule": "Matched rule",
+      "chain": "Proxy chain",
+      "speed": "Live speed",
+      "traffic": "Total traffic"
+    },
+    "empty": "No matching connections",
+    "viewDetailAria": "View connection details for {{host}}",
+    "disconnectTitle": "Disconnect",
+    "disconnectAria": "Disconnect {{host}}",
+    "disconnectAllConfirm": {
+      "title_one": "Disconnect the {{count}} active connection?",
+      "title_other": "Disconnect all {{count}} active connections?",
+      "description": "All ongoing downloads, persistent connections, and terminal sessions will be forcibly interrupted.",
+      "confirm": "Disconnect"
+    },
+    "detail": {
+      "title": "Connection details",
+      "ariaLabel": "Connection details",
+      "closeLabel": "Close connection details",
+      "fields": {
+        "host": "Destination host",
+        "source": "Source address",
+        "destinationIp": "Destination IP",
+        "protocol": "Protocol",
+        "rule": "Matched rule",
+        "chain": "Proxy chain",
+        "process": "Process",
+        "traffic": "Total upload / download",
+        "established": "Established at"
+      },
+      "addRule": "Add rule",
+      "addRuleHint": "Create a rule from this connection's destination, process or IP. It only applies to new connections, and the app probes the core afterward to confirm which rule actually matched.",
+      "makeRule": "Create rule from {{field}}",
+      "verify": {
+        "title": "Effect check",
+        "running": "Probing a new connection through the core…",
+        "retry": "Verify again",
+        "undo": "Undo rule",
+        "verified": "Rule is in effect (#{{position}}) · {{ms}}ms",
+        "loaded": "Rule is loaded in the core (#{{position}})",
+        "notObserved": "Rule is loaded (#{{position}}), but no new connection was observed",
+        "notObservedHint": "Unreachable targets, or rules that reject outright (e.g. REJECT), never appear in the connection list.",
+        "notLoaded": "The rule is missing from the core's runtime rule table and may not be active",
+        "mismatched": "Traffic matched {{rule}} instead of the new rule",
+        "unavailable": "The core is not running or unreachable, so the rule cannot be verified",
+        "failed": "Verification failed: {{error}}",
+        "noReport": "Rule verification is only available in the desktop app",
+        "chain": "Observed chain: {{chain}}",
+        "closed": "Closed {{count}} existing connection(s)"
+      }
+    }
+  },
+  "rules": {
+    "page": {
+      "title": "Rules",
+      "noActiveProfile": "No active profile",
+      "tabs": {
+        "ariaLabel": "Rule views",
+        "mine": "My rules",
+        "subscription": "Profile rules",
+        "runtime": "Runtime rules"
+      },
+      "unsavedNotice": "You have unsaved changes. The runtime is still using the saved rules.",
+      "discard": "Discard",
+      "apply": "Save and apply",
+      "applying": "Validating and reloading…",
+      "dismissErrorAria": "Dismiss error",
+      "saveErrorPrefix": "Failed to save; configuration unchanged: "
+    },
+    "columns": {
+      "source": "Source",
+      "rule": "Rule",
+      "target": "Target"
+    },
+    "test": {
+      "title": "Rule test",
+      "subtitle": "Evaluated locally against the current draft rules",
+      "open": "Test rules",
+      "placeholder": "Enter a domain, URL, or IP to see which rule matches",
+      "action": "Test",
+      "testing": "Testing…",
+      "targetLabel": "Target",
+      "matchPosition": "Matched rule #{{position}}",
+      "noMatch": "No locally evaluable rule matched",
+      "approximate_one": "{{count}} earlier rule (GEOIP/GEOSITE/RULE-SET, etc.) cannot be evaluated locally, so the result may be inaccurate",
+      "approximate_other": "{{count}} earlier rules (GEOIP/GEOSITE/RULE-SET, etc.) cannot be evaluated locally, so the result may be inaccurate",
+      "unavailable": "Desktop app only",
+      "error": "Rule test failed: {{error}}"
+    },
+    "common": {
+      "unknown": "Unknown",
+      "notLoaded": "Not loaded"
+    },
+    "errors": {
+      "runtimeUnavailable": "Could not read runtime rules",
+      "workspaceUnavailable": "Could not read the rule workspace"
+    },
+    "addRule": {
+      "ariaLabel": "Add rule",
+      "title": "Add rule",
+      "modifyTitle": "Edit rule",
+      "modeAriaLabel": "Rule input mode",
+      "mode": {
+        "builder": "Quick builder",
+        "raw": "Raw line"
+      },
+      "priorityHint": "Takes priority over profile rules",
+      "modifyHint": "Update the existing rule and keep its position",
+      "candidateLabel": "Match by",
+      "candidateCustom": "Custom",
+      "candidates": {
+        "domainSuffix": "This domain and all subdomains",
+        "rootDomain": "Root domain and all subdomains",
+        "domain": "Exact domain only",
+        "processPath": "Full executable path",
+        "process": "Application process name",
+        "destinationIp": "Destination IP",
+        "sourceIp": "Source IP"
+      },
+      "typeLabel": "Rule type",
+      "targetLabel": "Target",
+      "targetAriaLabel": "Target policy",
+      "targetPlaceholder": "Select a policy",
+      "payloadLabel": "Match value",
+      "payloadPlaceholder": "e.g. openai.com or 1.2.3.0/24",
+      "extraLabel": "Extra parameters (optional)",
+      "extraPlaceholder": "e.g. no-resolve",
+      "rawLabel": "Rule line",
+      "rawHint": "Supports any Mihomo syntax, including logical rules, RULE-SET, and no-resolve.",
+      "closeExistingLabel": "Close existing connections for this host",
+      "closeExistingHint": "Closes them so the new rule is verified immediately. If left off, existing connections keep their old route and only new connections are verified.",
+      "noteLabel": "Note (optional)",
+      "notePlaceholder": "Why this rule exists; stored locally only",
+      "cancel": "Cancel",
+      "submit": "Add rule",
+      "saveModify": "Save changes",
+      "errors": {
+        "unsupportedChars": "Match value and policy cannot contain commas or newlines",
+        "invalidCidr": "Enter a valid CIDR range (IPv4 prefix 0–32, IPv6 prefix 0–128)",
+        "invalidDomain": "Enter a valid domain name",
+        "rawInvalid": "Enter a complete Mihomo rule line"
+      },
+      "preflight": {
+        "checking": "Previewing the rule locally…",
+        "shadowed": "Rule #{{position}} {{rule}} would match first, so the new rule would never take effect",
+        "approximate_one": "{{count}} earlier rule cannot be evaluated locally, so the preview may be inaccurate",
+        "approximate_other": "{{count}} earlier rules cannot be evaluated locally, so the preview may be inaccurate",
+        "unverifiable": "This input cannot preview the rule; it will be tested at runtime after saving",
+        "position": "Will take effect as rule #{{position}}",
+        "runtimeOnly": "This rule type cannot be previewed locally; it will be verified at runtime after saving"
+      },
+      "typeGroups": {
+        "domain": "Domains",
+        "ip": "IP and geolocation",
+        "process": "Process / Port / Network",
+        "ruleSet": "Rule providers"
+      }
+    },
+    "myRules": {
+      "title": "My rules",
+      "beforeSubscription": "Applied before profile rules",
+      "add": "Add rule",
+      "searchAriaLabel": "Search my rules",
+      "searchPlaceholder": "Search my rules",
+      "noProfile": "Add and enable a profile on the Profiles page before adding custom rules.",
+      "empty": "No custom rules yet.",
+      "noMatch": "No matching rules.",
+      "toggleLabel": "Enable rule",
+      "editLineTitle": "Click to edit rule",
+      "editNoteTitle": "Click to edit rule note",
+      "confirmEdit": "Confirm edit",
+      "cancelEdit": "Cancel edit",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "edit": "Edit",
+      "delete": "Delete",
+      "subscription": {
+        "error": "Profile rules are temporarily unavailable.",
+        "loading": "Reading profile rules…",
+        "count_one": "The profile also provides {{count}} read-only rule, applied after these.",
+        "count_other": "The profile also provides {{count}} read-only rules, applied after these.",
+        "view": "View profile rules"
+      }
+    },
+    "runtime": {
+      "title": "Runtime rules",
+      "searchAriaLabel": "Search runtime rules",
+      "searchPlaceholder": "Search type, payload, or target",
+      "filterAriaLabel": "Filter runtime rules by source",
+      "filter": {
+        "all": "All sources"
+      },
+      "sources": {
+        "custom": "My rules",
+        "subscription": "Profile",
+        "implicit": "Default",
+        "guard": "Leak protection",
+        "unknown": "Unassigned"
+      },
+      "refreshAriaLabel": "Refresh runtime rules",
+      "refreshTitle": "Refresh",
+      "hitCount": "Hits {{formatted}}",
+      "summary": {
+        "loading": "Loading…",
+        "applied": "In effect",
+        "loaded": "Loaded",
+        "count_one": "{{count}} rule",
+        "count_other": "{{count}} rules",
+        "fetchedAt": "read at {{time}}"
+      },
+      "modeWarning": "{{mode}} mode is active. Rules are loaded but not used for routing.",
+      "modes": {
+        "global": "Global",
+        "direct": "Direct"
+      },
+      "errors": {
+        "runtime": "Could not read runtime rules: {{error}}",
+        "provider": "Could not read rule provider status: {{error}}",
+        "workspace": "Could not verify rule sources: {{error}}"
+      },
+      "coreStopped": {
+        "title": "Core is not running; runtime rules are unavailable",
+        "description": "Start the core to check the actual load order here."
+      },
+      "retryHint": "Refresh to try again; see the error details above.",
+      "loading": "Reading runtime rules…",
+      "preparing": "Preparing runtime rules…",
+      "empty": {
+        "noRules": "The core returned no runtime rules.",
+        "noMatch": "No matching runtime rules."
+      },
+      "viewProviderAria": "View rule provider {{name}}",
+      "providerStatus": {
+        "unavailable": "Rule provider status is unavailable",
+        "notFound": "Matching rule provider not found",
+        "count_one": "{{formatted}} rule",
+        "count_other": "{{formatted}} rules",
+        "countUpdated_one": "{{formatted}} rule · updated {{time}}",
+        "countUpdated_other": "{{formatted}} rules · updated {{time}}"
+      },
+      "mismatch": {
+        "title": "Some runtime rules differ from the saved configuration",
+        "body": "Differences: {{differences}}. Only rules with matching content are labeled by source.",
+        "unknown_one": "{{count}} unmatched runtime rule",
+        "unknown_other": "{{count}} unmatched runtime rules",
+        "missing_one": "{{count}} expected rule is missing",
+        "missing_other": "{{count}} expected rules are missing",
+        "separator": ", "
+      },
+      "takenOver": "Taken over"
+    },
+    "providerDrawer": {
+      "ariaLabel": "Rule provider {{name}}",
+      "title": "Rule provider",
+      "closeLabel": "Close rule provider details",
+      "unavailable": "Could not read the provider status, so it is unclear whether this rule provider is loaded.",
+      "missing": "The core did not return any status for this rule provider. It may not be loaded, or the rule definitions may not create a matching provider.",
+      "fields": {
+        "ruleCount": "Rules",
+        "behavior": "Behavior",
+        "format": "Format",
+        "vehicleType": "Provider type",
+        "updatedAt": "Updated"
+      },
+      "updatedAtValue": "{{date}} ({{relative}})",
+      "entries": "Rule entries",
+      "entryCount_one": "{{formatted}} entry",
+      "entryCount_other": "{{formatted}} entries",
+      "empty": "This inline rule provider has no entries.",
+      "previewLimit": "Showing the first {{limit}} of {{total}} entries.",
+      "externalOnly": "The core only exposes a rule provider's loaded rule count and update time through the external controller; it does not expose the individual entries of remote or file-based providers. The provider is not re-downloaded here, so rule definitions are not mistaken for what the core actually loaded.",
+      "fetchedAt": "Provider status read at {{time}}"
+    },
+    "subscription": {
+      "title": "Profile rules",
+      "readOnly": "Read-only",
+      "loading": "Loading…",
+      "loadingRules": "Reading profile rules…",
+      "filteredCount_one": "{{visible}} / {{total}} rule",
+      "filteredCount_other": "{{visible}} / {{total}} rules",
+      "count_one": "{{count}} rule",
+      "count_other": "{{count}} rules",
+      "searchAriaLabel": "Search profile rules",
+      "searchPlaceholder": "Search type, payload, or target",
+      "sourceFilterAriaLabel": "Filter rules by profile",
+      "allSources": "All profiles · {{count}}",
+      "syntheticSource": "Synthesized",
+      "filterAriaLabel": "Filter profile rules by type",
+      "allTypes": "All types · {{count}}",
+      "error": "Could not read profile rules: {{error}}",
+      "retry": "Retry",
+      "empty": "No profile rules available",
+      "noMatch": "No matching profile rules",
+      "takenOver": "Taken over"
+    },
+    "targetSelect": {
+      "ariaLabel": "Target policy",
+      "fixed": "Fixed targets",
+      "mainGroup": "Default exit",
+      "reject": "Reject",
+      "profileDefaults": "Subscription default exits",
+      "profileGroups": "Subscription policy groups",
+      "customGroups": "Custom policy groups",
+      "unresolved": "Unresolved",
+      "unresolvedHint": "Target cannot be resolved; pick another one"
+    }
+  },
+  "proxyModes": {
+    "rule": "Rule",
+    "global": "Global",
+    "direct": "Direct"
+  },
+  "app": {
+    "tray": {
+      "copiedEnvTitle": "Terminal proxy environment variables copied",
+      "copiedEnvDescription": "Paste them directly into your terminal",
+      "actionFailedTitle": "Tray action failed"
+    }
+  },
+  "ui": {
+    "close": "Close",
+    "confirm": "Confirm",
+    "cancel": "Cancel",
+    "processing": "Processing…",
+    "dismissToast": "Dismiss notification",
+    "clearInput": "Clear input",
+    "datePicker": {
+      "selectDate": "Select date",
+      "triggerLabel": "{{label}}: {{date}}",
+      "previousMonth": "Previous month",
+      "nextMonth": "Next month",
+      "weekdays": {
+        "sun": "S",
+        "mon": "M",
+        "tue": "T",
+        "wed": "W",
+        "thu": "T",
+        "fri": "F",
+        "sat": "S"
+      },
+      "dayAriaLabel": "{{date}}{{today}}",
+      "todaySuffix": " (today)"
+    }
+  },
+  "commandPalette": {
+    "nav": {
+      "dashboard": "Go to Overview",
+      "proxies": "Go to Proxies",
+      "profiles": "Go to Profiles",
+      "connections": "Go to Connections",
+      "traffic": "Go to Traffic",
+      "rules": "Go to Rules",
+      "logs": "Go to Logs",
+      "settings": "Go to Settings",
+      "policies": "Go to Policies"
+    },
+    "checkAppUpdate": "Check for app updates",
+    "groups": {
+      "navigation": "Navigation",
+      "proxyControl": "Proxy control",
+      "appearance": "Appearance"
+    },
+    "switchMode": "Switch to {{mode}} mode",
+    "toggleSystemProxy": "Toggle system proxy",
+    "toggleTun": "Toggle TUN mode",
+    "themeDark": "Switch to dark theme",
+    "themeLight": "Switch to light theme",
+    "searchLabel": "Search commands",
+    "placeholder": "Type a command, page, or mode…",
+    "empty": "No matching commands"
+  },
+  "store": {
+    "core": {
+      "detectingVersion": "Checking…",
+      "configRestoredTitle": "Configuration recovery notice",
+      "modeSwitched": "Switched to {{mode}} mode",
+      "modeSwitchFailed": "Failed to switch mode",
+      "systemProxyEnabled": "System proxy enabled",
+      "systemProxyDisabled": "System proxy disabled",
+      "systemProxyEnabledDescription": "HTTP/SOCKS port 127.0.0.1:{{port}}",
+      "systemProxyDisabledDescription": "Vanta no longer manages the system proxy",
+      "systemProxyToggleFailed": "Failed to toggle system proxy",
+      "tunEnabled": "TUN mode enabled",
+      "tunDisabled": "TUN mode disabled",
+      "tunToggleFailed": "Failed to toggle TUN",
+      "leakProtectionEnabled": "Leak protection enabled",
+      "leakProtectionEnabledDescription": "TUN full tunnel, DNS takeover, and leak guard rules are active; verify browser settings with the self-check",
+      "leakProtectionDisabled": "Leak protection disabled",
+      "leakProtectionDisabledDescription": "TUN mode is unchanged and can be toggled separately",
+      "leakProtectionToggleFailed": "Failed to toggle leak protection",
+      "leakProtectionStrictEnabled": "Strict leak protection enabled",
+      "leakProtectionStrictDisabled": "Strict leak protection disabled",
+      "leakProtectionStrictToggleFailed": "Failed to toggle strict leak protection",
+      "serviceInstalled": "macOS service mode installed and started",
+      "serviceOutdatedTitle": "Service mode needs reinstall",
+      "serviceOutdatedDescription": "The installed service component is outdated; reinstall the service in Settings.",
+      "serviceInstallFailed": "Failed to install service mode",
+      "serviceUninstalled": "Uninstalled macOS service mode",
+      "serviceUninstallFailed": "Failed to uninstall service mode",
+      "coreStarted": "Mihomo core started",
+      "coreStartFailed": "Failed to start the core",
+      "coreStopped": "Mihomo core stopped",
+      "coreStopFailed": "Failed to stop the core",
+      "coreRestarted": "Mihomo core restarted",
+      "coreRestartFailed": "Failed to restart the core",
+      "settingsSaved": "Settings saved and applied",
+      "settingsSaveFailed": "Failed to save settings",
+      "geodataUpdated": "Geo data updated",
+      "geodataUpdateFailed": "Failed to update Geo data",
+      "coreUpdatedTo": "Mihomo core updated to {{version}}",
+      "coreUpToDate": "The core is up to date",
+      "coreUpdated": "Mihomo core updated",
+      "coreVersionDescription": "Current {{current}} · Latest {{latest}}",
+      "unknownVersion": "Unknown",
+      "coreUpdateFailed": "Failed to update Mihomo core",
+      "appUpdateAvailable": "App version v{{version}} is available",
+      "appUpToDate": "The app is up to date",
+      "appUpdateCheckFailed": "Failed to check for app updates",
+      "appUpdateInstalled": "App update installed",
+      "appUpdateRestartHint": "Restart the app to finish",
+      "appUpdateInstallFailed": "Failed to download or install the app update",
+      "appRestartFailed": "Failed to restart the app"
+    },
+    "overrides": {
+      "appliedTitle": "Current profile overrides applied",
+      "appliedDescription": "Custom proxy groups: {{groups}} · Custom rules: {{rules}}",
+      "saveFailed": "Failed to save overrides"
+    },
+    "telemetry": {
+      "switchNodeFailed": "Failed to switch node",
+      "nodeSwitched": "Node switched",
+      "testingGroup": "Testing {{group}}",
+      "nodeCount_one": "{{count}} node total",
+      "nodeCount_other": "{{count}} nodes total",
+      "closeConnectionFailed": "Failed to close connection",
+      "closeAllConnectionsFailed": "Failed to close all connections",
+      "allConnectionsClosed": "All active connections closed",
+      "clearLogsFailed": "Failed to clear logs"
+    },
+    "profiles": {
+      "activated": "Profile switched",
+      "activatedDescription": "{{name}} (validated)",
+      "activateFailed": "Failed to switch profile",
+      "localConfigName": "Local profile",
+      "imported": "Profile imported",
+      "createFailed": "Could not create profile",
+      "remoteConfigName": "Remote profile",
+      "configImported": "Profile imported",
+      "importFailed": "Import failed",
+      "savedAsLocal": "Saved as local profile",
+      "localCopyName": "{{name}} (local copy)",
+      "saveAsLocalFailed": "Failed to save local copy",
+      "metaUpdated": "Profile details updated",
+      "metaUpdateFailed": "Failed to update profile details",
+      "refreshed": "Subscription updated",
+      "refreshFailed": "Failed to update subscription",
+      "deleted": "Profile deleted",
+      "deleteFailed": "Failed to delete profile",
+      "yamlSaved": "YAML validated and saved",
+      "yamlSaveFailed": "Failed to save YAML"
+    },
+    "ui": {
+      "loadBackendFailed": "Failed to load backend state"
+    },
+    "subscriptionRefreshBlocked": {
+      "title": "Subscription update blocked",
+      "description": "The new subscription would break existing rule or policy references; the previous version was kept"
+    }
+  },
+  "traffic": {
+    "pageTitle": "Traffic",
+    "loadError": "Failed to load traffic stats: {{error}}",
+    "loading": "Loading traffic stats",
+    "unavailableRetry": "Traffic stats are unavailable. Retrying automatically",
+    "date": {
+      "monthDay": "{{month}}/{{date}}"
+    },
+    "range": {
+      "days7": "7 days",
+      "days30": "30 days",
+      "aria": "Traffic trend period"
+    },
+    "dimension": {
+      "host": "Domain",
+      "egress": "Egress node"
+    },
+    "trend": {
+      "title": "Traffic trend",
+      "back": "Last {{range}} days",
+      "backAria": "Back to the last {{range}} days",
+      "dayMeta": "{{date}} · 15-min intervals",
+      "total": "Total",
+      "previousDay": "Previous day",
+      "nextDay": "Next day",
+      "selectDate": "Select trend date",
+      "today": "Today",
+      "loadFailedRetry": "Failed to load the trend. Retrying automatically",
+      "refreshFailed": "Failed to refresh the trend. Retrying automatically: {{error}}"
+    },
+    "trendChart": {
+      "aria": "Daily traffic bar chart",
+      "idleHint": "Click a day to view its trend",
+      "empty": "No usage recorded"
+    },
+    "lineChart": {
+      "aria": "Daily traffic line chart",
+      "idleHint": "Hover for 15-minute details",
+      "empty": "No usage recorded for this day"
+    },
+    "chart": {
+      "download": "Download",
+      "upload": "Upload",
+      "peak": "Peak",
+      "readout": "{{title}} · ↓ {{download}} · ↑ {{upload}}",
+      "tooltip": "{{title}} · Download {{download}} · Upload {{upload}}",
+      "pointAria": "{{title}}: download {{download}}, upload {{upload}}",
+      "pointAriaSelectable": "{{title}}: download {{download}}, upload {{upload}}; view daily trend"
+    },
+    "breakdown": {
+      "title": "Traffic breakdown",
+      "dimensionAria": "Traffic breakdown dimension",
+      "other": "Other",
+      "emptyAttributed": "No attributable connection traffic yet",
+      "emptyNoData": "No statistics available",
+      "columns": {
+        "upload": "Upload",
+        "download": "Download",
+        "total": "Total",
+        "share": "Share"
+      },
+      "note": "Only traffic routed through Mihomo while the client is running is counted; totals use cumulative counters, and the breakdown is estimated from connection sampling. Statistics are stored locally; <action>clear them in Settings</action>."
+    },
+    "summary": {
+      "aria": "Today's traffic",
+      "today": "Today",
+      "asOf": "As of {{time}}",
+      "download": "Download",
+      "upload": "Upload",
+      "shareAria": "Download {{downloadShare}}, upload {{uploadShare}}",
+      "share": {
+        "underOne": "under 1%",
+        "overNinetyNine": "over 99%"
+      },
+      "delta": {
+        "noTrafficYesterday": "No traffic yesterday",
+        "unchanged": "Unchanged from yesterday",
+        "change": "{{sign}}{{percent}}% vs yesterday"
+      }
+    }
+  },
+  "logs": {
+    "pageTitle": "Live logs",
+    "actions": {
+      "export": "Export",
+      "exporting": "Exporting…",
+      "exportTooltip": "Export all retained logs (rotated daily, {{days}}-day retention)",
+      "pause": "Pause",
+      "resume": "Resume"
+    },
+    "levelAria": "Log level",
+    "filterAria": "Filter logs",
+    "filterPlaceholder": "Filter log keywords…",
+    "empty": "No log output yet",
+    "viewDetailAria": "View log details for {{time}}",
+    "detail": {
+      "title": "Log details",
+      "ariaLabel": "Log details",
+      "closeLabel": "Close log details",
+      "sections": {
+        "parsed": "Parsed fields",
+        "raw": "Raw payload"
+      },
+      "fields": {
+        "source": "Source",
+        "destination": "Destination",
+        "rule": "Matched rule",
+        "chain": "Proxy chain",
+        "domain": "Domain",
+        "address": "Resolved address",
+        "elapsed": "Elapsed",
+        "cached": "Cache hit"
+      },
+      "values": {
+        "yes": "Yes",
+        "no": "No",
+        "elapsedMs": "{{ms}} ms"
+      },
+      "copy": "Copy payload",
+      "copied": "Copied",
+      "copyFailed": "Copy failed"
+    },
+    "toast": {
+      "nothingToExport": "No logs to export",
+      "exported": "Logs exported",
+      "exportedDescription_one": "{{filename}} · {{count}} entry",
+      "exportedDescription_other": "{{filename}} · {{count}} entries",
+      "exportFailed": "Failed to export logs"
+    }
+  },
+  "sidebar": {
+    "telemetry": {
+      "running": "Running",
+      "stopped": "Stopped",
+      "coreRunning": "Core running",
+      "coreStopped": "Core stopped"
+    }
+  },
+  "policies": {
+    "page": {
+      "title": "Policies",
+      "unsavedNotice": "You have unapplied policy or rule changes",
+      "discard": "Discard",
+      "apply": "Apply",
+      "applying": "Applying…",
+      "dismissErrorAria": "Dismiss error"
+    },
+    "workspace": {
+      "loadError": "Failed to load policy topology: {{error}}",
+      "retry": "Retry"
+    },
+    "migration": {
+      "title": "Migrated from legacy v1 overrides ({{count}} notes)",
+      "dismiss": "Dismiss",
+      "dismissFailed": "Failed to dismiss migration report"
+    },
+    "conflict": {
+      "message": "Configuration changed elsewhere while you have unapplied edits",
+      "reload": "Load latest",
+      "keep": "Keep my draft"
+    },
+    "apply": {
+      "appliedTitle": "Policies applied",
+      "appliedDescription": "{{policies}} active policies · {{rules}} rules",
+      "failedTitle": "Failed to apply policies"
+    },
+    "list": {
+      "searchPlaceholder": "Search policies…",
+      "create": "New Policy",
+      "empty": "No custom policies yet. Click \"New Policy\" to get started.",
+      "noMatch": "No matching policies",
+      "unnamed": "Untitled policy",
+      "priorityHint": "Evaluated top to bottom; higher policies win when rules or merged groups overlap",
+      "disabledLabel": "Disabled (inactive)",
+      "disabledBadge": "Disabled",
+      "errorBadge": "Error",
+      "disabledRefBadge": "Disabled ref",
+      "unusedBadge": "No entry",
+      "shadowedBadge": "Partially shadowed",
+      "fullyShadowedBadge": "Shadowed",
+      "shadowedByHint": "Shadowed by \"{{name}}\"",
+      "nodeCount_one": "{{count}} node",
+      "nodeCount_other": "{{count}} nodes",
+      "ruleCount_one": "{{count}} rule",
+      "ruleCount_other": "{{count}} rules",
+      "mergedGroupCount_one": "{{count}} merged group",
+      "mergedGroupCount_other": "{{count}} merged groups",
+      "matchedRuleCount_one": "{{count}} picked rule",
+      "matchedRuleCount_other": "{{count}} picked rules",
+      "placementCount_one": "in {{count}} parent group",
+      "placementCount_other": "in {{count}} parent groups",
+      "moveUpAria": "Move policy {{name}} up",
+      "moveDownAria": "Move policy {{name}} down",
+      "deleteAria": "Delete policy {{name}}",
+      "toggleAria": "Toggle policy {{name}}",
+      "openDetailAria": "Edit policy {{name}}"
+    },
+    "templates": {
+      "modalTitle": "New Policy",
+      "traffic": {
+        "title": "Route a type of traffic",
+        "description": "Filter US/JP/SG nodes with auto fastest, then add a rule pointing here",
+        "defaultName": "AI Dedicated"
+      },
+      "group": {
+        "title": "Organize a node pool",
+        "description": "Filter nodes by region and place at the top of the parent group",
+        "defaultName": "HK Select"
+      },
+      "blank": {
+        "title": "Start blank",
+        "defaultName": "New Policy"
+      },
+      "noParentGroupTitle": "No parent group set",
+      "noParentGroupDescription": "No parent subscription group is available yet. Placement was omitted; add a rule or pick a parent later."
+    },
+    "regions": {
+      "hk": "Hong Kong",
+      "tw": "Taiwan",
+      "jp": "Japan",
+      "sg": "Singapore",
+      "us": "United States",
+      "eu": "Europe",
+      "kr": "Korea"
+    },
+    "scheduler": {
+      "select": "Manual",
+      "urlTest": "Auto Fastest",
+      "fallback": "Fallback",
+      "loadBalance": "Load Balance"
+    },
+    "detail": {
+      "back": "Policies",
+      "createTitle": "New Policy",
+      "editTitle": "Edit Policy",
+      "quickFill": "Quick presets",
+      "saveAndApply": "Save & Apply",
+      "saving": "Applying…",
+      "nameLabel": "Name",
+      "namePlaceholder": "e.g. AI Dedicated",
+      "entryEmpty": "No traffic entry",
+      "delete": "Delete Policy",
+      "deleteConfirm": {
+        "title": "Delete policy \"{{name}}\"?",
+        "intro": "Deleting will also clean up the following references:",
+        "rules": "{{count}} owned rules ({{sample}})",
+        "placement": "Clears parent placement on: {{names}}",
+        "manual": "Removes from manual member lists of: {{names}}",
+        "cascadeEmpty": "Warning: some referencing policies may become empty and require new nodes before applying.",
+        "confirm": "Delete"
+      },
+      "egress": {
+        "title": "Egress & Scheduler",
+        "modeAria": "Egress mode",
+        "filterMode": "By filter",
+        "manualMode": "Manual pick",
+        "tokenInputAria": "Add include keyword",
+        "tokenInputPlaceholder": "Type keyword and press Enter (e.g. HK, Japan)",
+        "excludeTokenAria": "Add exclude keyword",
+        "excludeTokenPlaceholder": "Type exclude keyword and press Enter",
+        "addToken": "Add",
+        "removeTokenAria": "Remove keyword {{token}}",
+        "customRegexNotice": "Contains custom regex; exact matches will apply after reload.",
+        "matchedCount": "{{count}} matched nodes",
+        "offlineProviderHint": "Core stopped; remote provider nodes not shown",
+        "expandPreview": "Show list",
+        "collapsePreview": "Hide list",
+        "noMatchedNodes": "No matching nodes",
+        "noStaticNodes": "No static nodes available in active profiles",
+        "providerOnlyManualHint": "Active profiles only define remote proxy-providers, which Mihomo does not allow picking manually. Use \"By filter\" instead.",
+        "switchToFilter": "Switch to filter",
+        "advancedTitle": "Advanced: exclude keywords & custom regex",
+        "customFilterLabel": "Custom include regex (customFilter)",
+        "customExcludeLabel": "Custom exclude regex (customExclude)",
+        "selectedCount": "{{count}} selected (ordered)",
+        "missingStaticBadge": "Not in static nodes",
+        "moveUpAria": "Move up",
+        "moveDownAria": "Move down",
+        "removeNodeAria": "Remove {{name}}",
+        "searchNodesPlaceholder": "Search nodes…",
+        "selectAllVisible": "Select all ({{count}})",
+        "deselectVisible": "Deselect shown",
+        "clearSelected": "Clear",
+        "select": "Add",
+        "selected": "Added",
+        "includePoliciesLabel": "Reference other policies",
+        "filterRegexPlaceholder": "e.g. (?i)(IEPL|IPLC) or US|JP",
+        "excludeRegexPlaceholder": "e.g. ^test|2x"
+      },
+      "scheduler": {
+        "label": "Scheduler",
+        "intervalLabel": "Interval (s)",
+        "toleranceLabel": "Tolerance (ms)",
+        "urlAdvanced": "Advanced: custom test URL",
+        "urlLabel": "Test URL"
+      },
+      "rules": {
+        "title": "Rules",
+        "openGlobalOrder": "Adjust global order in Rules",
+        "add": "Add rule",
+        "save": "Save",
+        "modeAria": "Rule editing mode",
+        "modeBuilder": "Builder",
+        "modeRaw": "Raw",
+        "payloadPlaceholder": "e.g. openai.com",
+        "rawConditionLabel": "Rule condition",
+        "modifiersLabel": "Modifiers (comma-separated, optional)",
+        "presets": "Presets",
+        "payloadRequired": "Value is required",
+        "conditionRequired": "Condition is required",
+        "toggleAria": "Toggle rule",
+        "editAria": "Edit rule",
+        "deleteAria": "Delete rule"
+      },
+      "entry": {
+        "title": "Traffic Entry (Bridge Rules)",
+        "tabsAria": "Entry source",
+        "tabMergedGroups": "Merge groups",
+        "tabMatchedRules": "Pick existing rules",
+        "tabCustomRules": "Custom rules",
+        "searchGroupsPlaceholder": "Search profile groups…",
+        "noSubscriptionGroups": "No groups available in active profiles",
+        "groupRuleCount_one": "{{count}} rule",
+        "groupRuleCount_other": "{{count}} rules",
+        "groupInheritedRuleCount_one": "via {{via}} · {{count}} rule",
+        "groupInheritedRuleCount_other": "via {{via}} · {{count}} rules",
+        "groupInheritedRuleHint": "Inherited from {{via}} (nested group has no direct rules; merge the parent group to claim these rules)",
+        "selectParentGroup": "Merge parent",
+        "selectParentGroupTitle": "Nested group has no direct rules; click to merge parent group \"{{parent}}\"",
+        "parentSelected": "Parent merged",
+        "noDirectRulesDisabled": "This group has no direct rules to claim",
+        "shadowedByRank": "Currently claimed by #{{rank}} \"{{name}}\"",
+        "selectedGroupsCount_one": "{{count}} group selected ({{rules}} rules)",
+        "selectedGroupsCount_other": "{{count}} groups selected ({{rules}} rules)",
+        "searchExistingRulesPlaceholder": "Search profile or custom rules (domain / IP / group)…",
+        "noExistingRules": "No matching rules",
+        "myRuleTag": "My rule",
+        "selectedMatchedRulesCount_one": "{{count}} rule picked",
+        "selectedMatchedRulesCount_other": "{{count}} rules picked",
+        "reassignCustomHint": "Selecting a custom rule redirects its target to this policy on save",
+        "advancedPlacementTitle": "Advanced: attach as candidate in parent groups (keeps original group rules)",
+        "addPlacementParent": "Add parent group",
+        "placementListEmpty": "Not attached to any parent group"
+      },
+      "usage": {
+        "mainGroup": "Main group",
+        "defaultExit": "Default exit",
+        "policyPrefix": "Policy",
+        "positionLabel": "Position",
+        "positionFirst": "First",
+        "positionLast": "Last",
+        "positionIndex": "Position {{index}}"
+      }
+    },
+    "rulesLink": {
+      "goToPolicy": "Go to Policy"
+    },
+    "validation": {
+      "entityIdInvalid": "Invalid identifier format: {{id}}",
+      "entityIdDuplicate": "Duplicate identifier: {{id}}",
+      "customRegexInvalid": "Invalid custom regular expression: {{reason}}",
+      "nameEmpty": "Policy name cannot be empty",
+      "nameInvalid": "Invalid name or collides with built-in target: {{name}}",
+      "nameDuplicate": "Duplicate policy name: {{name}}",
+      "nameCollision": "Collides with subscription or synthetic group: {{name}} (use Replace instead)",
+      "nameNodeCollision": "Collides with static node name: {{name}}",
+      "aliasTargetMissing": "Subscription group to replace is unavailable",
+      "aliasConflict": "Multiple enabled policies replace \"{{target}}\"",
+      "schedulerInvalid": "Invalid scheduler parameters (interval > 0, tolerance >= 0)",
+      "schedulerUrlInvalid": "Test URL must be a valid http:// or https:// URL",
+      "filterEmpty": "No static nodes matched and no proxy providers available",
+      "manualEmpty": "At least one valid node or policy is required",
+      "nodeRefMissing": "Node does not exist: {{name}}",
+      "policyCycle": "Cycle detected",
+      "policyCyclePath": "Policy group cycle detected: {{cycle}}",
+      "disabledReferenced": "References disabled policy \"{{name}}\"",
+      "placementSelf": "Cannot join itself as a member",
+      "placementMissing": "Parent policy group is unavailable",
+      "placementDuplicate": "Also listed manually in \"{{parent}}\"; placement position wins",
+      "ruleConditionInvalid": "Invalid rule condition: {{condition}}",
+      "matchNotLast": "MATCH/FINAL is not last; subsequent rules and subscription rules will be shadowed",
+      "ruleTargetMissing": "Rule target is unavailable",
+      "unused": "Not referenced by any rule, alias, parent group, or member list"
+    }
+  }
+}

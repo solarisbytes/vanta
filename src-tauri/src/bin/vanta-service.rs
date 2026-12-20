@@ -1,0 +1,1061 @@
+//! Lightweight privileged helper daemon for Vanta Mihomo TUN mode on macOS.
+//! Listens on a local Unix domain socket and manages a single Mihomo child process.
+//!
+//! Security model:
+//! - The socket lives in the root-owned install directory and is chowned to the
+//!   installing user with mode 0600. The daemon also verifies the peer UID via
+//!   `getpeereid`/`SO_PEERCRED` before handling any request.
+//! - Start requests are validated against a root-owned policy file written at
+//!   install time: only allowlisted binary roots and the exact app config paths
+//!   are accepted, and all paths are canonicalized to defeat symlink escapes.
+//! - The Mihomo binary must be root-owned and not group/world writable, so the
+//!   service never executes binaries from user-writable directories.
+//! - PID and log files live in the root-owned install directory rather than
+//!   world-writable `/tmp`, preventing symlink/hijack attacks.
+
+#[cfg(unix)]
+mod unix_daemon {
+    use serde::{Deserialize, Serialize};
+    use std::ffi::CString;
+    use std::fs;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    use std::os::unix::io::AsRawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
+    use std::time::Duration;
+    use vanta_lib::logging::{LogPolicy, RotatingFile, DEFAULT_LOG_RETENTION_DAYS};
+    use vanta_lib::t;
+    use vanta_lib::GEODATA_FILES;
+
+    const INSTALL_DIR: &str = "/Library/Application Support/Vanta";
+    const INSTALLED_CORE_PATH: &str = "/Library/Application Support/Vanta/bin/mihomo";
+    const SOCKET_PATH: &str = "/Library/Application Support/Vanta/service.sock";
+    const PID_PATH: &str = "/Library/Application Support/Vanta/mihomo.pid";
+    const LOG_PATH: &str = "/Library/Application Support/Vanta/mihomo.log";
+    const ROOT_CONFIG_PATH: &str = "/Library/Application Support/Vanta/runtime.yaml";
+    const ROOT_DATA_DIR: &str = "/Library/Application Support/Vanta/data";
+    const POLICY_PATH: &str = "/Library/Application Support/Vanta/service-policy.json";
+    const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_GEODATA_BYTES: u64 = 128 * 1024 * 1024;
+    const MAX_CONCURRENT_CONNECTIONS: usize = 8;
+    const CONNECTION_QUEUE: usize = 32;
+    const SERVICE_VERSION: &str = "0.5.3";
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ServicePolicy {
+        owner_uid: u32,
+        allowed_bin_roots: Vec<String>,
+        #[serde(default = "default_true")]
+        enforce_root_owner: bool,
+        config_dir: String,
+        config_path: String,
+    }
+
+    fn default_true() -> bool {
+        true
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(tag = "cmd", rename_all = "camelCase")]
+    enum Request {
+        Ping,
+        Status,
+        Stop,
+        Start {
+            #[serde(rename = "binPath")]
+            bin_path: String,
+            #[serde(rename = "configDir")]
+            config_dir: String,
+            #[serde(rename = "configPath")]
+            config_path: String,
+            #[serde(rename = "logRetentionDays", default)]
+            log_retention_days: Option<u32>,
+        },
+    }
+
+    #[derive(Debug, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Response {
+        ok: bool,
+        running: bool,
+        pid: Option<u32>,
+        version: String,
+        error: Option<String>,
+    }
+
+    impl Response {
+        fn success(running: bool, pid: Option<u32>) -> Self {
+            Self {
+                ok: true,
+                running,
+                pid,
+                version: SERVICE_VERSION.to_string(),
+                error: None,
+            }
+        }
+
+        fn failure(message: impl Into<String>) -> Self {
+            Self {
+                ok: false,
+                running: false,
+                pid: None,
+                version: SERVICE_VERSION.to_string(),
+                error: Some(message.into()),
+            }
+        }
+    }
+
+    struct ManagedCore {
+        child: Option<Child>,
+        log_threads: Vec<JoinHandle<()>>,
+    }
+
+    impl ManagedCore {
+        fn new() -> Self {
+            Self {
+                child: None,
+                log_threads: Vec::new(),
+            }
+        }
+
+        fn is_running(&mut self) -> (bool, Option<u32>) {
+            if let Some(child) = self.child.as_mut() {
+                match child.try_wait() {
+                    Ok(None) => return (true, Some(child.id())),
+                    _ => {
+                        self.child = None;
+                        let _ = fs::remove_file(PID_PATH);
+                    }
+                }
+            }
+            (false, None)
+        }
+
+        fn stop(&mut self) {
+            if let Some(mut child) = self.child.take() {
+                // SIGTERM first so Mihomo tears down its TUN device, restores
+                // routes/DNS and closes connections. SIGKILL skips that cleanup
+                // and can leave the host resolver/routing table broken.
+                signal_pid(child.id(), "-TERM");
+                if !wait_for_exit(&mut child, Duration::from_secs(3)) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+            for handle in self.log_threads.drain(..) {
+                let _ = handle.join();
+            }
+            cleanup_stale_pid();
+        }
+
+        fn start(
+            &mut self,
+            bin: &Path,
+            config_dir: &Path,
+            config_path: &Path,
+            log_policy: LogPolicy,
+            owner_uid: u32,
+        ) -> Result<u32, String> {
+            self.stop();
+            // Kill a core left behind by a previous daemon instance that was
+            // replaced without graceful shutdown (it would still hold the
+            // controller/proxy ports and make our child exit on bind errors).
+            kill_orphan_cores();
+
+            let log_sink = match RotatingFile::with_owner(
+                PathBuf::from(LOG_PATH),
+                log_policy,
+                Some(owner_uid),
+            ) {
+                Ok(file) => {
+                    let _ = fs::set_permissions(LOG_PATH, fs::Permissions::from_mode(0o600));
+                    Some(Arc::new(file))
+                }
+                Err(err) => {
+                    eprintln!("[vanta-service] 初始化内核日志文件失败: {err}");
+                    None
+                }
+            };
+            let pipe = if log_sink.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            };
+
+            let mut child = Command::new(bin)
+                .arg("-d")
+                .arg(config_dir)
+                .arg("-f")
+                .arg(config_path)
+                .stdout(pipe)
+                .stderr(if log_sink.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .spawn()
+                .map_err(|e| t!("service.daemon.serviceStartMihomoFailedDetail", e = e))?;
+
+            let mut log_threads = Vec::new();
+            if let Some(sink) = log_sink {
+                if let Some(stdout) = child.stdout.take() {
+                    log_threads.push(spawn_log_reader(stdout, sink.clone(), None));
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    log_threads.push(spawn_log_reader(
+                        stderr,
+                        sink,
+                        Some("[stderr] ".to_string()),
+                    ));
+                }
+            }
+
+            let pid = child.id();
+            let _ = fs::write(PID_PATH, pid.to_string());
+            let _ = fs::set_permissions(PID_PATH, fs::Permissions::from_mode(0o600));
+
+            // Brief check to catch immediate startup crash
+            std::thread::sleep(Duration::from_millis(160));
+            if let Ok(Some(status)) = child.try_wait() {
+                let _ = fs::remove_file(PID_PATH);
+                for handle in log_threads {
+                    let _ = handle.join();
+                }
+                return Err(t!("service.daemon.exitedImmediately", status = status));
+            }
+
+            self.child = Some(child);
+            self.log_threads = log_threads;
+            Ok(pid)
+        }
+    }
+
+    fn spawn_log_reader<R: Read + Send + 'static>(
+        reader: R,
+        sink: Arc<RotatingFile>,
+        prefix: Option<String>,
+    ) -> JoinHandle<()> {
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(reader);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        let text = line.trim_end_matches(['\r', '\n']);
+                        if text.is_empty() {
+                            continue;
+                        }
+                        let entry = match prefix {
+                            Some(ref prefix) => format!("{prefix}{text}"),
+                            None => text.to_string(),
+                        };
+                        let _ = sink.append_line(&entry);
+                    }
+                }
+            }
+        })
+    }
+
+    impl Drop for ManagedCore {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
+
+    fn is_installed_core_comm(comm: &str) -> bool {
+        comm.trim() == INSTALLED_CORE_PATH
+    }
+
+    fn process_comm(pid: u32) -> Option<String> {
+        Command::new("/bin/ps")
+            .arg("-p")
+            .arg(pid.to_string())
+            .arg("-o")
+            .arg("comm=")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .filter(|comm| !comm.is_empty())
+    }
+
+    /// True only for the service-installed core binary. Checking the exact path
+    /// avoids signaling an unrelated process that reused a recorded PID or a
+    /// user-mode sidecar that also happens to be named mihomo.
+    fn pid_is_installed_core(pid: u32) -> bool {
+        process_comm(pid).is_some_and(|comm| is_installed_core_comm(&comm))
+    }
+
+    /// Parses `ps -axo pid=,comm=` output into PIDs whose executable is exactly
+    /// the service-installed core (paths contain spaces, so split only the PID
+    /// off).
+    fn parse_installed_core_pids(ps_output: &str) -> Vec<u32> {
+        ps_output
+            .lines()
+            .filter_map(|line| {
+                let (pid, comm) = line.trim().split_once(char::is_whitespace)?;
+                if !is_installed_core_comm(comm) {
+                    return None;
+                }
+                pid.parse::<u32>().ok()
+            })
+            .collect()
+    }
+
+    /// Wait up to `grace` for the child to exit on its own.
+    fn wait_for_exit(child: &mut Child, grace: Duration) -> bool {
+        let deadline = std::time::Instant::now() + grace;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => return true,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn signal_pid(pid: u32, signal: &str) {
+        let _ = Command::new("/bin/kill")
+            .args([signal, &pid.to_string()])
+            .status();
+    }
+
+    fn cleanup_stale_pid() {
+        let recorded_pid = fs::read_to_string(PID_PATH)
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u32>().ok());
+        if let Some(pid) = recorded_pid.filter(|pid| pid_is_installed_core(*pid)) {
+            signal_pid(pid, "-TERM");
+        }
+        let _ = fs::remove_file(PID_PATH);
+    }
+
+    /// Terminate every process running the service-installed core binary.
+    ///
+    /// Replacement of the daemon (launchctl bootout) only sends SIGTERM to the
+    /// daemon itself; an older daemon without a shutdown handler (or a worker
+    /// killed mid-flight) can leave its root Mihomo child orphaned, still bound
+    /// to the controller/proxy ports. Matching the exact installed binary path
+    /// keeps this from touching user-mode sidecars or unrelated processes.
+    fn kill_orphan_cores() {
+        let output = match Command::new("/bin/ps")
+            .args(["-axo", "pid=,comm="])
+            .output()
+        {
+            Ok(output) if output.status.success() => output,
+            _ => return,
+        };
+        let pids = parse_installed_core_pids(&String::from_utf8_lossy(&output.stdout));
+        if pids.is_empty() {
+            return;
+        }
+        for pid in &pids {
+            signal_pid(*pid, "-TERM");
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        for pid in &pids {
+            if pid_is_installed_core(*pid) {
+                signal_pid(*pid, "-KILL");
+            }
+        }
+    }
+
+    fn shutdown_signal_set() -> libc::sigset_t {
+        let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+        unsafe {
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGTERM);
+            libc::sigaddset(&mut set, libc::SIGINT);
+        }
+        set
+    }
+
+    /// Block shutdown signals in the calling thread (and every thread spawned
+    /// afterwards) so only the dedicated `sigwait` thread handles them.
+    fn block_shutdown_signals() {
+        let set = shutdown_signal_set();
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        }
+    }
+
+    /// Gracefully stop the managed child when launchd boots the daemon out
+    /// (SIGTERM/SIGINT) instead of letting Rust teardown be skipped.
+    fn spawn_shutdown_handler(state: Arc<Mutex<ManagedCore>>) {
+        std::thread::spawn(move || {
+            let set = shutdown_signal_set();
+            let mut sig: libc::c_int = 0;
+            if unsafe { libc::sigwait(&set, &mut sig) } != 0 {
+                return;
+            }
+            let mut core = state.lock().unwrap_or_else(|err| err.into_inner());
+            core.stop();
+            drop(core);
+            let _ = fs::remove_file(SOCKET_PATH);
+            unsafe { libc::_exit(0) };
+        });
+    }
+
+    fn load_policy() -> Result<ServicePolicy, String> {
+        let metadata = fs::metadata(POLICY_PATH).map_err(|e| {
+            t!(
+                "service.daemon.readServicePolicyFailed",
+                POLICY_PATH = POLICY_PATH,
+                e = e
+            )
+        })?;
+        if metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+            return Err(t!(
+                "service.daemon.servicePolicyFileOwnership",
+                POLICY_PATH = POLICY_PATH
+            ));
+        }
+        let contents = fs::read_to_string(POLICY_PATH).map_err(|e| {
+            t!(
+                "service.daemon.readServicePolicyFailed",
+                POLICY_PATH = POLICY_PATH,
+                e = e
+            )
+        })?;
+        let policy: ServicePolicy = serde_json::from_str(&contents)
+            .map_err(|e| t!("service.daemon.parseServicePolicyFailed", e = e))?;
+        if policy.allowed_bin_roots.is_empty() {
+            return Err(t!("service.daemon.servicePolicyNoCoreDir"));
+        }
+        Ok(policy)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn peer_uid(stream: &UnixStream) -> Option<u32> {
+        let mut uid: libc::uid_t = 0;
+        let mut gid: libc::gid_t = 0;
+        let result_code = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) };
+        if result_code == 0 {
+            Some(uid)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn peer_uid(stream: &UnixStream) -> Option<u32> {
+        use std::mem;
+        let mut cred: libc::ucred = unsafe { mem::zeroed() };
+        let mut size = mem::size_of::<libc::ucred>() as libc::socklen_t;
+        let result_code = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                &mut cred as *mut _ as *mut libc::c_void,
+                &mut size,
+            )
+        };
+        if result_code == 0 {
+            Some(cred.uid)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    fn peer_uid(_stream: &UnixStream) -> Option<u32> {
+        None
+    }
+
+    fn canonical(path: &str) -> Result<PathBuf, String> {
+        fs::canonicalize(path).map_err(|e| t!("service.daemon.invalidPath", path = path, e = e))
+    }
+
+    /// Atomically write a bounded stream to `dir/name` as a root-owned 0600 file.
+    fn write_root_owned_reader<R: Read>(
+        dir: &Path,
+        name: &str,
+        mut reader: R,
+        max_bytes: u64,
+    ) -> Result<(), String> {
+        let target = dir.join(name);
+        let staging_path = dir.join(format!(".{name}.tmp.{}", uuid::Uuid::new_v4().simple()));
+        let write_res = (|| -> Result<(), String> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&staging_path)
+                .map_err(|e| t!("service.daemon.createServiceFileFailed", name = name, e = e))?;
+            fs::set_permissions(&staging_path, fs::Permissions::from_mode(0o600)).map_err(|e| {
+                t!(
+                    "service.daemon.setServiceFilePermissionsFailed",
+                    name = name,
+                    e = e
+                )
+            })?;
+            let copied = std::io::copy(&mut reader.by_ref().take(max_bytes + 1), &mut file)
+                .map_err(|e| t!("service.daemon.writeServiceFileFailed", name = name, e = e))?;
+            if copied > max_bytes {
+                return Err(t!("service.daemon.serviceFileTooLarge", name = name));
+            }
+            file.sync_all()
+                .map_err(|e| t!("service.daemon.flushServiceFileFailed", name = name, e = e))?;
+            drop(file);
+            fs::rename(&staging_path, &target).map_err(|e| {
+                t!(
+                    "service.daemon.replaceServiceFileFailed",
+                    name = name,
+                    e = e
+                )
+            })?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&staging_path);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    /// Open `path` as a regular file without following symlinks.
+    fn open_regular_no_follow(path: &Path) -> std::io::Result<(fs::File, fs::Metadata)> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                t!("service.daemon.notRegularFile"),
+            ));
+        }
+        Ok((file, metadata))
+    }
+
+    fn too_large_error() -> std::io::Error {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            t!("service.daemon.fileTooLargeLimit"),
+        )
+    }
+
+    /// Open `path` without following symlinks and read at most `max_bytes`.
+    fn read_bounded_no_follow(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+        let (file, metadata) = open_regular_no_follow(path)?;
+        if metadata.len() > max_bytes {
+            return Err(too_large_error());
+        }
+        let mut bytes = Vec::with_capacity(metadata.len() as usize);
+        file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > max_bytes {
+            return Err(too_large_error());
+        }
+        Ok(bytes)
+    }
+
+    /// Read the user-written runtime config, strip every privileged/profile-controlled
+    /// key, and write a root-owned copy that Mihomo actually loads. This closes the
+    /// TOCTOU window on the user-writable app data file and keeps the root process
+    /// from honoring subscription-supplied privileged settings.
+    fn prepare_root_config(config_path: &Path) -> Result<PathBuf, String> {
+        let raw_bytes = read_bounded_no_follow(config_path, MAX_CONFIG_BYTES)
+            .map_err(|e| t!("service.daemon.readRuntimeConfigFailed", e = e))?;
+        let contents =
+            String::from_utf8(raw_bytes).map_err(|_| t!("service.daemon.runtimeConfigNotUtf8"))?;
+        let sanitized = vanta_lib::sanitize_runtime_yaml(&contents)?;
+        write_root_owned_reader(
+            Path::new(INSTALL_DIR),
+            "runtime.yaml",
+            sanitized.as_bytes(),
+            MAX_CONFIG_BYTES,
+        )?;
+        Ok(PathBuf::from(ROOT_CONFIG_PATH))
+    }
+
+    fn validate_start_paths(
+        policy: &ServicePolicy,
+        bin_path: &str,
+        config_dir: &str,
+        config_path: &str,
+    ) -> Result<(PathBuf, PathBuf, PathBuf), String> {
+        let bin = canonical(bin_path)?;
+        let metadata =
+            fs::metadata(&bin).map_err(|e| t!("service.daemon.readMihomoMetadataFailed", e = e))?;
+        if !metadata.is_file() {
+            return Err(t!("service.daemon.binaryNotAFile", arg0 = bin.display()));
+        }
+        let file_name = bin
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_lowercase();
+        if !file_name.contains("mihomo") {
+            return Err(t!("service.daemon.refuseNonMihomoBinary"));
+        }
+
+        let mut allowed = false;
+        for root in &policy.allowed_bin_roots {
+            if let Ok(root_path) = fs::canonicalize(root) {
+                if bin.starts_with(&root_path) {
+                    allowed = true;
+                    break;
+                }
+            }
+        }
+        if !allowed {
+            return Err(t!(
+                "service.daemon.corePathOutsideAllowed",
+                arg0 = bin.display()
+            ));
+        }
+        if policy.enforce_root_owner && (metadata.uid() != 0 || metadata.mode() & 0o022 != 0) {
+            return Err(t!("service.daemon.coreNotRootOwned", arg0 = bin.display()));
+        }
+
+        let config_directory = canonical(config_dir)?;
+        let expected_dir = canonical(&policy.config_dir)?;
+        if config_directory != expected_dir {
+            return Err(t!(
+                "service.daemon.configDirOutsideAllowed",
+                arg0 = config_directory.display()
+            ));
+        }
+
+        let config = canonical(config_path)?;
+        let expected_config = canonical(&policy.config_path)?;
+        if config != expected_config {
+            return Err(t!(
+                "service.daemon.configFileOutsideAllowed",
+                arg0 = config.display()
+            ));
+        }
+        if !config.is_file() {
+            return Err(t!(
+                "service.daemon.configFileNotFound",
+                arg0 = config.display()
+            ));
+        }
+
+        Ok((bin, config_directory, config))
+    }
+
+    /// Copy user-provided Geo databases into a root-owned data dir so the root
+    /// Mihomo process never reads files from the user-writable app data directory.
+    fn prepare_root_data_dir(source_dir: &Path) -> Result<PathBuf, String> {
+        let data_dir = PathBuf::from(ROOT_DATA_DIR);
+        fs::create_dir_all(&data_dir).map_err(|e| {
+            t!(
+                "service.daemon.createServiceDataDirFailed",
+                ROOT_DATA_DIR = ROOT_DATA_DIR,
+                e = e
+            )
+        })?;
+        fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700))
+            .map_err(|e| t!("service.daemon.setServiceDataDirPermissionsFailed", e = e))?;
+        for name in GEODATA_FILES {
+            let source = source_dir.join(name);
+            let (file, metadata) = match open_regular_no_follow(&source) {
+                Ok(pair) => pair,
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
+                    ) || err.raw_os_error() == Some(libc::ELOOP) =>
+                {
+                    continue;
+                }
+                Err(err) => {
+                    return Err(t!(
+                        "service.daemon.openGeoDataFailed",
+                        name = name,
+                        err = err
+                    ))
+                }
+            };
+            if metadata.len() > MAX_GEODATA_BYTES {
+                continue;
+            }
+            write_root_owned_reader(&data_dir, name, file, MAX_GEODATA_BYTES)?;
+        }
+        Ok(data_dir)
+    }
+
+    fn language_from_request(value: &serde_json::Value) -> vanta_lib::i18n::Language {
+        value
+            .get("language")
+            .and_then(|item| item.as_str())
+            .map(vanta_lib::i18n::Language::from_code)
+            .unwrap_or(vanta_lib::i18n::Language::ZhCn)
+    }
+
+    fn handle_client(
+        mut stream: UnixStream,
+        state: &Arc<Mutex<ManagedCore>>,
+        policy: &ServicePolicy,
+    ) {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+        let authorized = matches!(peer_uid(&stream), Some(uid) if uid == policy.owner_uid);
+        if !authorized {
+            let response = Response::failure(t!("service.daemon.unauthorizedClient"));
+            if let Ok(json) = serde_json::to_string(&response) {
+                let _ = writeln!(stream, "{json}");
+                let _ = stream.flush();
+            }
+            return;
+        }
+
+        const MAX_REQUEST_BYTES: usize = 64 * 1024;
+        let mut line = String::new();
+        let read_res = {
+            let mut reader = BufReader::new(&stream).take((MAX_REQUEST_BYTES + 1) as u64);
+            reader.read_line(&mut line)
+        };
+        if line.len() > MAX_REQUEST_BYTES {
+            let response = Response::failure(t!("service.daemon.requestBodyTooLarge"));
+            if let Ok(json) = serde_json::to_string(&response) {
+                let _ = writeln!(stream, "{json}");
+                let _ = stream.flush();
+            }
+            return;
+        }
+
+        let response = match read_res {
+            Ok(0) => return,
+            Ok(_) => {
+                // The app forwards its active UI language with every request; apply it
+                // to this worker thread only so concurrent clients cannot interleave.
+                let parsed = serde_json::from_str::<serde_json::Value>(line.trim());
+                let language = parsed
+                    .as_ref()
+                    .map(language_from_request)
+                    .unwrap_or(vanta_lib::i18n::Language::ZhCn);
+                vanta_lib::i18n::with_language(language, || {
+                    match parsed.and_then(serde_json::from_value::<Request>) {
+                        Ok(Request::Ping) | Ok(Request::Status) => {
+                            let mut core = state.lock().unwrap_or_else(|err| err.into_inner());
+                            let (running, pid) = core.is_running();
+                            Response::success(running, pid)
+                        }
+                        Ok(Request::Stop) => {
+                            let mut core = state.lock().unwrap_or_else(|err| err.into_inner());
+                            core.stop();
+                            Response::success(false, None)
+                        }
+                        Ok(Request::Start {
+                            bin_path,
+                            config_dir,
+                            config_path,
+                            log_retention_days,
+                        }) => {
+                            let log_policy = LogPolicy::from_days(
+                                log_retention_days.unwrap_or(DEFAULT_LOG_RETENTION_DAYS),
+                            );
+                            let start_result = (|| -> Result<u32, String> {
+                                let (bin, config_directory, config) = validate_start_paths(
+                                    policy,
+                                    &bin_path,
+                                    &config_dir,
+                                    &config_path,
+                                )?;
+                                let root_config = prepare_root_config(&config)?;
+                                let root_data = prepare_root_data_dir(&config_directory)?;
+                                let mut core = state.lock().unwrap_or_else(|err| err.into_inner());
+                                core.start(
+                                    &bin,
+                                    &root_data,
+                                    &root_config,
+                                    log_policy,
+                                    policy.owner_uid,
+                                )
+                            })();
+                            match start_result {
+                                Ok(pid) => Response::success(true, Some(pid)),
+                                Err(err) => Response::failure(err),
+                            }
+                        }
+                        Err(e) => Response::failure(t!("service.daemon.invalidRequest", e = e)),
+                    }
+                })
+            }
+            Err(e) => Response::failure(t!("service.daemon.readRequestFailed", e = e)),
+        };
+
+        if let Ok(json) = serde_json::to_string(&response) {
+            let _ = writeln!(stream, "{json}");
+            let _ = stream.flush();
+        }
+    }
+
+    fn prepare_runtime_paths(policy: &ServicePolicy) -> Result<UnixListener, String> {
+        fs::create_dir_all(INSTALL_DIR).map_err(|e| {
+            t!(
+                "service.daemon.createServiceDirFailed",
+                INSTALL_DIR = INSTALL_DIR,
+                e = e
+            )
+        })?;
+        fs::set_permissions(INSTALL_DIR, fs::Permissions::from_mode(0o755))
+            .map_err(|e| t!("service.daemon.setServiceDirPermissionsFailed", e = e))?;
+
+        let _ = fs::remove_file(SOCKET_PATH);
+        let listener = UnixListener::bind(SOCKET_PATH).map_err(|e| {
+            t!(
+                "service.daemon.bindServiceSocketFailed",
+                SOCKET_PATH = SOCKET_PATH,
+                e = e
+            )
+        })?;
+        fs::set_permissions(SOCKET_PATH, fs::Permissions::from_mode(0o600))
+            .map_err(|e| t!("service.daemon.setSocketPermissionsFailed", e = e))?;
+
+        let socket_c =
+            CString::new(SOCKET_PATH).map_err(|_| t!("service.daemon.socketPathInvalidChars"))?;
+        let chown_rc =
+            unsafe { libc::chown(socket_c.as_ptr(), policy.owner_uid, !0u32 as libc::gid_t) };
+        if chown_rc != 0 {
+            return Err(t!(
+                "service.daemon.setSocketOwnerFailed",
+                arg0 = std::io::Error::last_os_error()
+            ));
+        }
+
+        Ok(listener)
+    }
+
+    pub fn run() {
+        let policy = match load_policy() {
+            Ok(policy) => policy,
+            Err(err) => {
+                eprintln!("[vanta-service] {err}");
+                std::process::exit(1);
+            }
+        };
+
+        // Block signals before spawning any threads so only the shutdown
+        // handler's sigwait receives SIGTERM/SIGINT from launchd.
+        block_shutdown_signals();
+
+        let listener = match prepare_runtime_paths(&policy) {
+            Ok(listener) => listener,
+            Err(err) => {
+                eprintln!("[vanta-service] {err}");
+                std::process::exit(1);
+            }
+        };
+
+        cleanup_stale_pid();
+        kill_orphan_cores();
+        let state = Arc::new(Mutex::new(ManagedCore::new()));
+        spawn_shutdown_handler(state.clone());
+        let policy = Arc::new(policy);
+
+        // Bounded worker pool: local clients cannot exhaust the root process by
+        // opening unbounded connections; excess connections are dropped.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<UnixStream>(CONNECTION_QUEUE);
+        let rx = Arc::new(Mutex::new(rx));
+        for _ in 0..MAX_CONCURRENT_CONNECTIONS {
+            let rx = rx.clone();
+            let state = state.clone();
+            let policy = policy.clone();
+            std::thread::spawn(move || loop {
+                let stream = {
+                    let guard = rx.lock().unwrap_or_else(|err| err.into_inner());
+                    guard.recv()
+                };
+                match stream {
+                    Ok(stream) => handle_client(stream, &state, &policy),
+                    Err(_) => break,
+                }
+            });
+        }
+
+        for stream in listener.incoming().flatten() {
+            let _ = tx.try_send(stream);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn copies_all_managed_geodata_files() {
+            assert!(GEODATA_FILES.contains(&"geoip.metadb"));
+            assert!(GEODATA_FILES.contains(&"geosite.dat"));
+            assert!(GEODATA_FILES.contains(&"ASN.mmdb"));
+        }
+
+        #[test]
+        fn request_parsing_ignores_forwarded_language() {
+            let ping: Request =
+                serde_json::from_str(r#"{"cmd":"ping","language":"en-US"}"#).unwrap();
+            assert!(matches!(ping, Request::Ping));
+            let start: Request = serde_json::from_str(
+                r#"{"cmd":"start","binPath":"/x","configDir":"/y","configPath":"/z","language":"en-US"}"#,
+            )
+            .unwrap();
+            assert!(matches!(start, Request::Start { .. }));
+
+            let en =
+                serde_json::from_str::<serde_json::Value>(r#"{"cmd":"ping","language":"en-US"}"#)
+                    .unwrap();
+            assert_eq!(language_from_request(&en), vanta_lib::i18n::Language::EnUs);
+            let missing = serde_json::from_str::<serde_json::Value>(r#"{"cmd":"ping"}"#).unwrap();
+            assert_eq!(
+                language_from_request(&missing),
+                vanta_lib::i18n::Language::ZhCn
+            );
+        }
+
+        #[test]
+        fn parses_only_installed_core_pids_from_ps_output() {
+            let output = "\
+  101 /usr/bin/mihomo
+  202 /Library/Application Support/Vanta/bin/mihomo
+  bogus /Library/Application Support/Vanta/bin/mihomo
+  303 /Applications/Vanta.app/Contents/MacOS/vanta
+  404 /Library/Application Support/Vanta/bin/mihomo-extra
+";
+            assert_eq!(parse_installed_core_pids(output), vec![202]);
+        }
+
+        fn temp_dir(tag: &str) -> PathBuf {
+            let dir = std::env::temp_dir()
+                .join(format!("vanta-service-test-{tag}-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        fn policy_for(root: &Path, dir: &Path) -> ServicePolicy {
+            let bin_dir = dir.join("bin");
+            fs::create_dir_all(&bin_dir).unwrap();
+            let runtime = dir.join("runtime.yaml");
+            fs::write(&runtime, "mixed-port: 7897\n").unwrap();
+            ServicePolicy {
+                owner_uid: 501,
+                allowed_bin_roots: vec![root.to_string_lossy().to_string()],
+                enforce_root_owner: false,
+                config_dir: dir.to_string_lossy().to_string(),
+                config_path: runtime.to_string_lossy().to_string(),
+            }
+        }
+
+        #[test]
+        fn accepts_binary_under_allowed_root_and_exact_config() {
+            let root = temp_dir("allowed");
+            let data = temp_dir("data");
+            let policy = policy_for(&root, &data);
+            let bin = root.join("mihomo-aarch64");
+            fs::write(&bin, b"fake").unwrap();
+
+            let result = validate_start_paths(
+                &policy,
+                &bin.to_string_lossy(),
+                &data.to_string_lossy(),
+                &data.join("runtime.yaml").to_string_lossy(),
+            );
+            assert!(result.is_ok(), "{result:?}");
+            let _ = fs::remove_dir_all(root);
+            let _ = fs::remove_dir_all(data);
+        }
+
+        #[test]
+        fn rejects_binary_outside_allowed_root() {
+            let root = temp_dir("allowed");
+            let other = temp_dir("other");
+            let data = temp_dir("data");
+            let policy = policy_for(&root, &data);
+            let bin = other.join("mihomo");
+            fs::write(&bin, b"fake").unwrap();
+
+            let err = validate_start_paths(
+                &policy,
+                &bin.to_string_lossy(),
+                &data.to_string_lossy(),
+                &data.join("runtime.yaml").to_string_lossy(),
+            )
+            .unwrap_err();
+            assert!(err.contains("不在允许目录内"), "{err}");
+            let _ = fs::remove_dir_all(root);
+            let _ = fs::remove_dir_all(other);
+            let _ = fs::remove_dir_all(data);
+        }
+
+        #[test]
+        fn rejects_config_outside_expected_path() {
+            let root = temp_dir("allowed");
+            let data = temp_dir("data");
+            let policy = policy_for(&root, &data);
+            let bin = root.join("mihomo");
+            fs::write(&bin, b"fake").unwrap();
+            let other_config = data.join("other.yaml");
+            fs::write(&other_config, "mixed-port: 1\n").unwrap();
+
+            let err = validate_start_paths(
+                &policy,
+                &bin.to_string_lossy(),
+                &data.to_string_lossy(),
+                &other_config.to_string_lossy(),
+            )
+            .unwrap_err();
+            assert!(err.contains("配置文件不在允许范围内"), "{err}");
+            let _ = fs::remove_dir_all(root);
+            let _ = fs::remove_dir_all(data);
+        }
+
+        #[test]
+        fn read_bounded_rejects_oversize_symlinks_and_directories() {
+            let dir = temp_dir("bounded");
+            let file = dir.join("data.bin");
+            fs::write(&file, vec![0u8; 64]).unwrap();
+            assert_eq!(read_bounded_no_follow(&file, 64).unwrap().len(), 64);
+            assert!(read_bounded_no_follow(&file, 32).is_err());
+
+            let link = dir.join("link.bin");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            let err = read_bounded_no_follow(&link, 1024).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
+
+            let nested = dir.join("not-a-file");
+            fs::create_dir(&nested).unwrap();
+            assert!(read_bounded_no_follow(&nested, 1024).is_err());
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn writes_root_owned_file_with_limits_and_permissions() {
+            let dir = temp_dir("writer");
+            write_root_owned_reader(&dir, "config.yaml", &b"mixed-port: 7897\n"[..], 1024).unwrap();
+            let path = dir.join("config.yaml");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "mixed-port: 7897\n");
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+
+            assert!(write_root_owned_reader(&dir, "big.bin", &vec![0u8; 64][..], 32).is_err());
+            assert!(!dir.join("big.bin").exists());
+            let leftovers = fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp."))
+                .count();
+            assert_eq!(leftovers, 0);
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+fn main() {
+    #[cfg(unix)]
+    unix_daemon::run();
+}

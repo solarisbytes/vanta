@@ -1,0 +1,8 @@
+allowBuilds:
+  esbuild: true
+
+# Keep every nested copy of @tauri-apps/api on the version that matches the
+# Rust `tauri` crate (see src-tauri/Cargo.lock). The Tauri CLI refuses to build
+# when the JS and Rust minor versions diverge.
+overrides:
+  "@tauri-apps/api": 2.12.5

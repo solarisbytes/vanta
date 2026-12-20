@@ -1,0 +1,208 @@
+import type { StateCreator } from "zustand";
+import i18n from "@/i18n";
+import { createUniqueId } from "@/lib/format";
+import { showErrorToast } from "@/lib/toast";
+import {
+  getAppUpdateStatus as ipcGetAppUpdateStatus,
+  getCoreUpdateStatus as ipcGetCoreUpdateStatus,
+  getGeodataStatus as ipcGetGeodataStatus,
+  getOverrides as ipcGetOverrides,
+  getRecentLogs as ipcGetRecentLogs,
+  getRuntimeStatus as ipcGetRuntimeStatus,
+  getSettings as ipcGetSettings,
+  getUiState as ipcGetUiState,
+  isTauriRuntime,
+  listProfiles as ipcListProfiles,
+} from "@/services/tauri";
+import type { UiStatePatch } from "@/types/vanta";
+import type { AppState, UiSliceState } from "../appState";
+import { logDeduplicationKey, logEntryFromRecord } from "../logRecords";
+import {
+  flushUiStatePatch,
+  INITIAL_UI_STATE,
+  persistUiStateDebounced,
+  UI_STATE_STORAGE_KEY,
+  VALID_LANGUAGES,
+  VALID_PAGES,
+  VALID_THEMES,
+} from "../uiPersistence";
+
+export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set, get) => {
+  const persistUiState = (patch: UiStatePatch) => {
+    const { theme, language, sidebarCollapsed, activePage } = get();
+    persistUiStateDebounced(patch, { theme, language, sidebarCollapsed, activePage });
+  };
+
+  return {
+    activePage: INITIAL_UI_STATE.activePage,
+    settingsSectionFocus: null,
+    sidebarCollapsed: INITIAL_UI_STATE.sidebarCollapsed,
+    commandOpen: false,
+    theme: INITIAL_UI_STATE.theme,
+    language: INITIAL_UI_STATE.language,
+    hydrated: false,
+    toasts: [],
+
+    hydrateFromBackend: async () => {
+      if (!isTauriRuntime()) {
+        const appUpdate = await ipcGetAppUpdateStatus();
+        set({ appUpdateStatus: appUpdate, hydrated: true });
+        return;
+      }
+      try {
+        // Hydrate each resource independently so one failing IPC call cannot leave
+        // the whole UI stuck on a blank screen.
+        const settled = await Promise.allSettled([
+          ipcGetRuntimeStatus(),
+          ipcGetSettings(),
+          ipcGetUiState(),
+          ipcListProfiles(),
+          ipcGetOverrides(),
+          ipcGetGeodataStatus(),
+          ipcGetCoreUpdateStatus(),
+          ipcGetAppUpdateStatus(),
+          ipcGetRecentLogs(500),
+        ]);
+        const pick = <T>(result: PromiseSettledResult<T>): T | null =>
+          result.status === "fulfilled" ? result.value : null;
+        const status = pick(settled[0]);
+        const settings = pick(settled[1]);
+        const uiState = pick(settled[2]);
+        const profiles = pick(settled[3]);
+        const overrides = pick(settled[4]);
+        const geodata = pick(settled[5]);
+        const coreUpdate = pick(settled[6]);
+        const appUpdate = pick(settled[7]);
+        const storedLogs = pick(settled[8]);
+        const failed = settled.filter(
+          (result): result is PromiseRejectedResult => result.status === "rejected"
+        );
+        if (failed.length > 0) {
+          showErrorToast(get().pushToast, i18n.t("store.ui.loadBackendFailed"), failed[0].reason);
+        }
+        if (uiState) {
+          set({
+            theme: VALID_THEMES.has(uiState.theme) ? uiState.theme : get().theme,
+            language:
+              uiState.language && VALID_LANGUAGES.has(uiState.language)
+                ? uiState.language
+                : get().language,
+            sidebarCollapsed: uiState.sidebarCollapsed,
+            activePage: VALID_PAGES.has(uiState.activePage) ? uiState.activePage : get().activePage,
+          });
+          try {
+            window.localStorage.setItem(UI_STATE_STORAGE_KEY, JSON.stringify(uiState));
+          } catch {
+            // Ignore storage errors
+          }
+        }
+        if (settings) {
+          set({
+            mixedPort: settings.mixedPort,
+            allowLan: settings.allowLan,
+            ipv6: settings.ipv6 ?? false,
+            desiredMode: settings.mode,
+            tunEnabled: settings.tunEnabled,
+            leakProtectionEnabled: settings.leakProtectionEnabled,
+            leakProtectionStrict: settings.leakProtectionStrict ?? false,
+            controllerPort: settings.controllerPort,
+            bypassList: settings.bypassList,
+            autostart: settings.autostart,
+            silentStart: settings.silentStart,
+            traySpeed: settings.traySpeed ?? true,
+            findProcessMode: settings.findProcessMode ?? "strict",
+            activeProfileId:
+              settings.composition?.sources[0]?.profileId ?? settings.activeProfileId ?? "",
+            composition:
+              settings.composition && settings.composition.sources.length > 0
+                ? settings.composition
+                : settings.activeProfileId
+                  ? { sources: [{ profileId: settings.activeProfileId, mode: "full" }] }
+                  : { sources: [] },
+            autoTestOnStartup: settings.autoTestOnStartup ?? true,
+            autoTestOnEnter: settings.autoTestOnEnter ?? true,
+            autoTestIntervalMin: settings.autoTestIntervalMin ?? 60,
+            autoUpdateSubscriptions: settings.autoUpdateSubscriptions ?? true,
+            subscriptionUpdateIntervalHours: settings.subscriptionUpdateIntervalHours ?? 12,
+            geodataAutoUpdate: settings.geodataAutoUpdate ?? true,
+            geodataUpdateIntervalHours: settings.geodataUpdateIntervalHours ?? 24,
+            coreAutoUpdate: settings.coreAutoUpdate ?? true,
+            coreUpdateIntervalHours: settings.coreUpdateIntervalHours ?? 24,
+            appAutoCheck: settings.appAutoCheck ?? true,
+            appAutoCheckIntervalHours: settings.appAutoCheckIntervalHours ?? 24,
+            logRetentionDays: settings.logRetentionDays ?? 7,
+            coreLogLevel: settings.coreLogLevel ?? "warning",
+            autoSelectFastest: settings.autoSelectFastest ?? false,
+            tunDnsPolicy: settings.tunDnsPolicy ?? "leak_safe",
+            tunDnsNameservers:
+              settings.tunDnsNameservers ?? "https://1.1.1.1/dns-query, https://8.8.8.8/dns-query",
+          });
+        }
+        // Apply runtime status AFTER settings so observed OS/core state wins over persisted intent
+        if (status) get().applyRuntimeStatus(status);
+        if (profiles) set({ profiles });
+        if (overrides) get().hydrateOverrides(overrides);
+        if (geodata) set({ geodataStatus: geodata });
+        if (coreUpdate) set({ coreUpdateStatus: coreUpdate });
+        if (appUpdate) set({ appUpdateStatus: appUpdate });
+        if (storedLogs?.length) {
+          set((s) => {
+            const liveKeys = new Set(s.logs.map(logDeduplicationKey));
+            const older = storedLogs
+              .slice()
+              .reverse()
+              .map(logEntryFromRecord)
+              .filter((entry) => !liveKeys.has(logDeduplicationKey(entry)));
+            return { logs: [...s.logs, ...older].slice(0, 500) };
+          });
+        }
+        if (get().coreRunning) {
+          void get().syncMihomoData();
+        }
+        void get().refreshCompositionDiagnostics();
+      } catch (err) {
+        showErrorToast(get().pushToast, i18n.t("store.ui.loadBackendFailed"), err);
+      } finally {
+        set({ hydrated: true });
+      }
+    },
+    setActivePage: (activePage) => {
+      set({ activePage });
+      persistUiState({ activePage });
+    },
+    openSettingsSection: (section) => {
+      set({ settingsSectionFocus: section });
+      get().setActivePage("settings");
+    },
+    clearSettingsSectionFocus: () => set({ settingsSectionFocus: null }),
+    toggleSidebar: () => {
+      const next = !get().sidebarCollapsed;
+      set({ sidebarCollapsed: next });
+      persistUiState({ sidebarCollapsed: next });
+    },
+    setCommandOpen: (commandOpen) => set({ commandOpen }),
+    setTheme: (theme) => {
+      set({ theme });
+      persistUiState({ theme });
+    },
+    setLanguage: (language) => {
+      set({ language, policyLastApplyDiagnostics: null });
+      persistUiState({ language });
+      // Flush the language patch before refetching the workspace so Rust-localized
+      // diagnostics & migration report are generated in the new language.
+      if (get().policyWorkspace) {
+        void flushUiStatePatch({ language }).then(() => get().loadPolicyWorkspace());
+      }
+    },
+    pushToast: (toast) => {
+      const id = createUniqueId("toast");
+      set((s) => ({ toasts: [...s.toasts.slice(-3), { ...toast, id }] }));
+      window.setTimeout(() => {
+        get().dismissToast(id);
+      }, 3000);
+    },
+    dismissToast: (id) => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    },
+  };
+};
