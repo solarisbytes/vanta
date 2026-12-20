@@ -754,6 +754,8 @@ export interface BackupConfig {
   lastRestoreSnapshotAt: number;
   lastRestoreChannelId: string;
   platformHints: BackupPlatformHints;
+  /** Whether this build has a built-in Google Drive OAuth client. */
+  gdriveBuiltinClient: boolean;
 }
 
 export interface BackupChannelPatch {

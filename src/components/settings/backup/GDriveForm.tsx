@@ -13,18 +13,20 @@ export function GDriveForm({
   secret,
   onSecretChange,
   savedSecretMatchesBackend,
+  builtinClientAvailable = true,
 }: {
   backend: GDriveBackend;
   onChange: (next: GDriveBackend) => void;
   secret: string;
   onSecretChange: (value: string) => void;
   savedSecretMatchesBackend: boolean;
+  builtinClientAvailable?: boolean;
 }) {
   const { t } = useTranslation();
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [clientSecret, setClientSecret] = useState("");
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(!builtinClientAvailable);
 
   const clientId = backend.clientId ?? "";
   const authorized = savedSecretMatchesBackend || secret.trim().length > 0;
@@ -34,6 +36,11 @@ export function GDriveForm({
     if (signingIn) return;
     const trimmedClientId = clientId.trim();
     const trimmedClientSecret = clientSecret.trim();
+    if (!builtinClientAvailable && !trimmedClientId) {
+      setShowAdvanced(true);
+      setAuthError(t("settings.backup.connection.gdrive.clientIdMissingNoBuiltin"));
+      return;
+    }
     if (trimmedClientId && !trimmedClientSecret) {
       setAuthError(t("settings.backup.connection.gdrive.clientSecretRequired"));
       return;
@@ -93,6 +100,12 @@ export function GDriveForm({
         </Button>
       </div>
 
+      {!builtinClientAvailable && !clientId.trim() && !connected && (
+        <InlineAlert variant="info">
+          {t("settings.backup.connection.gdrive.builtinUnavailable")}
+        </InlineAlert>
+      )}
+
       {authError && <InlineAlert variant="error">{authError}</InlineAlert>}
 
       <FormField
@@ -122,7 +135,11 @@ export function GDriveForm({
         <div className="space-y-3">
           <FormField
             label={t("settings.backup.connection.gdrive.clientIdLabel")}
-            hint={t("settings.backup.connection.gdrive.clientIdHint")}
+            hint={
+              builtinClientAvailable
+                ? t("settings.backup.connection.gdrive.clientIdHint")
+                : t("settings.backup.connection.gdrive.clientIdHintNoBuiltin")
+            }
           >
             <Input
               aria-label={t("settings.backup.connection.gdrive.clientIdAriaLabel")}

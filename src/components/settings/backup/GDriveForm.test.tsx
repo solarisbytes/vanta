@@ -12,7 +12,13 @@ vi.mock("@/services/tauri", async (importOriginal) => {
   return { ...actual, signInGoogleDrive };
 });
 
-function Harness({ onSecret }: { onSecret?: (value: string) => void }) {
+function Harness({
+  onSecret,
+  builtinClientAvailable,
+}: {
+  onSecret?: (value: string) => void;
+  builtinClientAvailable?: boolean;
+}) {
   const [backend, setBackend] = useState<BackupBackendConfig>({
     kind: "gdrive",
     folderId: "",
@@ -31,6 +37,7 @@ function Harness({ onSecret }: { onSecret?: (value: string) => void }) {
         onSecret?.(value);
       }}
       savedSecretMatchesBackend={false}
+      builtinClientAvailable={builtinClientAvailable}
     />
   );
 }
@@ -110,5 +117,18 @@ describe("GDriveForm", () => {
       expect(screen.getByRole("alert").textContent).toContain("已取消 Google 账号授权");
     });
     expect(screen.getByRole("button", { name: "连接 Google 账号" })).toBeTruthy();
+  });
+
+  it("reveals the custom client fields when the build has no built-in client", async () => {
+    const user = userEvent.setup();
+    render(<Harness builtinClientAvailable={false} />);
+
+    expect(screen.getByLabelText("Google OAuth Client ID")).toBeTruthy();
+    expect(screen.getByText(/Google Cloud Console/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "连接 Google 账号" }));
+
+    expect(signInGoogleDrive).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("OAuth Client ID");
   });
 });

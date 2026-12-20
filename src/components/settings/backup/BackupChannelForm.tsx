@@ -149,6 +149,7 @@ export const BackupChannelForm = forwardRef<
           secret={secret}
           onSecretChange={setSecret}
           savedSecretMatchesBackend={savedSecretMatchesBackend}
+          builtinClientAvailable={config.config?.gdriveBuiltinClient ?? true}
         />
       )}
 

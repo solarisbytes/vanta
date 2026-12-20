@@ -676,6 +676,9 @@ pub fn to_view(config: &BackupConfig) -> BackupConfigView {
         last_restore_snapshot_at: config.last_restore_snapshot_at,
         last_restore_channel_id: config.last_restore_channel_id.clone(),
         platform_hints: platform_hints(),
+        gdrive_builtin_client: !crate::core::backup::gdrive::default_client_id()
+            .trim()
+            .is_empty(),
     }
 }
 

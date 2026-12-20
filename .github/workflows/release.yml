@@ -94,6 +94,16 @@ jobs:
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY_PASSWORD is empty; make sure the signing key has no password."
           fi
 
+      - name: Check Google Drive OAuth client
+        shell: bash
+        env:
+          VANTA_GDRIVE_CLIENT_ID: ${{ secrets.VANTA_GDRIVE_CLIENT_ID }}
+          VANTA_GDRIVE_CLIENT_SECRET: ${{ secrets.VANTA_GDRIVE_CLIENT_SECRET }}
+        run: |
+          if [ -z "$VANTA_GDRIVE_CLIENT_ID" ] || [ -z "$VANTA_GDRIVE_CLIENT_SECRET" ]; then
+            echo "::warning::VANTA_GDRIVE_CLIENT_ID / VANTA_GDRIVE_CLIENT_SECRET are not configured; the bundle will ship without a built-in Google Drive client and users must supply their own."
+          fi
+
       - name: Prepare Mihomo sidecar
         uses: ./.github/actions/prepare-mihomo
 
@@ -103,6 +113,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VANTA_GDRIVE_CLIENT_ID: ${{ secrets.VANTA_GDRIVE_CLIENT_ID }}
+          VANTA_GDRIVE_CLIENT_SECRET: ${{ secrets.VANTA_GDRIVE_CLIENT_SECRET }}
         with:
           tagName: ${{ github.event.inputs.tag || github.ref_name }}
           releaseName: Vanta ${{ github.event.inputs.tag || github.ref_name }}

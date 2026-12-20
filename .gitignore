@@ -19,6 +19,9 @@ src-tauri/binaries/*
 # Local updater signing keys (configure these as GitHub Actions secrets)
 .tauri/
 
+# Google OAuth desktop client downloads (configure as GitHub Actions secrets)
+client_secret*.json
+
 # macOS
 .DS_Store
 

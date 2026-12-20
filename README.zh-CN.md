@@ -45,7 +45,7 @@ pnpm install:local
 
 - 应用内更新位于 **设置 → 软件更新**，校验签名的 `latest.json`；内核更新校验签名的 `core-manifest.json`。
 - Geo 数据库（`geoip.metadb`、`geosite.dat`，按需 `ASN.mmdb`）不随包发布，内核连接后通过本地代理按需下载。
-- Google Drive 备份使用 OAuth 2.0 PKCE 与内置桌面客户端（构建时可用 `VANTA_GDRIVE_CLIENT_ID` / `VANTA_GDRIVE_CLIENT_SECRET` 注入，或在渠道高级选项中填写自备客户端）；密钥保存在系统钥匙串。
+- Google Drive 备份使用 OAuth 2.0 PKCE 与内置桌面客户端（构建时通过 `VANTA_GDRIVE_CLIENT_ID` / `VANTA_GDRIVE_CLIENT_SECRET` 注入，发布流程已接入仓库 Secrets；也可在渠道高级选项中填写自备客户端）；密钥保存在系统钥匙串。
 
 ## 定位与合规
 

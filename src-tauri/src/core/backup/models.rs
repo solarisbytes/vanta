@@ -33,6 +33,8 @@ pub struct BackupConfigView {
     pub last_restore_snapshot_at: i64,
     pub last_restore_channel_id: String,
     pub platform_hints: PlatformHints,
+    /// Whether this build has a built-in Google Drive OAuth client baked in.
+    pub gdrive_builtin_client: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

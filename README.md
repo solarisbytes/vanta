@@ -45,7 +45,7 @@ Release packages are unsigned. On macOS allow the app under **System Settings â†
 
 - In-app updates live under **Settings â†’ Software update** and verify the signed `latest.json`; core updates verify the signed `core-manifest.json`.
 - Geo databases (`geoip.metadb`, `geosite.dat`, optional `ASN.mmdb`) are not bundled; they download through the local proxy after the core connects.
-- Google Drive backups use OAuth 2.0 PKCE with a built-in desktop client (override with `VANTA_GDRIVE_CLIENT_ID` / `VANTA_GDRIVE_CLIENT_SECRET` at build time, or your own client in the channel's advanced options); secrets are stored in the OS keychain.
+- Google Drive backups use OAuth 2.0 PKCE with a built-in desktop client (injected at build time via `VANTA_GDRIVE_CLIENT_ID` / `VANTA_GDRIVE_CLIENT_SECRET`, wired to repository secrets in the release workflow, or your own client in the channel's advanced options); secrets are stored in the OS keychain.
 
 ## Scope & Compliance
 

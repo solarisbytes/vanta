@@ -42,14 +42,15 @@ impl Default for GDriveEndpoints {
 }
 
 /// Built-in OAuth desktop client, baked in at compile time when provided
-/// (`VANTA_GDRIVE_CLIENT_ID` / `VANTA_GDRIVE_CLIENT_SECRET`). Users can always
-/// supply their own desktop-app client in the channel form instead.
+/// (`VANTA_GDRIVE_CLIENT_ID` / `VANTA_GDRIVE_CLIENT_SECRET`, forwarded by
+/// `build.rs`). Users can always supply their own desktop-app client in the
+/// channel form instead.
 pub fn default_client_id() -> &'static str {
-    option_env!("VANTA_GDRIVE_CLIENT_ID").unwrap_or("")
+    env!("VANTA_GDRIVE_CLIENT_ID")
 }
 
 pub fn default_client_secret() -> &'static str {
-    option_env!("VANTA_GDRIVE_CLIENT_SECRET").unwrap_or("")
+    env!("VANTA_GDRIVE_CLIENT_SECRET")
 }
 
 /// Credential blob stored in the channel secret slot (OS keyring when available).
