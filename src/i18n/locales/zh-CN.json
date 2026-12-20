@@ -627,7 +627,7 @@
           "signInHint": "将打开浏览器完成 Google 账号授权，仅可访问本应用创建的备份文件。",
           "folderIdLabel": "备份目录 ID",
           "folderIdPlaceholder": "留空使用默认的 Vanta Backup 目录",
-          "folderIdHint": "可从 Google Drive 文件夹网址中复制；留空时自动在「我的云端硬盘」创建 Vanta Backup 文件夹。自定义目录需对本应用可见（仅申请 drive.file 权限）。",
+          "folderIdHint": "留空时自动在「我的云端硬盘」创建 Vanta Backup 文件夹。本应用仅申请 drive.file 权限，只能访问自己创建的目录；手动在 Google Drive 网页创建的目录即使粘贴 ID 也无法访问。",
           "folderIdAriaLabel": "Google Drive 备份目录 ID",
           "advanced": "高级选项",
           "clientIdLabel": "OAuth Client ID",

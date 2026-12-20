@@ -627,7 +627,7 @@
           "signInHint": "Your browser will open to authorize Google; only files created by this app are accessible.",
           "folderIdLabel": "Backup folder ID",
           "folderIdPlaceholder": "Leave blank to use the default Vanta Backup folder",
-          "folderIdHint": "Copy it from the folder URL in Google Drive; leave blank to create a Vanta Backup folder in My Drive automatically. A custom folder must be visible to this app (drive.file scope only).",
+          "folderIdHint": "Leave blank to create the Vanta Backup folder in My Drive automatically. This app only requests the drive.file scope, so it can only access folders it created itself; a folder created manually in the Google Drive web UI is inaccessible even if you paste its ID.",
           "folderIdAriaLabel": "Google Drive backup folder ID",
           "advanced": "Advanced",
           "clientIdLabel": "OAuth Client ID",

@@ -301,6 +301,7 @@ impl GDriveStore {
     /// `Vanta Backup` folder in My Drive (created on first use).
     async fn ensure_folder(&self) -> Result<String, String> {
         if !self.folder_id.is_empty() {
+            self.verify_folder().await?;
             return Ok(self.folder_id.clone());
         }
         if let Some(cached) = lock_cache(&self.folder_cache).clone() {
@@ -349,6 +350,29 @@ impl GDriveStore {
         }
         self.remember_folder(&created.id);
         Ok(created.id)
+    }
+
+    /// Confirm a configured folder is actually reachable by this app. With the
+    /// `drive.file` scope only app-created folders are visible, so an id copied
+    /// from the Drive web UI usually 404s here; report that clearly instead of
+    /// failing later during upload.
+    async fn verify_folder(&self) -> Result<(), String> {
+        let url = format!(
+            "{}/{}?fields=id&supportsAllDrives=true",
+            self.endpoints.drive_api, self.folder_id
+        );
+        let response = self
+            .send_authorized(Method::GET, &url, None, None, &[])
+            .await?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Err(t!("backup.gdrive.folderNotAccessible"));
+        }
+        if !status.is_success() {
+            let action = t!("backup.gdrive.resolvingFolder");
+            return Err(response_error(response, &action).await);
+        }
+        Ok(())
     }
 
     fn remember_folder(&self, id: &str) {
@@ -1306,6 +1330,16 @@ mod tests {
                 serde_json::json!({ "error": { "message": "File not found" } }),
             );
         }
+        if request.method == "GET" && path.starts_with("/drive/v3/files/") {
+            let id = path.trim_start_matches("/drive/v3/files/");
+            if let Some(file) = guard.files.iter().find(|file| file.id == id) {
+                return json_response("200 OK", file_json(file));
+            }
+            return json_response(
+                "404 Not Found",
+                serde_json::json!({ "error": { "message": "File not found" } }),
+            );
+        }
         if request.method == "DELETE" && path.starts_with("/drive/v3/files/") {
             let id = path.trim_start_matches("/drive/v3/files/");
             let before = guard.files.len();
@@ -1326,6 +1360,16 @@ mod tests {
             "404 Not Found",
             serde_json::json!({ "error": { "message": "Unknown route" } }),
         )
+    }
+
+    #[tokio::test]
+    async fn custom_folder_not_reachable_returns_clear_error() {
+        let fake = FakeDrive::start().await;
+        let store = GDriveStore::new("folder-not-mine", "test-client", "", "rt-missing")
+            .unwrap()
+            .with_endpoints(fake.endpoints());
+        let err = store.probe().await.unwrap_err();
+        assert!(err.contains("备份目录"), "unexpected error: {err}");
     }
 
     #[tokio::test]
