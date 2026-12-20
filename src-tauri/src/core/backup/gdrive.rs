@@ -18,6 +18,7 @@ pub(crate) const SCOPES: &str = "openid email https://www.googleapis.com/auth/dr
 
 const DRIVE_API: &str = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD_API: &str = "https://www.googleapis.com/upload/drive/v3/files";
+const FOLDER_MIME_TYPE: &str = "application/vnd.google-apps.folder";
 const DEFAULT_FOLDER_NAME: &str = "Vanta Backup";
 const FOLDER_MARKER_KEY: &str = "vantaBackup";
 const MAX_LIST_PAGES: usize = 50;
@@ -151,6 +152,8 @@ struct FileResource {
     size: Option<String>,
     #[serde(default)]
     modified_time: Option<String>,
+    #[serde(rename = "mimeType", default)]
+    mime_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -301,7 +304,11 @@ impl GDriveStore {
     /// `Vanta Backup` folder in My Drive (created on first use).
     async fn ensure_folder(&self) -> Result<String, String> {
         if !self.folder_id.is_empty() {
+            if let Some(cached) = lock_cache(&self.folder_cache).clone() {
+                return Ok(cached);
+            }
             self.verify_folder().await?;
+            self.remember_folder(&self.folder_id);
             return Ok(self.folder_id.clone());
         }
         if let Some(cached) = lock_cache(&self.folder_cache).clone() {
@@ -358,7 +365,7 @@ impl GDriveStore {
     /// failing later during upload.
     async fn verify_folder(&self) -> Result<(), String> {
         let url = format!(
-            "{}/{}?fields=id&supportsAllDrives=true",
+            "{}/{}?fields=id,mimeType&supportsAllDrives=true",
             self.endpoints.drive_api, self.folder_id
         );
         let response = self
@@ -371,6 +378,17 @@ impl GDriveStore {
         if !status.is_success() {
             let action = t!("backup.gdrive.resolvingFolder");
             return Err(response_error(response, &action).await);
+        }
+        let body = response
+            .text()
+            .await
+            .map_err(|e| t!("backup.gdrive.connectFailed", e = e))?;
+        let folder: FileResource =
+            serde_json::from_str(&body).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
+        if let Some(mime_type) = folder.mime_type.as_deref() {
+            if mime_type != FOLDER_MIME_TYPE {
+                return Err(t!("backup.gdrive.folderNotAFolder"));
+            }
         }
         Ok(())
     }
@@ -892,6 +910,7 @@ mod tests {
         next_upload: u32,
         pending_uploads: HashMap<String, PendingUpload>,
         extra_headers: Vec<(String, String)>,
+        file_get_requests: u32,
     }
 
     struct PendingUpload {
@@ -904,6 +923,7 @@ mod tests {
         name: String,
         parents: String,
         bytes: Vec<u8>,
+        mime_type: String,
     }
 
     struct FakeDrive {
@@ -1053,6 +1073,7 @@ mod tests {
             "name": file.name,
             "size": file.bytes.len().to_string(),
             "modifiedTime": "2026-01-01T00:00:00Z",
+            "mimeType": file.mime_type,
         })
     }
 
@@ -1125,11 +1146,16 @@ mod tests {
             .and_then(|value| value.as_str())
             .unwrap_or("")
             .to_string();
+        let mime_type = metadata["mimeType"]
+            .as_str()
+            .unwrap_or("application/octet-stream")
+            .to_string();
         state.files.push(FakeFile {
             id: id.clone(),
             name,
             parents,
             bytes,
+            mime_type,
         });
         id
     }
@@ -1331,6 +1357,7 @@ mod tests {
             );
         }
         if request.method == "GET" && path.starts_with("/drive/v3/files/") {
+            guard.file_get_requests += 1;
             let id = path.trim_start_matches("/drive/v3/files/");
             if let Some(file) = guard.files.iter().find(|file| file.id == id) {
                 return json_response("200 OK", file_json(file));
@@ -1373,6 +1400,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn custom_folder_pointing_at_file_is_rejected() {
+        let fake = FakeDrive::start().await;
+        {
+            let mut state = fake.state.lock().unwrap();
+            state.files.push(FakeFile {
+                id: "a-file".to_string(),
+                name: "notes.txt".to_string(),
+                parents: String::new(),
+                bytes: b"hi".to_vec(),
+                mime_type: "text/plain".to_string(),
+            });
+        }
+        let store = GDriveStore::new("a-file", "test-client", "", "rt-file")
+            .unwrap()
+            .with_endpoints(fake.endpoints());
+        let err = store.probe().await.unwrap_err();
+        assert!(err.contains("不是文件夹"), "unexpected error: {err}");
+    }
+
+    #[tokio::test]
+    async fn custom_folder_is_verified_once_and_used() {
+        let fake = FakeDrive::start().await;
+        {
+            let mut state = fake.state.lock().unwrap();
+            state.files.push(FakeFile {
+                id: "my-folder".to_string(),
+                name: "My Backup".to_string(),
+                parents: String::new(),
+                bytes: Vec::new(),
+                mime_type: "application/vnd.google-apps.folder".to_string(),
+            });
+        }
+        let store = GDriveStore::new("my-folder", "test-client", "", "rt-custom")
+            .unwrap()
+            .with_endpoints(fake.endpoints());
+        store.probe().await.unwrap();
+        store.list().await.unwrap();
+        store.put("snapshot.json", b"payload").await.unwrap();
+
+        let state = fake.state.lock().unwrap();
+        assert_eq!(state.file_get_requests, 1);
+        assert!(state
+            .files
+            .iter()
+            .any(|file| file.name == "snapshot.json" && file.parents == "my-folder"));
+    }
+
+    #[tokio::test]
     async fn store_round_trip_against_fake_drive() {
         let fake = FakeDrive::start().await;
         let store = fake.store("rt-roundtrip");
@@ -1408,6 +1483,7 @@ mod tests {
                 name: name.to_string(),
                 parents: folder,
                 bytes: b"dup".to_vec(),
+                mime_type: "application/json".to_string(),
             });
         }
         assert_eq!(store.list().await.unwrap(), vec![name.to_string()]);

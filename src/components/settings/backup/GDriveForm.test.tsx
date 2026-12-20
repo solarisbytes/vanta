@@ -131,4 +131,28 @@ describe("GDriveForm", () => {
     expect(signInGoogleDrive).not.toHaveBeenCalled();
     expect(screen.getByRole("alert").textContent).toContain("OAuth Client ID");
   });
+
+  it("reveals the custom client fields when the flag flips after mount", () => {
+    const backend: BackupBackendConfig = {
+      kind: "gdrive",
+      folderId: "",
+      accountEmail: "",
+      clientId: "",
+    };
+    const renderForm = (builtinClientAvailable: boolean) => (
+      <GDriveForm
+        backend={backend}
+        onChange={() => {}}
+        secret=""
+        onSecretChange={() => {}}
+        savedSecretMatchesBackend={false}
+        builtinClientAvailable={builtinClientAvailable}
+      />
+    );
+    const { rerender } = render(renderForm(true));
+    expect(screen.queryByLabelText("Google OAuth Client ID")).toBeNull();
+
+    rerender(renderForm(false));
+    expect(screen.getByLabelText("Google OAuth Client ID")).toBeTruthy();
+  });
 });

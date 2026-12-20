@@ -31,3 +31,4 @@
 
 - 应用更新与内核清单均使用 minisign 签名校验，私钥不会进入仓库。
 - 发布产物附带 `SHA256SUMS`，可自行校验下载完整性。
+- 内置的 Google Drive OAuth 客户端（`VANTA_GDRIVE_CLIENT_ID` / `VANTA_GDRIVE_CLIENT_SECRET`，经 GitHub Actions Secrets 注入）按 OAuth 已安装应用规范视为可公开的客户端凭据，会随安装包分发；若被滥用，创建新的 OAuth 客户端并更新仓库 Secrets 后重新发布即可轮换。

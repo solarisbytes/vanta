@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button, FormField, Icon, InlineAlert, Input, TextButton } from "@/components/ui";
@@ -27,6 +27,13 @@ export function GDriveForm({
   const [authError, setAuthError] = useState<string | null>(null);
   const [clientSecret, setClientSecret] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(!builtinClientAvailable);
+
+  // The config may load after this form mounts (BackupChannelForm defaults the
+  // flag to true while loading), so reveal the fields once we learn there is no
+  // built-in client.
+  useEffect(() => {
+    if (!builtinClientAvailable) setShowAdvanced(true);
+  }, [builtinClientAvailable]);
 
   const clientId = backend.clientId ?? "";
   const authorized = savedSecretMatchesBackend || secret.trim().length > 0;
