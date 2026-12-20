@@ -133,26 +133,10 @@ describe("GDriveForm", () => {
   });
 
   it("reveals the custom client fields when the flag flips after mount", () => {
-    const backend: BackupBackendConfig = {
-      kind: "gdrive",
-      folderId: "",
-      accountEmail: "",
-      clientId: "",
-    };
-    const renderForm = (builtinClientAvailable: boolean) => (
-      <GDriveForm
-        backend={backend}
-        onChange={() => {}}
-        secret=""
-        onSecretChange={() => {}}
-        savedSecretMatchesBackend={false}
-        builtinClientAvailable={builtinClientAvailable}
-      />
-    );
-    const { rerender } = render(renderForm(true));
+    const { rerender } = render(<Harness builtinClientAvailable />);
     expect(screen.queryByLabelText("Google OAuth Client ID")).toBeNull();
 
-    rerender(renderForm(false));
+    rerender(<Harness builtinClientAvailable={false} />);
     expect(screen.getByLabelText("Google OAuth Client ID")).toBeTruthy();
   });
 });

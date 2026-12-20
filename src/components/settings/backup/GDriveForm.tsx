@@ -35,9 +35,15 @@ export function GDriveForm({
     if (!builtinClientAvailable) setShowAdvanced(true);
   }, [builtinClientAvailable]);
 
-  const clientId = backend.clientId ?? "";
+  let clientId = backend.clientId ?? "";
   const authorized = savedSecretMatchesBackend || secret.trim().length > 0;
   const connected = Boolean(backend.accountEmail.trim()) && authorized;
+  const showBuiltinUnavailable = !builtinClientAvailable && !clientId.trim() && !connected;
+
+  let clientIdHint = t("settings.backup.connection.gdrive.clientIdHintNoBuiltin");
+  if (builtinClientAvailable) {
+    clientIdHint = t("settings.backup.connection.gdrive.clientIdHint");
+  }
 
   const handleSignIn = async () => {
     if (signingIn) return;
@@ -107,7 +113,7 @@ export function GDriveForm({
         </Button>
       </div>
 
-      {!builtinClientAvailable && !clientId.trim() && !connected && (
+      {showBuiltinUnavailable && (
         <InlineAlert variant="info">
           {t("settings.backup.connection.gdrive.builtinUnavailable")}
         </InlineAlert>
@@ -142,11 +148,7 @@ export function GDriveForm({
         <div className="space-y-3">
           <FormField
             label={t("settings.backup.connection.gdrive.clientIdLabel")}
-            hint={
-              builtinClientAvailable
-                ? t("settings.backup.connection.gdrive.clientIdHint")
-                : t("settings.backup.connection.gdrive.clientIdHintNoBuiltin")
-            }
+            hint={clientIdHint}
           >
             <Input
               aria-label={t("settings.backup.connection.gdrive.clientIdAriaLabel")}

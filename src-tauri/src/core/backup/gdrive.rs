@@ -303,21 +303,19 @@ impl GDriveStore {
     /// Resolve the target folder: the configured folder id, or the app-marked
     /// `Vanta Backup` folder in My Drive (created on first use).
     async fn ensure_folder(&self) -> Result<String, String> {
+        if let Some(cached) = lock_cache(&self.folder_cache).clone() {
+            return Ok(cached);
+        }
         if !self.folder_id.is_empty() {
-            if let Some(cached) = lock_cache(&self.folder_cache).clone() {
-                return Ok(cached);
-            }
             self.verify_folder().await?;
             self.remember_folder(&self.folder_id);
             return Ok(self.folder_id.clone());
         }
-        if let Some(cached) = lock_cache(&self.folder_cache).clone() {
-            return Ok(cached);
-        }
         let action = t!("backup.gdrive.resolvingFolder");
         let query = format!(
-            "name = '{}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false and appProperties has {{ key='{}' and value='true' }}",
+            "name = '{}' and mimeType = '{}' and trashed = false and appProperties has {{ key='{}' and value='true' }}",
             escape_query(DEFAULT_FOLDER_NAME),
+            FOLDER_MIME_TYPE,
             FOLDER_MARKER_KEY
         );
         let files = self.list_all_files(&query).await?;
@@ -327,7 +325,7 @@ impl GDriveStore {
         }
         let metadata = serde_json::json!({
             "name": DEFAULT_FOLDER_NAME,
-            "mimeType": "application/vnd.google-apps.folder",
+            "mimeType": FOLDER_MIME_TYPE,
             "appProperties": { FOLDER_MARKER_KEY: "true" },
         });
         let url = format!(
@@ -385,10 +383,12 @@ impl GDriveStore {
             .map_err(|e| t!("backup.gdrive.connectFailed", e = e))?;
         let folder: FileResource =
             serde_json::from_str(&body).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
-        if let Some(mime_type) = folder.mime_type.as_deref() {
-            if mime_type != FOLDER_MIME_TYPE {
-                return Err(t!("backup.gdrive.folderNotAFolder"));
-            }
+        if folder
+            .mime_type
+            .as_deref()
+            .is_some_and(|mime_type| mime_type != FOLDER_MIME_TYPE)
+        {
+            return Err(t!("backup.gdrive.folderNotAFolder"));
         }
         Ok(())
     }

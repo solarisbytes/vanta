@@ -113,10 +113,12 @@ pub async fn sign_in(
     }
     let token: AuthTokenResponse =
         serde_json::from_str(&body).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
-    if let Some(scope) = token.scope.as_deref() {
-        if !scope_grants_drive(scope) {
-            return Err(t!("backup.gdrive.driveScopeNotGranted"));
-        }
+    if token
+        .scope
+        .as_deref()
+        .is_some_and(|scope| !scope_grants_drive(scope))
+    {
+        return Err(t!("backup.gdrive.driveScopeNotGranted"));
     }
     let refresh_token = token
         .refresh_token
