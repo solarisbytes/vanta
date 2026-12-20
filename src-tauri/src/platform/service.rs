@@ -14,6 +14,15 @@ pub const SERVICE_PROTOCOL_VERSION: &str = "0.5.3";
 pub const INSTALLED_CORE_DIR: &str = "/Library/Application Support/Vanta/bin";
 pub const INSTALLED_CORE_PATH: &str = "/Library/Application Support/Vanta/bin/mihomo";
 
+/// Result of promoting a verified core binary to the root-owned service copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreReplaceOutcome {
+    /// The root copy now holds the verified binary.
+    Replaced,
+    /// The administrator prompt was dismissed; nothing on disk was changed.
+    Cancelled,
+}
+
 pub fn installed_core_path() -> std::path::PathBuf {
     std::path::PathBuf::from(INSTALLED_CORE_PATH)
 }
@@ -31,7 +40,7 @@ pub struct ServiceResponse {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{ServiceResponse, INSTALLED_CORE_DIR, INSTALLED_CORE_PATH};
+    use super::{CoreReplaceOutcome, ServiceResponse, INSTALLED_CORE_DIR, INSTALLED_CORE_PATH};
     use crate::t;
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
@@ -143,6 +152,60 @@ mod macos {
         }
     }
 
+    /// Replace the root-owned core the service executes with an already-verified
+    /// binary, keeping the previous one as `.prev`.
+    ///
+    /// This is the only privileged step of a core update: the daemon itself stays
+    /// installed and running, so no plist/socket churn is involved. `expected_sha`
+    /// is the signed manifest's `binarySha256`; the post-copy hash guard re-checks
+    /// the staged copy as root so a local process cannot swap it mid-copy.
+    pub fn replace_installed_core(
+        src_core: &Path,
+        expected_sha: &str,
+    ) -> Result<CoreReplaceOutcome, String> {
+        ensure_not_group_world_writable(src_core)?;
+        let shell_cmd = replace_installed_core_shell(src_core, expected_sha);
+        match run_privileged_shell_outcome(&shell_cmd)? {
+            PrivilegedOutcome::Ran => Ok(CoreReplaceOutcome::Replaced),
+            PrivilegedOutcome::Cancelled => Ok(CoreReplaceOutcome::Cancelled),
+        }
+    }
+
+    /// Privileged shell for `replace_installed_core`: copy to a root-owned temp name,
+    /// re-hash as root, keep the old binary as `.prev`, then atomically swap it in.
+    /// The daemon is intentionally left untouched.
+    fn replace_installed_core_shell(src_core: &Path, expected_sha: &str) -> String {
+        let src_q = shell_quote(&src_core.to_string_lossy());
+        let tmp = format!("{INSTALLED_CORE_PATH}.new");
+        let tmp_q = shell_quote(&tmp);
+        let core_guard = shell_hash_guard(&tmp, expected_sha, &t!("service.host.coreLabel"));
+        format!(
+            "mkdir -p '{INSTALLED_CORE_DIR}' && \
+             chown root:wheel '{INSTALLED_CORE_DIR}' && chmod 755 '{INSTALLED_CORE_DIR}' && \
+             rm -f {tmp_q} && cp {src_q} {tmp_q} && {core_guard} && \
+             (xattr -c {tmp_q} 2>/dev/null || true) && \
+             (codesign --force --sign - {tmp_q} 2>/dev/null || true) && \
+             chown root:wheel {tmp_q} && chmod 755 {tmp_q} && \
+             (cp -p '{INSTALLED_CORE_PATH}' '{INSTALLED_CORE_PATH}.prev' 2>/dev/null || true) && \
+             mv -f {tmp_q} '{INSTALLED_CORE_PATH}'"
+        )
+    }
+
+    /// Put the previous root-owned core back after a failed update.
+    pub fn rollback_installed_core() -> Result<(), String> {
+        let prev = format!("{INSTALLED_CORE_PATH}.prev");
+        if !Path::new(&prev).exists() {
+            return Ok(());
+        }
+        let prev_q = shell_quote(&prev);
+        let shell_cmd = format!(
+            "mv -f {prev_q} '{INSTALLED_CORE_PATH}' && \
+             chown root:wheel '{INSTALLED_CORE_PATH}' && \
+             chmod 755 '{INSTALLED_CORE_PATH}'"
+        );
+        run_privileged_shell(&shell_cmd)
+    }
+
     fn discover_or_build_service_binary() -> Result<PathBuf, String> {
         // Dev builds: always (re)build the helper first so a stale sibling binary
         // from an older checkout/protocol is never promoted to a root daemon.
@@ -212,6 +275,18 @@ mod macos {
     }
 
     fn run_privileged_shell(script: &str) -> Result<(), String> {
+        match run_privileged_shell_outcome(script)? {
+            PrivilegedOutcome::Ran => Ok(()),
+            PrivilegedOutcome::Cancelled => Err(t!("service.host.adminAuthorizationCancelled")),
+        }
+    }
+
+    enum PrivilegedOutcome {
+        Ran,
+        Cancelled,
+    }
+
+    fn run_privileged_shell_outcome(script: &str) -> Result<PrivilegedOutcome, String> {
         let escaped = script.replace('\\', "\\\\").replace('"', "\\\"");
         let apple_script = format!("do shell script \"{escaped}\" with administrator privileges");
         let output = Command::new("osascript")
@@ -221,11 +296,11 @@ mod macos {
             .map_err(|e| t!("service.host.macosAuthPromptFailed", e = e))?;
 
         if output.status.success() {
-            Ok(())
+            Ok(PrivilegedOutcome::Ran)
         } else {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             if stderr.contains("User canceled") || stderr.contains("-128") {
-                Err(t!("service.host.adminAuthorizationCancelled"))
+                Ok(PrivilegedOutcome::Cancelled)
             } else {
                 Err(if stderr.is_empty() {
                     t!("service.host.adminAuthorizationFailed")
@@ -395,7 +470,9 @@ mod macos {
              {core_cleanup} && \
              rm -f '{PLIST_PATH}' '{INSTALL_BIN_PATH}' \
                    '{SOCKET_PATH}' \
-                   '{POLICY_PATH}' '{INSTALLED_CORE_PATH}' '{INSTALL_DIR}/runtime.yaml' && \
+                   '{POLICY_PATH}' '{INSTALLED_CORE_PATH}' \
+                   '{INSTALLED_CORE_PATH}.prev' '{INSTALLED_CORE_PATH}.new' \
+                   '{INSTALL_DIR}/runtime.yaml' && \
              rm -rf '{INSTALL_DIR}/data' && \
              (rmdir '{INSTALLED_CORE_DIR}' 2>/dev/null || true)"
         );
@@ -431,6 +508,24 @@ mod macos {
             assert!(script.contains(&format!("/usr/bin/pgrep -f '^{INSTALLED_CORE_PATH}'")));
             assert!(script.contains("then"));
             assert!(script.contains("pkill -KILL"));
+        }
+
+        #[test]
+        fn replace_installed_core_swaps_atomically_without_touching_the_daemon() {
+            let script = replace_installed_core_shell(Path::new("/tmp/staged-core"), "abc123");
+            // Verified as root after the copy, then swapped in by rename.
+            assert!(script.contains("/tmp/staged-core"));
+            assert!(script.contains(&format!("{INSTALLED_CORE_PATH}.new")));
+            assert!(script.contains(&format!("'{}'", INSTALLED_CORE_PATH)));
+            assert!(script.contains(&format!("{INSTALLED_CORE_PATH}.prev")));
+            assert!(script.contains("= 'abc123'"));
+            assert!(script.contains(&format!(
+                "mv -f '{INSTALLED_CORE_PATH}.new' '{INSTALLED_CORE_PATH}'"
+            )));
+            assert!(script.contains("chown root:wheel"));
+            // A core-only update must not bounce the launchd daemon.
+            assert!(!script.contains("launchctl"));
+            assert!(!script.contains(&format!("rm -f '{}'", INSTALLED_CORE_PATH)));
         }
 
         #[cfg(unix)]
@@ -519,6 +614,32 @@ pub fn service_stop_mihomo() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         macos::service_stop_mihomo()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
+    }
+}
+
+pub fn replace_installed_core(
+    src_core: &Path,
+    expected_sha: &str,
+) -> Result<CoreReplaceOutcome, String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::replace_installed_core(src_core, expected_sha)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (src_core, expected_sha);
+        Err(t!("service.host.serviceModeNotImplemented"))
+    }
+}
+
+pub fn rollback_installed_core() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::rollback_installed_core()
     }
     #[cfg(not(target_os = "macos"))]
     {

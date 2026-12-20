@@ -354,6 +354,12 @@ pub struct CoreManager {
     startup_warnings: Mutex<Vec<StartupWarning>>,
     observed_mode_cache: Mutex<Option<(Instant, String)>>,
     service_core_cache: Mutex<Option<(Instant, bool)>>,
+    /// Promotes a verified core binary to the root-owned service copy. Injectable so
+    /// the update orchestration can be tested without an administrator prompt.
+    service_core_promoter:
+        Arc<dyn Fn(&Path, &str) -> Result<service::CoreReplaceOutcome, String> + Send + Sync>,
+    /// Restores the previous root-owned service copy after a failed update.
+    service_core_rollback: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
     service_log_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// True when the user explicitly stopped the core; suppresses auto-recovery.
     user_stopped: AtomicBool,
@@ -530,6 +536,8 @@ impl CoreManager {
             startup_warnings: Mutex::new(warnings),
             observed_mode_cache: Mutex::new(None),
             service_core_cache: Mutex::new(None),
+            service_core_promoter: Arc::new(service::replace_installed_core),
+            service_core_rollback: Arc::new(service::rollback_installed_core),
             service_log_task: Mutex::new(None),
             user_stopped: AtomicBool::new(false),
             shutdown_state: AtomicU8::new(SHUTDOWN_IDLE),
@@ -1067,16 +1075,18 @@ impl CoreManager {
     pub async fn core_update_status(&self) -> CoreUpdateStatus {
         let settings = self.settings.lock().await.clone();
         let state = core_updater::load_state(&self.paths.root);
-        let binary = self.binary_path.lock().await.clone();
+        let binary = self.effective_core_binary().await;
         let current_version = match &binary {
             Some(bin) => core_updater::probe_version_tag(bin).await,
             None => None,
         };
         let managed_path = self.paths.managed_binary_path();
+        let service_core_path = service::installed_core_path();
+        // Both the app-managed copy and the root-owned service copy are
+        // self-updated binaries; only the bundled sidecar is not.
         let managed = binary
             .as_ref()
-            .map(|path| path == &managed_path)
-            .unwrap_or(false);
+            .is_some_and(|path| path == &managed_path || path == &service_core_path);
         let update_available = match (&state.latest_version, &current_version) {
             (Some(latest), Some(current)) => core_updater::is_newer_version(latest, current),
             (Some(_), None) => true,
@@ -1217,35 +1227,145 @@ impl CoreManager {
         Ok(self.app_update_status().await)
     }
 
-    /// Check GitHub for a newer Mihomo release and install it.
-    ///
-    /// The new binary is staged and verified (`-v` + `-t`) before the running core is
-    /// stopped. It is installed under the app data dir (never into the signed app
-    /// bundle); when the core was running it is restarted, and rolled back on failure.
-    pub async fn update_core(&self, app: &AppHandle) -> Result<CoreUpdateStatus, String> {
-        let _guard = self.core_update_lock.lock().await;
-        if self.settings.lock().await.tun_enabled {
-            return Err(t!("core.manager.tunServiceCoreSync"));
+    /// The binary that actually runs for the current settings: TUN mode executes the
+    /// root-owned service copy, everything else the app-managed binary.
+    async fn effective_core_binary(&self) -> Option<PathBuf> {
+        self.effective_core_binary_at(&service::installed_core_path())
+            .await
+    }
+
+    async fn effective_core_binary_at(&self, service_core: &Path) -> Option<PathBuf> {
+        if self.settings.lock().await.tun_enabled && service_core.is_file() {
+            return Some(service_core.to_path_buf());
         }
+        self.discover_binary_if_missing().await
+    }
 
-        let old_bin = {
-            let mut guard = self.binary_path.lock().await;
-            if guard.is_none() {
-                *guard = discover_mihomo_binary(Some(&self.paths.root));
+    /// True when installing a core update also has to replace the root-owned copy the
+    /// service executes, which needs an administrator prompt. Only a TUN session runs
+    /// that copy; otherwise it is re-synced lazily when TUN is enabled again.
+    pub async fn service_core_sync_required(&self) -> bool {
+        if !self.settings.lock().await.tun_enabled {
+            return false;
+        }
+        tokio::task::spawn_blocking(service::is_service_installed)
+            .await
+            .unwrap_or(false)
+    }
+
+    async fn rollback_service_core(&self) -> Result<(), String> {
+        let rollback = Arc::clone(&self.service_core_rollback);
+        let result = tokio::task::spawn_blocking(move || rollback())
+            .await
+            .map_err(|e| t!("core.manager.installServiceTaskFailed", e = e))?;
+        if let Err(err) = &result {
+            // The two copies are now out of sync; surface why instead of leaving a
+            // bare version-mismatch error on the next TUN start.
+            eprintln!("[vanta] 回滚服务内核失败: {err}");
+            *self.last_error.lock().await =
+                Some(t!("core.manager.serviceCoreRollbackFailed", err = err));
+        }
+        result
+    }
+
+    /// Promote the staged, verified binary into the root-owned service copy.
+    ///
+    /// Returns the message to surface on cancel or failure; `Ok(())` once the root
+    /// copy holds the staged binary.
+    async fn promote_service_core(
+        &self,
+        staging: &Path,
+        expected_sha: Option<&str>,
+    ) -> Result<(), String> {
+        // Without the signed manifest's binary hash the copy cannot be hash-guarded
+        // as root, so refuse to promote anything.
+        let Some(expected_sha) = expected_sha else {
+            return Err(t!("service.host.serviceCoreNotSigned"));
+        };
+        let promoter = Arc::clone(&self.service_core_promoter);
+        let staging = staging.to_path_buf();
+        let expected_sha = expected_sha.to_string();
+        let outcome = tokio::task::spawn_blocking(move || promoter(&staging, &expected_sha))
+            .await
+            .map_err(|e| t!("core.manager.installServiceTaskFailed", e = e))?;
+        match outcome? {
+            service::CoreReplaceOutcome::Replaced => Ok(()),
+            service::CoreReplaceOutcome::Cancelled => Err(t!("core.manager.coreUpdateCancelled")),
+        }
+    }
+
+    /// Discard the staged binary and, when the core was running, bring it back up.
+    async fn abort_core_update(&self, app: &AppHandle, staging: &Path, was_running: bool) {
+        let _ = fs::remove_file(staging);
+        if was_running && !self.is_shutting_down() {
+            let _ = self.start(app).await;
+        }
+    }
+
+    /// Undo an installed core update: restore the app-managed binary and, when it was
+    /// replaced, the root-owned service copy. Returns the service rollback error.
+    async fn rollback_core_update(
+        &self,
+        target: &Path,
+        prev: Option<&Path>,
+        old_bin: Option<&Path>,
+        service_copy_replaced: bool,
+    ) -> Result<(), String> {
+        core_updater::rollback_binary(target, prev);
+        *self.binary_path.lock().await = old_bin.map(Path::to_path_buf);
+        let service_result = if service_copy_replaced {
+            self.rollback_service_core().await
+        } else {
+            Ok(())
+        };
+        self.invalidate_service_core_cache().await;
+        if let Some(old) = old_bin {
+            if let Some(line) = core_updater::read_version_output(old).await {
+                *self.core_version.lock().await = Some(line);
             }
-            guard.clone()
-        };
-        let current_version = match &old_bin {
-            Some(bin) => core_updater::probe_version_tag(bin).await,
-            None => None,
-        };
+        }
+        service_result
+    }
 
-        let release = core_updater::fetch_latest_release(&self.paths.root).await?;
+    fn record_release_check(&self, release: &core_updater::ReleaseInfo) -> Result<(), String> {
         let now = Utc::now().timestamp_millis();
         let mut state = core_updater::load_state(&self.paths.root);
         state.last_checked_at = now;
         state.latest_version = Some(release.tag.clone());
-        core_updater::save_state(&self.paths.root, &state)?;
+        core_updater::save_state(&self.paths.root, &state)
+    }
+
+    /// Refresh the "update available" state without installing anything.
+    ///
+    /// Used by the background scheduler when an install would need an administrator
+    /// prompt (TUN mode), so the badge updates but no password dialog appears unasked.
+    pub async fn check_core_update(&self) -> Result<CoreUpdateStatus, String> {
+        let _guard = self.core_update_lock.lock().await;
+        let release = core_updater::fetch_latest_release(&self.paths.root).await?;
+        self.record_release_check(&release)?;
+        Ok(self.core_update_status().await)
+    }
+
+    /// Check GitHub for a newer Mihomo release and install it.
+    ///
+    /// The new binary is staged and verified (`-v` + `-t`) before the running core is
+    /// stopped. It is installed under the app data dir (never into the signed app
+    /// bundle); when TUN mode is on the root-owned copy the service executes is
+    /// replaced in the same run (one administrator prompt), so the running core is
+    /// restarted with TUN still enabled. Both copies are rolled back on failure.
+    pub async fn update_core(&self, app: &AppHandle) -> Result<CoreUpdateStatus, String> {
+        let _guard = self.core_update_lock.lock().await;
+
+        let old_bin = self.discover_binary_if_missing().await;
+        // Compare against the version actually in use: under TUN that is the
+        // root-owned service copy, not the app-managed binary.
+        let current_version = match self.effective_core_binary().await {
+            Some(bin) => core_updater::probe_version_tag(&bin).await,
+            None => None,
+        };
+
+        let release = core_updater::fetch_latest_release(&self.paths.root).await?;
+        self.record_release_check(&release)?;
 
         let need_update = match &current_version {
             Some(current) => core_updater::is_newer_version(&release.tag, current),
@@ -1290,14 +1410,27 @@ impl CoreManager {
             return Err(shutdown_cancelled());
         }
 
+        // Privileged copy first: if the administrator prompt is dismissed nothing on
+        // disk has changed yet, so the old core can simply be started again.
+        let sync_service_core = self.service_core_sync_required().await;
+        if sync_service_core {
+            if let Err(err) = self
+                .promote_service_core(&staging, release.binary_sha256.as_deref())
+                .await
+            {
+                self.abort_core_update(app, &staging, was_running).await;
+                return Err(err);
+            }
+        }
+
         let target = self.paths.managed_binary_path();
         let prev = match core_updater::install_binary(&staging, &target) {
             Ok(prev) => prev,
             Err(err) => {
-                let _ = fs::remove_file(&staging);
-                if was_running && !self.is_shutting_down() {
-                    let _ = self.start(app).await;
+                if sync_service_core {
+                    let _ = self.rollback_service_core().await;
                 }
+                self.abort_core_update(app, &staging, was_running).await;
                 return Err(err);
             }
         };
@@ -1313,13 +1446,15 @@ impl CoreManager {
                     return Err(err);
                 }
                 self.stop().await;
-                core_updater::rollback_binary(&target, prev.as_deref());
-                *self.binary_path.lock().await = old_bin.clone();
-                self.invalidate_service_core_cache().await;
-                if let Some(old) = old_bin.as_ref() {
-                    if let Some(line) = core_updater::read_version_output(old).await {
-                        *self.core_version.lock().await = Some(line);
-                    }
+                let _ = self
+                    .rollback_core_update(
+                        &target,
+                        prev.as_deref(),
+                        old_bin.as_deref(),
+                        sync_service_core,
+                    )
+                    .await;
+                if old_bin.is_some() {
                     let _ = self.start(app).await;
                 }
                 return Err(t!("core.manager.newCoreRolledBack", err = err));
@@ -2666,6 +2801,139 @@ mod service_core_tests {
             !core
                 .service_core_outdated_at(false, &root.join("missing"))
                 .await
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn effective_core_binary_tracks_tun_mode_and_service_copy() {
+        let root = temp_root("effective-core");
+        let core = core_with_managed_binary(&root, "v1.19.2").await;
+        let managed = root.join("managed-mihomo");
+        let service_core = root.join("service-mihomo");
+        write_fake_core(&service_core, "v1.19.0");
+
+        // TUN off: the app-managed binary is what runs.
+        assert_eq!(
+            core.effective_core_binary_at(&service_core).await,
+            Some(managed.clone())
+        );
+
+        // TUN on: the root-owned service copy is what runs, even when it is older.
+        core.settings.lock().await.tun_enabled = true;
+        assert_eq!(
+            core.effective_core_binary_at(&service_core).await,
+            Some(service_core)
+        );
+
+        // TUN on without a service copy installed falls back to the managed binary.
+        assert_eq!(
+            core.effective_core_binary_at(&root.join("missing")).await,
+            Some(managed)
+        );
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn stub_promoter(
+        outcome: Result<service::CoreReplaceOutcome, String>,
+    ) -> Arc<dyn Fn(&Path, &str) -> Result<service::CoreReplaceOutcome, String> + Send + Sync> {
+        Arc::new(move |_, _| outcome.clone())
+    }
+
+    #[tokio::test]
+    async fn cancelled_promotion_leaves_both_copies_untouched() {
+        let root = temp_root("promote-cancel");
+        let mut core = core_with_managed_binary(&root, "v1.19.0").await;
+        let managed = root.join("managed-mihomo");
+        let before = fs::read(&managed).unwrap();
+        let staging = root.join("staged");
+        write_fake_core(&staging, "v1.19.2");
+        core.service_core_promoter = stub_promoter(Ok(service::CoreReplaceOutcome::Cancelled));
+
+        let err = core
+            .promote_service_core(&staging, Some(&"a".repeat(64)))
+            .await
+            .unwrap_err();
+
+        assert_eq!(err, t!("core.manager.coreUpdateCancelled"));
+        // The app-managed copy is only installed after the privileged step succeeds.
+        assert_eq!(fs::read(&managed).unwrap(), before);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn promotion_refuses_without_a_signed_manifest_hash() {
+        let root = temp_root("promote-unsigned");
+        let mut core = core_with_managed_binary(&root, "v1.19.0").await;
+        let staging = root.join("staged");
+        write_fake_core(&staging, "v1.19.2");
+        let called = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&called);
+        core.service_core_promoter = Arc::new(move |_, _| {
+            flag.store(true, Ordering::Relaxed);
+            Ok(service::CoreReplaceOutcome::Replaced)
+        });
+
+        let err = core.promote_service_core(&staging, None).await.unwrap_err();
+
+        assert_eq!(err, t!("service.host.serviceCoreNotSigned"));
+        assert!(!called.load(Ordering::Relaxed));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn rollback_core_update_restores_both_copies() {
+        let root = temp_root("rollback");
+        let mut core = core_with_managed_binary(&root, "v1.19.0").await;
+        let managed = root.join("managed-mihomo");
+        let staging = root.join("staged");
+        write_fake_core(&staging, "v1.19.2");
+        // Simulate the install that already happened: new binary in place, old as .prev.
+        let prev = core_updater::install_binary(&staging, &managed).unwrap();
+        assert!(prev.is_some());
+        let rolled_back = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&rolled_back);
+        core.service_core_rollback = Arc::new(move || {
+            flag.store(true, Ordering::Relaxed);
+            Ok(())
+        });
+
+        core.rollback_core_update(&managed, prev.as_deref(), Some(&managed), true)
+            .await
+            .unwrap();
+
+        assert!(rolled_back.load(Ordering::Relaxed));
+        assert!(fs::read_to_string(&managed).unwrap().contains("v1.19.0"));
+        assert_eq!(
+            *core.core_version.lock().await,
+            Some("Mihomo Meta v1.19.0 linux amd64".to_string())
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn rollback_core_update_records_a_service_rollback_failure() {
+        let root = temp_root("rollback-fail");
+        let mut core = core_with_managed_binary(&root, "v1.19.0").await;
+        let managed = root.join("managed-mihomo");
+        let staging = root.join("staged");
+        write_fake_core(&staging, "v1.19.2");
+        let prev = core_updater::install_binary(&staging, &managed).unwrap();
+        core.service_core_rollback = Arc::new(|| Err("authorization cancelled".to_string()));
+
+        let err = core
+            .rollback_core_update(&managed, prev.as_deref(), Some(&managed), true)
+            .await
+            .unwrap_err();
+
+        assert_eq!(err, "authorization cancelled");
+        // The app-managed copy is still restored; the reason is surfaced to the user.
+        assert!(fs::read_to_string(&managed).unwrap().contains("v1.19.0"));
+        let last_error = core.last_error.lock().await.clone().unwrap();
+        assert!(
+            last_error.contains("authorization cancelled"),
+            "{last_error}"
         );
         let _ = fs::remove_dir_all(root);
     }

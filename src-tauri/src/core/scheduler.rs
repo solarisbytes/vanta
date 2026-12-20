@@ -99,7 +99,16 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                     now,
                 );
                 if due && backoff_elapsed(core_failed_at, now) {
-                    match core.update_core(&app).await {
+                    // Under TUN the running core is the root-owned service copy, so
+                    // installing an update needs an administrator prompt. Background
+                    // updates only refresh the "update available" state there and
+                    // leave the privileged step to an explicit click.
+                    let result = if core.service_core_sync_required().await {
+                        core.check_core_update().await
+                    } else {
+                        core.update_core(&app).await
+                    };
+                    match result {
                         Ok(status) => {
                             core_failed_at = None;
                             let _ = app.emit("core-update-status", &status);

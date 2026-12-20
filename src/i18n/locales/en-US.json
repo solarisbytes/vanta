@@ -370,7 +370,8 @@
         "title": "Subscription update interval"
       },
       "coreAutoUpdate": {
-        "title": "Auto-update Mihomo core"
+        "title": "Auto-update Mihomo core",
+        "description": "Downloads and installs new core releases automatically. Under TUN the service runs a root-owned core copy that needs administrator authorization, so updates are only reported there."
       },
       "coreUpdateInterval": {
         "title": "Core update interval"

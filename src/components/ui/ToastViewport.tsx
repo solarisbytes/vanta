@@ -51,7 +51,9 @@ export function ToastViewport() {
             <div className="min-w-0 flex-1">
               <div className="text-body font-medium text-fg">{toast.title}</div>
               {toast.description && (
-                <div className="mt-0.5 truncate text-xs text-fg-secondary">{toast.description}</div>
+                <div className="mt-0.5 text-xs break-words whitespace-pre-line text-fg-secondary">
+                  {toast.description}
+                </div>
               )}
             </div>
             <Button

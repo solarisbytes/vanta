@@ -83,6 +83,7 @@ export function AutomationSection() {
 
       <SettingsSwitchRow
         title={t("settings.automation.coreAutoUpdate.title")}
+        description={t("settings.automation.coreAutoUpdate.description")}
         checked={coreAutoUpdate}
         onCheckedChange={(v) => void updateSettings({ coreAutoUpdate: v })}
       />

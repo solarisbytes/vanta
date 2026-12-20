@@ -93,6 +93,7 @@ export function DetailRow({
 export function DetailSwitchRow({
   id,
   title,
+  description,
   checked,
   onCheckedChange,
   label,
@@ -100,13 +101,14 @@ export function DetailSwitchRow({
 }: {
   id?: string;
   title: string;
+  description?: ReactNode;
   checked: boolean;
   onCheckedChange: (checked: boolean) => void;
   label?: string;
   disabled?: boolean;
 }) {
   return (
-    <DetailRow id={id} title={title}>
+    <DetailRow id={id} title={title} description={description}>
       <Switch
         checked={checked}
         onCheckedChange={onCheckedChange}
