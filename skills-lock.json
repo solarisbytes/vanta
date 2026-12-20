@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "tauri-security": {
+      "commit": "4b1eae04966cb50e240e2b01a0b3d205694c5a8e",
+      "computedHash": "cfd6e47e2e21b83ea4d7b4337cee4b9897624f2e22351ffc8574e7667a9dee9c",
+      "skillPath": "skills/tauri-security/SKILL.md",
+      "source": "fxckcode/tauri-skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
