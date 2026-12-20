@@ -5515,7 +5515,7 @@ dependencies = [
 
 [[package]]
 name = "vanta"
-version = "0.4.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",

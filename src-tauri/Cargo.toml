@@ -1,6 +1,6 @@
 [package]
 name = "vanta"
-version = "0.4.0"
+version = "0.1.0"
 description = "Modern Vanta Mihomo Desktop Client"
 authors = ["solarisbytes"]
 edition = "2021"
