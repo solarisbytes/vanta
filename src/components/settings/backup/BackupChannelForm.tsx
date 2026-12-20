@@ -86,24 +86,27 @@ export const BackupChannelForm = forwardRef<
 
   const handleGDriveDisconnect = useCallback(
     async (next: BackupBackendConfig) => {
+      if (config.busyAction !== null) return;
       setBackend(next);
       setSecret("");
       if (!channel) return;
+      const persistedBackend =
+        channel.backend.kind === "gdrive" ? { ...channel.backend, accountEmail: "" } : next;
       setClearSecret(true);
       const saved = await config.saveChannel({
         id: idRef.current,
-        name,
-        backend: next,
+        name: channel.name,
+        backend: persistedBackend,
         secret: "",
         clearSecret: true,
         isNew: false,
       });
       if (saved) {
         setClearSecret(false);
-        initialRef.current = { name, backend: next };
+        initialRef.current = { name: channel.name, backend: persistedBackend };
       }
     },
-    [channel, config, name]
+    [channel, config]
   );
 
   useImperativeHandle(
@@ -183,6 +186,7 @@ export const BackupChannelForm = forwardRef<
           onDisconnect={handleGDriveDisconnect}
           savedSecretMatchesBackend={savedSecretMatchesBackend}
           builtinClientAvailable={config.config?.gdriveBuiltinClient ?? true}
+          busy={config.busyAction !== null}
         />
       )}
     </div>

@@ -776,14 +776,19 @@ pub fn apply_patch_deferred(
                     existing.last_error = None;
                 }
                 if channel_patch.clear_secret {
-                    if let Some(account) = existing.keyring_account() {
-                        removed_accounts.push(account);
+                    if provided_secret.is_none() {
+                        if let Some(account) = existing.keyring_account() {
+                            if !removed_accounts.contains(&account) {
+                                removed_accounts.push(account);
+                            }
+                        }
                     }
                     existing.secret.clear();
                     existing.has_keyring_secret = false;
                     existing.secret_dirty = false;
                     existing.secret_from_keyring = false;
                     existing.secret_loaded = true;
+                    existing.last_error = None;
                 }
                 if let Some(secret) = provided_secret {
                     existing.secret = secret.to_string();
@@ -1317,7 +1322,8 @@ mod tests {
             ..BackupConfig::default()
         };
         config.channels[0].has_keyring_secret = true;
-        apply_patch(
+        config.channels[0].last_error = Some("old error".to_string());
+        let removed = apply_patch_deferred(
             &mut config,
             &BackupConfigPatch {
                 upsert_channel: Some(BackupChannelPatch {
@@ -1332,9 +1338,41 @@ mod tests {
             &paths.root,
         )
         .unwrap();
+        assert_eq!(removed, vec!["backup-secret:chan1:webdav".to_string()]);
         assert!(config.channels[0].secret.is_empty());
         assert!(!config.channels[0].has_keyring_secret);
         assert!(!config.channels[0].has_secret());
+        assert!(config.channels[0].last_error.is_none());
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn upsert_clear_secret_keeps_replacement_secret() {
+        let paths = temp_paths("replace-secret");
+        let mut config = BackupConfig {
+            channels: vec![channel("chan1", webdav_backend(), "existing")],
+            ..BackupConfig::default()
+        };
+        config.channels[0].has_keyring_secret = true;
+        let removed = apply_patch_deferred(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "chan1".to_string(),
+                    name: "Primary".to_string(),
+                    backend: webdav_backend(),
+                    secret: Some("fresh".to_string()),
+                    clear_secret: true,
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert!(removed.is_empty());
+        assert_eq!(config.channels[0].secret, "fresh");
+        assert!(config.channels[0].secret_dirty);
+        assert!(!config.channels[0].has_keyring_secret);
         let _ = fs::remove_dir_all(&paths.root);
     }
 

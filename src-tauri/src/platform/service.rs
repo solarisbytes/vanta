@@ -15,6 +15,7 @@ pub const INSTALLED_CORE_DIR: &str = "/Library/Application Support/Vanta/bin";
 pub const INSTALLED_CORE_PATH: &str = "/Library/Application Support/Vanta/bin/mihomo";
 
 /// Result of promoting a verified core binary to the root-owned service copy.
+#[cfg_attr(all(not(target_os = "macos"), not(test)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoreReplaceOutcome {
     /// The root copy now holds the verified binary.

@@ -15,6 +15,7 @@ export function GDriveForm({
   onDisconnect,
   savedSecretMatchesBackend,
   builtinClientAvailable = true,
+  busy = false,
 }: {
   backend: GDriveBackend;
   onChange: (next: GDriveBackend) => void;
@@ -23,6 +24,7 @@ export function GDriveForm({
   onDisconnect: (next: GDriveBackend) => void;
   savedSecretMatchesBackend: boolean;
   builtinClientAvailable?: boolean;
+  busy?: boolean;
 }) {
   const { t } = useTranslation();
   const [signingIn, setSigningIn] = useState(false);
@@ -48,7 +50,7 @@ export function GDriveForm({
   }
 
   const handleSignIn = async () => {
-    if (signingIn) return;
+    if (signingIn || busy) return;
     const trimmedClientId = clientId.trim();
     const trimmedClientSecret = clientSecret.trim();
     if (!builtinClientAvailable && !trimmedClientId) {
@@ -91,7 +93,7 @@ export function GDriveForm({
   if (signingIn) actionLabel = t("settings.backup.connection.gdrive.signingIn");
 
   const handleDisconnect = () => {
-    if (signingIn) return;
+    if (signingIn || busy) return;
     setAuthError(null);
     setClientSecret("");
     onDisconnect({ ...backend, accountEmail: "" });
@@ -109,7 +111,7 @@ export function GDriveForm({
           variant="secondary"
           size="sm"
           className="shrink-0"
-          disabled={signingIn}
+          disabled={signingIn || busy}
           onClick={connected ? handleDisconnect : () => void handleSignIn()}
         >
           {signingIn && <Icon icon={Loader2} className="animate-spin" />}
