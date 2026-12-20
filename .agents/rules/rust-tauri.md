@@ -7,7 +7,7 @@ description: Rust, Tauri 2, Mihomo Sidecar, and system proxy conventions (src-ta
 ## Module Boundaries
 
 - `src-tauri/src/commands/`: Thin IPC handlers only (validate input, delegate to `core/` or `platform/`, emit Tauri events).
-- `src-tauri/src/core/`: Business logic (`manager.rs`, `config_engine.rs`, `composer.rs`, `policy/`, `profile_store.rs`, `backup/`, `core_updater.rs`, `app_updater.rs`, `geodata.rs`, `snapshot.rs`, `traffic_stats.rs`, `tray.rs`, `paths.rs`, `models/`).
+- `src-tauri/src/core/`: Business logic grouped by concern, non-exhaustive: `manager.rs` (orchestration), `config_engine.rs` / `composer.rs` / `effective_config.rs` (config synthesis), `profile_store.rs`, `backup/`, `core_updater.rs`, `app_updater.rs`, `geodata.rs`, `scheduler.rs`, `policy/`, `models/`, `i18n.rs`, `logging.rs`, `traffic_stats.rs`, `tray.rs`, `paths.rs`. Follow the neighbouring modules and their tests when adding a new one.
 - `src-tauri/src/platform/`: Cross-platform OS adapters (`system_proxy.rs`, `service.rs`, `autostart.rs`), keeping macOS-specific code behind `#[cfg(target_os = "macos")]`.
 
 ## Localisation

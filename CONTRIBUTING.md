@@ -5,9 +5,9 @@
 ## 开发约定
 
 - 动手前请阅读 [`AGENTS.md`](AGENTS.md) 与 `.agents/` 下的规范。
-- 前端改动需通过 `pnpm build` 与 `pnpm test`；后端改动需通过 `cargo check` 与 `cargo test`。
-- 提交前运行 `pnpm format`。
-- 新增或修改 Tauri IPC 命令请遵循 `.agents/skills/add-tauri-ipc/SKILL.md`。
+- 前端改动需通过 `pnpm build` 与 `pnpm test`；后端改动需先运行 `pnpm fetch:mihomo`（全新 clone 里 `src-tauri/binaries/` 为空，`tauri-build` 会在 `build.rs` 校验 sidecar），再通过 `cargo check` 与 `cargo test`。
+- 提交前运行 `pnpm format`（或 `pnpm format:check` 验证）。
+- 新增或修改 Tauri IPC 命令请遵循 `.agents/skills/add-tauri-ipc/SKILL.md`；涉及插件、权限、CSP 或远程内容请遵循 `.agents/skills/tauri-security/SKILL.md`（由 skills 安装器管理，不要手改）。
 
 ## 内容边界
 

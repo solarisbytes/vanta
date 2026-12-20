@@ -23,8 +23,11 @@ Follow these steps in order so Rust types, Tauri registration, TypeScript wrappe
 3. **Wrap in the typed frontend service**
    - Add a typed wrapper function in `src/services/tauri.ts` using `isTauriRuntime()` so plain-browser `vite dev` sessions fall back safely without throwing.
    - Wire the wrapper into `src/stores/useAppStore.ts` (or the target hook/page) with Toast error handling on failure.
+   - Subscribe to any new backend event with `listen()` from `@tauri-apps/api/event` inside a `useEffect` (or `src/services/tauri.ts`) and return the unlisten function so listeners never leak across remounts.
    - Add any new frontend strings to both `src/i18n/locales/zh-CN.json` and `en-US.json`.
 
 4. **Verify end-to-end compilation**
-   - Run `pnpm build` (`tsc --noEmit && vite build`) and confirm zero TypeScript or Vite errors.
-   - Run `cargo check --manifest-path src-tauri/Cargo.toml` (and `cargo test --manifest-path src-tauri/Cargo.toml` if business logic changed) and confirm zero errors.
+   - On a fresh checkout run `pnpm fetch:mihomo` first (`tauri-build` validates the sidecar in `build.rs`).
+   - Run `pnpm build` (`tsc --noEmit && vite build`) and `pnpm test`, and confirm zero TypeScript, Vite, or Vitest errors.
+   - Run `cargo check --manifest-path src-tauri/Cargo.toml` and `cargo test --manifest-path src-tauri/Cargo.toml` (add `RUSTFLAGS="-D warnings"` and `--release` to match CI) and confirm zero errors.
+   - Run `pnpm format:check`.
