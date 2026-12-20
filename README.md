@@ -50,7 +50,20 @@ You can also run the `Release` workflow manually from the Actions page with an e
 
 ### One-click Install (macOS)
 
-Use a logged-in `gh` CLI to fetch and install a Release directly (works for private repositories):
+Copy and run this to install the latest Release (public repository, no `gh` CLI or token needed):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash
+```
+
+Pin a version or choose an install directory:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash -s v0.3.1
+curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | INSTALL_DIR="$HOME/Applications" bash
+```
+
+The command downloads and runs `scripts/install-release.sh` from the `main` branch; review it first if you prefer. For private forks, or when you are already logged in with `gh`, fetch the script through the authenticated GitHub API instead:
 
 ```bash
 gh auth login   # first time only

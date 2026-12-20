@@ -67,7 +67,21 @@ Windows x64 上构建并发布到同一个 GitHub Release：
 
 ### 一键安装（macOS）
 
-用已登录的 `gh` CLI 直接拉取 Release 并安装（适用于私有仓库）：
+复制执行即可安装最新 Release（公开仓库，无需 `gh` CLI 或 token）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash
+```
+
+指定版本或安装目录：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash -s v0.3.1
+curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | INSTALL_DIR="$HOME/Applications" bash
+```
+
+该命令会从 `main` 分支下载并执行 `scripts/install-release.sh`，介意的话可以先打开脚本审阅。
+私有 fork 或已登录 `gh` CLI 时，也可以改用带鉴权的 GitHub API 拉取脚本：
 
 ```bash
 gh auth login   # 首次需要
