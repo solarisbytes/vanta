@@ -181,19 +181,77 @@ fi
 
 # Ask the installed copy to quit gracefully so it can restore the system proxy
 # and stop its managed Mihomo process before the bundle is replaced.
+#
+# Graceful teardown is not instant: it hands the system proxy back through
+# `networksetup`, closes Mihomo's connections, sends SIGTERM to the core and
+# waits for it, then stops the privileged service and flushes the DNS cache.
+# Budget up to 30s so a slow-but-healthy shutdown is not mistaken for a hang.
+QUIT_GRACE_SECONDS=30
+
+# Only match processes whose executable lives inside the installed bundle, so a
+# shell command line that merely mentions the path cannot be mistaken for the app.
+# Escape regex metacharacters so the bundle path is matched literally (e.g. the
+# dot in `Vanta.app`) instead of as a pattern.
+regex_escape() {
+  printf '%s' "$1" | sed 's/[][\.^$*+?(){}|]/\\&/g'
+}
+APP_MATCH_PATTERN="^$(regex_escape "${INSTALLED_APP}")/Contents/MacOS/"
+
 is_running() {
-  pgrep -f "${INSTALLED_APP}/Contents/MacOS/" >/dev/null 2>&1
+  pgrep -f "${APP_MATCH_PATTERN}" >/dev/null 2>&1
+}
+
+running_pids() {
+  local pid
+  for pid in $(pgrep -f "${APP_MATCH_PATTERN}" 2>/dev/null || true); do
+    ps -p "${pid}" -o pid=,command= 2>/dev/null || true
+  done
+}
+
+# Read the bundle id from the installed app instead of assuming it: an older or
+# locally built copy can carry a different id, and `tell application id` would
+# then fail with -1728 and never reach the running process.
+bundle_id_of() {
+  local plist="$1/Contents/Info.plist"
+  [ -f "$plist" ] || return 0
+  /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist" 2>/dev/null || true
 }
 
 if is_running; then
   echo "Quitting running ${INSTALLED_APP}..."
-  osascript -e 'tell application id "io.github.solarisbytes.vanta" to quit' >/dev/null 2>&1 || true
-  for _ in $(seq 1 20); do
-    is_running || break
-    sleep 0.25
-  done
+  BUNDLE_ID="$(bundle_id_of "$INSTALLED_APP")"
+  BUNDLE_ID="${BUNDLE_ID:-io.github.solarisbytes.vanta}"
+  QUIT_REQUESTED=1
+  if ! QUIT_ERR="$(osascript -e "tell application id \"${BUNDLE_ID}\" to quit" 2>&1)"; then
+    # The quit event never reached the app, so waiting out the grace period
+    # would only delay the failure. Report immediately instead.
+    QUIT_REQUESTED=0
+    echo "Warning: could not send a quit request to ${BUNDLE_ID}: ${QUIT_ERR}" >&2
+    echo "  - macOS may be blocking Automation access for this terminal (System Settings > Privacy & Security > Automation)." >&2
+  fi
+  if [ "$QUIT_REQUESTED" = "1" ]; then
+    QUIT_DEADLINE=$(( $(date +%s) + QUIT_GRACE_SECONDS ))
+    WAITED=0
+    while is_running && [ "$(date +%s)" -lt "$QUIT_DEADLINE" ]; do
+      sleep 0.5
+      WAITED=$(( WAITED + 1 ))
+      # Past the first 5s the app is usually mid-teardown; say so instead of
+      # looking hung.
+      if [ "$WAITED" -eq 10 ]; then
+        echo "  still shutting down (restoring the system proxy and stopping the core)..."
+      fi
+    done
+  fi
   if is_running; then
-    echo "${INSTALLED_APP} is still running. Quit Vanta from the menu bar and retry." >&2
+    if [ "$QUIT_REQUESTED" = "1" ]; then
+      echo "${INSTALLED_APP} is still running after ${QUIT_GRACE_SECONDS}s:" >&2
+    else
+      echo "${INSTALLED_APP} is still running:" >&2
+    fi
+    running_pids | sed 's/^/  /' >&2
+    echo "Quit Vanta from the menu bar and retry, or force it with:" >&2
+    echo "  osascript -e 'tell application id \"${BUNDLE_ID}\" to quit'" >&2
+    echo "  pkill -f '^${INSTALLED_APP}/Contents/MacOS/'   # skips proxy/core cleanup" >&2
     exit 1
   fi
 fi
