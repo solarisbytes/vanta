@@ -39,7 +39,7 @@ pub struct AppSettings {
     pub autostart: bool,
     pub silent_start: bool,
     /// 在托盘/菜单栏图标上显示实时上下行速率
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub tray_speed: bool,
     /// 进程识别模式（Mihomo `find-process-mode`）：`off` / `strict`（默认）/ `always`
     #[serde(default = "default_find_process_mode")]
@@ -264,7 +264,7 @@ impl Default for AppSettings {
             bypass_list: "127.0.0.1, localhost, *.local, 192.168.0.0/16, 10.0.0.0/8".to_string(),
             autostart: false,
             silent_start: false,
-            tray_speed: true,
+            tray_speed: false,
             find_process_mode: default_find_process_mode(),
             active_profile_id: None,
             composition: ProfileComposition::default(),

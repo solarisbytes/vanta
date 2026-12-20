@@ -109,7 +109,7 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
             bypassList: settings.bypassList,
             autostart: settings.autostart,
             silentStart: settings.silentStart,
-            traySpeed: settings.traySpeed ?? true,
+            traySpeed: settings.traySpeed ?? false,
             findProcessMode: settings.findProcessMode ?? "strict",
             activeProfileId:
               settings.composition?.sources[0]?.profileId ?? settings.activeProfileId ?? "",

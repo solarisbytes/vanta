@@ -88,3 +88,9 @@ describe("applyRuntimeStatus memory history", () => {
     expect(useAppStore.getState().memoryHistory.every((value) => value === 0)).toBe(true);
   });
 });
+
+describe("tray speed default", () => {
+  it("starts disabled", () => {
+    expect(useAppStore.getState().traySpeed).toBe(false);
+  });
+});

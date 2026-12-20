@@ -64,7 +64,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
   bypassList: "127.0.0.1, localhost, *.local, 192.168.0.0/16, 10.0.0.0/8",
   autostart: false,
   silentStart: false,
-  traySpeed: true,
+  traySpeed: false,
   findProcessMode: "strict",
   autoTestOnStartup: true,
   autoTestOnEnter: true,

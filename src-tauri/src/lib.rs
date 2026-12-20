@@ -52,7 +52,7 @@ pub fn run() {
                 .settings
                 .try_lock()
                 .map(|s| s.tray_speed)
-                .unwrap_or(true);
+                .unwrap_or(false);
             // Record the initial window visibility for background telemetry.
             core::window_state::set_main_window_active(!silent_start);
             if let Err(err) = core::tray::setup_tray(app.handle(), &ui_state.language, tray_speed) {

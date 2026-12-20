@@ -92,10 +92,18 @@ mod tests {
         assert_eq!(parsed.app_auto_check_interval_hours, 24);
         assert!(!parsed.leak_protection_enabled);
         assert!(!parsed.leak_protection_strict);
-        assert!(parsed.tray_speed);
+        assert!(!parsed.tray_speed);
         assert_eq!(parsed.find_process_mode, "strict");
         assert_eq!(parsed.core_log_level, "warning");
         assert_eq!(parsed.auto_test_interval_min, 60);
+    }
+
+    #[test]
+    fn settings_keep_explicit_tray_speed_true() {
+        let mut value = serde_json::to_value(AppSettings::default()).expect("serialize settings");
+        value["traySpeed"] = serde_json::Value::Bool(true);
+        let parsed: AppSettings = serde_json::from_value(value).expect("deserialize settings");
+        assert!(parsed.tray_speed);
     }
 
     #[test]
