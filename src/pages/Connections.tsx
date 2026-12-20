@@ -74,15 +74,6 @@ export function ConnectionsPage() {
         title={t("connections.pageTitle")}
         actions={
           <>
-            <SegmentedControl
-              value={view}
-              ariaLabel={t("connections.view.ariaLabel")}
-              options={[
-                { id: "list", label: t("connections.view.list"), icon: ListIcon },
-                { id: "flow", label: t("connections.view.flow"), icon: Waypoints },
-              ]}
-              onChange={setView}
-            />
             <Button
               variant="ghost"
               size="sm"
@@ -92,6 +83,15 @@ export function ConnectionsPage() {
             >
               {t("connections.disconnectAll", { count: activeCount })}
             </Button>
+            <SegmentedControl
+              value={view}
+              ariaLabel={t("connections.view.ariaLabel")}
+              options={[
+                { id: "list", label: t("connections.view.list"), icon: ListIcon },
+                { id: "flow", label: t("connections.view.flow"), icon: Waypoints },
+              ]}
+              onChange={setView}
+            />
           </>
         }
       />
