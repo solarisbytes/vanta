@@ -103,7 +103,7 @@ export function useBackupConfig(t: TFunction) {
             name: input.name,
             backend: input.backend,
             secret: input.secret.length > 0 ? input.secret : undefined,
-            clearSecret: input.clearSecret ? true : undefined,
+            clearSecret: input.clearSecret,
           },
         });
         if (!view) return null;

@@ -359,6 +359,15 @@ impl BackupChannel {
         !self.secret.is_empty() || self.has_keyring_secret
     }
 
+    fn clear_secret_state(&mut self) {
+        self.secret.clear();
+        self.has_keyring_secret = false;
+        self.secret_dirty = false;
+        self.secret_from_keyring = false;
+        self.secret_loaded = true;
+        self.last_error = None;
+    }
+
     /// Fetch the secret from the OS keyring the first time it is actually
     /// needed, so app start-up never touches the credential store.
     pub fn ensure_secret_loaded(&mut self) -> Result<(), String> {
@@ -710,6 +719,14 @@ pub fn apply_patch(
     Ok(())
 }
 
+fn record_removed_account(accounts: &mut Vec<String>, account: Option<String>) {
+    if let Some(account) = account {
+        if !accounts.contains(&account) {
+            accounts.push(account);
+        }
+    }
+}
+
 /// Apply `patch` to `config` without deleting removed keyring secrets yet, so
 /// callers can commit the file to disk before executing irreversible side effects.
 pub fn apply_patch_deferred(
@@ -727,9 +744,7 @@ pub fn apply_patch_deferred(
             .position(|channel| &channel.id == id)
         {
             let removed = candidate.channels.remove(position);
-            if let Some(account) = removed.keyring_account() {
-                removed_accounts.push(account);
-            }
+            record_removed_account(&mut removed_accounts, removed.keyring_account());
         }
     }
 
@@ -765,30 +780,14 @@ pub fn apply_patch_deferred(
             {
                 let kind_changed = existing.backend.kind() != backend.kind();
                 if kind_changed {
-                    if let Some(account) = existing.keyring_account() {
-                        removed_accounts.push(account);
-                    }
-                    existing.secret.clear();
-                    existing.has_keyring_secret = false;
-                    existing.secret_dirty = false;
-                    existing.secret_from_keyring = false;
-                    existing.secret_loaded = true;
-                    existing.last_error = None;
+                    record_removed_account(&mut removed_accounts, existing.keyring_account());
+                    existing.clear_secret_state();
                 }
                 if channel_patch.clear_secret {
                     if provided_secret.is_none() {
-                        if let Some(account) = existing.keyring_account() {
-                            if !removed_accounts.contains(&account) {
-                                removed_accounts.push(account);
-                            }
-                        }
+                        record_removed_account(&mut removed_accounts, existing.keyring_account());
                     }
-                    existing.secret.clear();
-                    existing.has_keyring_secret = false;
-                    existing.secret_dirty = false;
-                    existing.secret_from_keyring = false;
-                    existing.secret_loaded = true;
-                    existing.last_error = None;
+                    existing.clear_secret_state();
                 }
                 if let Some(secret) = provided_secret {
                     existing.secret = secret.to_string();

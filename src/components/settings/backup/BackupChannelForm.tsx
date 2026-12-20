@@ -90,20 +90,20 @@ export const BackupChannelForm = forwardRef<
       setBackend(next);
       setSecret("");
       if (!channel) return;
-      const persistedBackend =
+      const clearedBackend =
         channel.backend.kind === "gdrive" ? { ...channel.backend, accountEmail: "" } : next;
       setClearSecret(true);
       const saved = await config.saveChannel({
         id: idRef.current,
         name: channel.name,
-        backend: persistedBackend,
+        backend: clearedBackend,
         secret: "",
         clearSecret: true,
         isNew: false,
       });
       if (saved) {
         setClearSecret(false);
-        initialRef.current = { name: channel.name, backend: persistedBackend };
+        initialRef.current = { name: channel.name, backend: clearedBackend };
       }
     },
     [channel, config]
