@@ -25,6 +25,7 @@ pub fn set_main_window_active(active: bool) {
 /// Whether the main window is currently shown (`None` when the window is
 /// missing). Unlike `query_main_window_active`, a minimized window still counts
 /// as visible here so clicking the tray can restore it.
+#[cfg(target_os = "macos")]
 pub fn query_main_window_visible(app: &AppHandle) -> Option<bool> {
     let window = app.get_webview_window("main")?;
     Some(window.is_visible().unwrap_or(true))

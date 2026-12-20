@@ -4,7 +4,9 @@ use crate::core::storage::{JsonFile, LoadOutcome};
 use crate::t;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
+use std::path::{Component, Path};
 use url::Url;
 use uuid::Uuid;
 

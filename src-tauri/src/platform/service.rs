@@ -1,3 +1,5 @@
+#[cfg(not(target_os = "macos"))]
+use crate::t;
 #[cfg(target_os = "macos")]
 use serde::{Deserialize, Serialize};
 use std::path::Path;

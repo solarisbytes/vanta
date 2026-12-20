@@ -2010,6 +2010,7 @@ fn show_main_window_after_event(app: &AppHandle) {
 /// LaunchServices open request already triggered elsewhere). The OS is
 /// already activating the app / switching Spaces, so do not issue another
 /// LaunchServices workspace-open request that could feed back into `Reopen`.
+#[cfg(target_os = "macos")]
 pub fn show_main_window_from_reopen(app: &AppHandle) {
     show_main_window_inner(app, false);
 }

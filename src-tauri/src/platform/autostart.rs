@@ -1,5 +1,6 @@
 //! Cross-platform Launch-at-Login manager (macOS LaunchAgent plist).
 
+#[cfg(target_os = "macos")]
 use crate::t;
 #[cfg(target_os = "macos")]
 use std::path::PathBuf;
