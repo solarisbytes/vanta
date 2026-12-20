@@ -45,6 +45,14 @@ if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
   HAVE_GH=true
 fi
 
+# Show download progress on an interactive terminal, stay quiet when output is piped
+# to a log (a silent multi-minute download looks like a hang).
+CURL_PROGRESS=(--no-progress-meter)
+if [ -t 2 ]; then
+  CURL_PROGRESS=(--progress-bar)
+fi
+CURL_RETRY=(--retry 3 --retry-delay 2 --connect-timeout 15)
+
 # Pass Authorization via stdin config so GITHUB_TOKEN is never exposed in process args.
 curl_with_auth() {
   if [ -n "$TOKEN" ]; then
@@ -74,7 +82,7 @@ resolve_latest_version() {
     fi
   fi
   local location
-  location="$(curl -sI "https://github.com/${REPO}/releases/latest" | tr -d '\r' | awk 'tolower($1) == "location:" { print $2 }' | tail -n 1 || true)"
+  location="$(curl -sSI --max-time 20 "${CURL_RETRY[@]}" "https://github.com/${REPO}/releases/latest" | tr -d '\r' | awk 'tolower($1) == "location:" { print $2 }' | tail -n 1 || true)"
   if [ -z "$location" ]; then
     echo "Failed to resolve latest release for ${REPO}. Set GITHUB_TOKEN (or install gh: brew install gh && gh auth login)." >&2
     return 1
@@ -96,15 +104,17 @@ fetch_asset() {
     local body asset_url
     if body="$(curl_with_auth -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/tags/${version}" 2>/dev/null)"; then
       asset_url="$(printf '%s' "$body" | python3 -c 'import json,sys; target=sys.argv[1]; assets=json.load(sys.stdin).get("assets",[]); print(next((a["url"] for a in assets if a.get("name")==target), ""))' "$name" 2>/dev/null || true)"
-      if [ -n "$asset_url" ] && curl_with_auth -fsSL -H "Accept: application/octet-stream" -o "${dest}/${name}" "$asset_url"; then
+      if [ -n "$asset_url" ] && curl_with_auth -fL "${CURL_RETRY[@]}" "${CURL_PROGRESS[@]}" -H "Accept: application/octet-stream" -o "${dest}/${name}" "$asset_url"; then
         return
       fi
     fi
     echo "Failed to download ${name} (${version}) via GitHub API. Check GITHUB_TOKEN permissions or install gh (brew install gh && gh auth login)." >&2
     return 1
   fi
-  if ! curl -fsSL -o "${dest}/${name}" "https://github.com/${REPO}/releases/download/${version}/${name}"; then
-    echo "Failed to download ${name} (${version}). For private repositories set GITHUB_TOKEN or install gh (brew install gh && gh auth login)." >&2
+  if ! curl -fL "${CURL_RETRY[@]}" "${CURL_PROGRESS[@]}" -o "${dest}/${name}" "https://github.com/${REPO}/releases/download/${version}/${name}"; then
+    echo "Failed to download ${name} (${version}) from ${REPO}." >&2
+    echo "  - The release may still be publishing; retry in a few minutes." >&2
+    echo "  - Private repository? Set GITHUB_TOKEN or install gh (brew install gh && gh auth login)." >&2
     return 1
   fi
 }
@@ -151,6 +161,7 @@ fi
 
 if [ ! -f "${TMP_DIR}/SHA256SUMS" ]; then
   echo "SHA256SUMS not found in ${TMP_DIR}; refusing to install an unverified disk image." >&2
+  echo "  - The release may still be publishing; retry in a few minutes." >&2
   exit 1
 fi
 DMG_BASE="$(basename "$DMG")"
@@ -204,14 +215,19 @@ STAGED_APP="${STAGE_DIR}/Vanta.app"
 ditto "$SOURCE_APP" "$STAGED_APP"
 hdiutil detach "$MOUNT_DIR" -quiet >/dev/null 2>&1 || true
 
-# Verify the staged bundle's code signature before touching the installed app.
-if codesign -dv "$STAGED_APP" >/dev/null 2>&1; then
+# Verify the staged bundle's code signature before touching the installed app. Releases are
+# ad-hoc signed (linker-signed, no Developer ID), for which `codesign --verify` reports
+# "code has no resources but signature indicates they must be present"; only enforce strict
+# verification when the bundle actually carries a Developer ID signature. Integrity of
+# unsigned/ad-hoc builds is covered by the SHA256SUMS check above.
+SIGNATURE_INFO="$(codesign -dv --verbose=4 "$STAGED_APP" 2>&1 || true)"
+if printf '%s\n' "$SIGNATURE_INFO" | grep -q '^Authority='; then
   if ! codesign --verify --deep --strict "$STAGED_APP" >/dev/null 2>&1; then
     echo "Code signature verification failed for the downloaded bundle." >&2
     exit 1
   fi
 else
-  echo "Warning: the downloaded bundle is not code-signed." >&2
+  echo "Warning: the downloaded bundle is not Developer ID signed (ad-hoc or unsigned); relying on the SHA256SUMS check." >&2
 fi
 
 if [ -d "$INSTALLED_APP" ]; then

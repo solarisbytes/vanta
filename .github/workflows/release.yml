@@ -107,7 +107,10 @@ jobs:
           tagName: ${{ github.event.inputs.tag || github.ref_name }}
           releaseName: Vanta ${{ github.event.inputs.tag || github.ref_name }}
           generateReleaseNotes: true
-          releaseDraft: false
+          # Keep the release as a draft until every platform asset, the signed core
+          # manifest and SHA256SUMS have been uploaded (see the `core-manifest` job).
+          # Publishing early lets `install-release.sh` hit 404s on missing assets.
+          releaseDraft: true
           prerelease: false
           uploadUpdaterJson: true
           uploadUpdaterSignatures: true
@@ -239,3 +242,21 @@ jobs:
             find . -maxdepth 1 -type f ! -name 'SHA256SUMS' -print0 | sort -z | xargs -0 sha256sum | sed 's|  \./|  |' > SHA256SUMS
           )
           gh release upload "$TAG" release-assets/SHA256SUMS --clobber
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          # The release stayed a draft through every build job, so it becomes visible
+          # only now that all assets and SHA256SUMS are in place.
+          assets="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          for required in SHA256SUMS core-manifest.json core-manifest.json.sig latest.json; do
+            if ! printf '%s\n' "$assets" | grep -qx "$required"; then
+              echo "::error::Release ${TAG} is missing ${required}; keeping it as a draft."
+              exit 1
+            fi
+          done
+          gh release edit "$TAG" --draft=false --latest
