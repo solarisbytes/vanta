@@ -5,6 +5,13 @@ set -euo pipefail
 # src-tauri/binaries for both dev runs and release builds (bundled as a Tauri externalBin sidecar).
 # Supported: macOS, Linux, and Windows (run via Git Bash/MSYS on Windows).
 # Usage: ./scripts/fetch-mihomo.sh [--force] [version]
+#
+# Env:
+#   MIHOMO_ARCHIVE_CACHE_DIR  Directory used to cache the verified release archive
+#                             between runs (used by CI). The archive is still
+#                             re-verified against scripts/mihomo-checksums.txt.
+#   MIHOMO_BASE_URL           Override the download base URL (https only).
+#   MIHOMO_SHA256             Fallback pinned checksum for the archive.
 
 FORCE=false
 VERSION="v1.19.35"
@@ -114,26 +121,30 @@ esac
 URL="${BASE_URL%/}/${VERSION}/${ASSET}"
 
 CHECKSUMS_FILE="$(cd "$(dirname "$0")" && pwd)/mihomo-checksums.txt"
+# Prints the lowercase SHA-256 of a file using whichever tool is available.
 sha256_file() {
+  local hash
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | awk '{print $1}'
+    hash="$(sha256sum "$1" | awk '{print $1}')"
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
+    hash="$(shasum -a 256 "$1" | awk '{print $1}')"
   else
     echo "No sha256 tool (sha256sum/shasum) available" >&2
     return 1
   fi
+  printf '%s\n' "$hash" | tr 'A-F' 'a-f'
 }
 TMP_DIR="$(mktemp -d)"
 TMP_BIN="${OUT_BIN}.tmp"
+# Optional directory keeping the verified release archive between runs (used by CI).
+ARCHIVE_CACHE_DIR="${MIHOMO_ARCHIVE_CACHE_DIR:-}"
 cleanup() {
   rm -rf "$TMP_DIR"
   rm -f "$TMP_BIN"
 }
 trap cleanup EXIT
 
-echo "Downloading $URL..."
-curl -fL --retry 3 --retry-delay 2 -o "${TMP_DIR}/${ASSET}" "$URL"
+ARCHIVE_PATH="${TMP_DIR}/${ASSET}"
 
 EXPECTED_SHA=""
 if [ -f "$CHECKSUMS_FILE" ]; then
@@ -147,21 +158,47 @@ if [ -z "$EXPECTED_SHA" ]; then
   exit 1
 fi
 EXPECTED_SHA="$(printf '%s' "$EXPECTED_SHA" | tr 'A-F' 'a-f')"
-ACTUAL_SHA="$(sha256_file "${TMP_DIR}/${ASSET}" | tr 'A-F' 'a-f')"
-if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-  echo "SHA-256 mismatch for ${ASSET}: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}" >&2
-  exit 1
+
+# Prefer a cached archive, but only after re-verifying it: a cache hit must never
+# bypass the pinned SHA-256 check. A corrupt entry is discarded and re-downloaded.
+CACHED_ARCHIVE=""
+if [ -n "$ARCHIVE_CACHE_DIR" ] && [ -s "${ARCHIVE_CACHE_DIR}/${ASSET}" ]; then
+  CACHED_ARCHIVE="${ARCHIVE_CACHE_DIR}/${ASSET}"
+fi
+
+if [ -n "$CACHED_ARCHIVE" ] && cp "$CACHED_ARCHIVE" "$ARCHIVE_PATH" &&
+  [ "$(sha256_file "$ARCHIVE_PATH")" = "$EXPECTED_SHA" ]; then
+  echo "Using cached archive $CACHED_ARCHIVE"
+else
+  if [ -n "$CACHED_ARCHIVE" ]; then
+    echo "Cached archive $CACHED_ARCHIVE failed SHA-256 verification; re-downloading." >&2
+    rm -f "$CACHED_ARCHIVE"
+  fi
+  echo "Downloading $URL..."
+  curl -fL --retry 3 --retry-delay 2 -o "$ARCHIVE_PATH" "$URL"
+  ACTUAL_SHA="$(sha256_file "$ARCHIVE_PATH")"
+  if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+    echo "SHA-256 mismatch for ${ASSET}: expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}" >&2
+    exit 1
+  fi
+  # Only cache archives that passed verification, so a bad download can never poison it.
+  if [ -n "$ARCHIVE_CACHE_DIR" ]; then
+    mkdir -p "$ARCHIVE_CACHE_DIR"
+    cp "$ARCHIVE_PATH" "${ARCHIVE_CACHE_DIR}/${ASSET}.tmp"
+    mv -f "${ARCHIVE_CACHE_DIR}/${ASSET}.tmp" "${ARCHIVE_CACHE_DIR}/${ASSET}"
+    echo "Cached verified archive at ${ARCHIVE_CACHE_DIR}/${ASSET}"
+  fi
 fi
 echo "Verified SHA-256 for ${ASSET}"
 
 if [ "$ARCHIVE_TYPE" = "gz" ]; then
-  gunzip -c "${TMP_DIR}/${ASSET}" > "$TMP_BIN"
+  gunzip -c "$ARCHIVE_PATH" > "$TMP_BIN"
 else
   EXTRACT_DIR="${TMP_DIR}/extract"
   mkdir -p "$EXTRACT_DIR"
   EXTRACTED=false
   if command -v unzip >/dev/null 2>&1; then
-    unzip -oq "${TMP_DIR}/${ASSET}" -d "$EXTRACT_DIR" && EXTRACTED=true
+    unzip -oq "$ARCHIVE_PATH" -d "$EXTRACT_DIR" && EXTRACTED=true
   fi
   if [ "$EXTRACTED" = false ] && [ "$PLATFORM" = "windows" ]; then
     # Do not use Expand-Archive here: on Windows runners Windows PowerShell 5.1 inherits
@@ -170,7 +207,7 @@ else
     # bundled bsdtar (Git Bash's GNU tar cannot read zip archives).
     if command -v powershell.exe >/dev/null 2>&1 && command -v cygpath >/dev/null 2>&1; then
       powershell.exe -NoProfile -NonInteractive -Command \
-        "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('$(cygpath -w "${TMP_DIR}/${ASSET}")', '$(cygpath -w "$EXTRACT_DIR")')" \
+        "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('$(cygpath -w "$ARCHIVE_PATH")', '$(cygpath -w "$EXTRACT_DIR")')" \
         && EXTRACTED=true
     fi
     if [ "$EXTRACTED" = false ]; then
@@ -178,13 +215,13 @@ else
       if command -v cygpath >/dev/null 2>&1; then
         WIN_TAR="$(cygpath -u "$WIN_TAR")"
       fi
-      if [ -f "$WIN_TAR" ] && "$WIN_TAR" -xf "${TMP_DIR}/${ASSET}" -C "$EXTRACT_DIR"; then
+      if [ -f "$WIN_TAR" ] && "$WIN_TAR" -xf "$ARCHIVE_PATH" -C "$EXTRACT_DIR"; then
         EXTRACTED=true
       fi
     fi
   fi
   if [ "$EXTRACTED" = false ] && [ "$PLATFORM" != "windows" ] && command -v tar >/dev/null 2>&1; then
-    tar -xf "${TMP_DIR}/${ASSET}" -C "$EXTRACT_DIR" && EXTRACTED=true
+    tar -xf "$ARCHIVE_PATH" -C "$EXTRACT_DIR" && EXTRACTED=true
   fi
   if [ "$EXTRACTED" = false ]; then
     echo "Need unzip, PowerShell or tar to extract ${ASSET}" >&2

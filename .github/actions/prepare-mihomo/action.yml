@@ -1,0 +1,24 @@
+name: Prepare Mihomo sidecar
+description: >-
+  Restore the cached Mihomo release archive, verify it against the pinned
+  SHA-256 checksums and extract it into src-tauri/binaries. tauri-build checks
+  that every bundle.externalBin sidecar exists while running build.rs, so this
+  must run before any cargo check/build or tauri build.
+
+runs:
+  using: composite
+  steps:
+    # Keyed by platform/arch + the pinned version inputs, so a Mihomo bump
+    # invalidates the cache automatically. Only verified archives are stored
+    # (see scripts/fetch-mihomo.sh), and they are re-verified on every run.
+    - name: Cache Mihomo archive
+      uses: actions/cache@v6.1.0
+      with:
+        path: .cache/mihomo
+        key: mihomo-archive-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-mihomo.sh', 'scripts/mihomo-checksums.txt') }}
+
+    - name: Fetch Mihomo sidecar
+      shell: bash
+      env:
+        MIHOMO_ARCHIVE_CACHE_DIR: .cache/mihomo
+      run: bash ./scripts/fetch-mihomo.sh

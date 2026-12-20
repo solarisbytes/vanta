@@ -63,6 +63,12 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
+      # tauri-build validates that every bundle.externalBin sidecar exists for the
+      # target triple inside build.rs, so the sidecar must be prepared before any
+      # cargo check/build, on every platform.
+      - name: Prepare Mihomo sidecar
+        uses: ./.github/actions/prepare-mihomo
+
       # Warnings are denied in CI only (not in Cargo.toml): a new rustc lint must not
       # break local or source builds, but should be caught before a release. Cargo caps
       # lints for registry dependencies, so this only applies to this crate. Also catches
@@ -72,10 +78,6 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo check --release --manifest-path src-tauri/Cargo.toml --all-targets
-
-      - name: Fetch Mihomo core for data-plane tests
-        if: runner.os != 'Windows'
-        run: pnpm fetch:mihomo
 
       - name: Test backend
         if: runner.os != 'Windows'

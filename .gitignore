@@ -13,6 +13,9 @@ src-tauri/target
 src-tauri/binaries/*
 !src-tauri/binaries/.gitkeep
 
+# Cached verified Mihomo archives (used by CI, see .github/actions/prepare-mihomo)
+/.cache
+
 # Local updater signing keys (configure these as GitHub Actions secrets)
 .tauri/
 

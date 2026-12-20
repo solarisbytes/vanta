@@ -91,8 +91,8 @@ jobs:
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY_PASSWORD is empty; make sure the signing key has no password."
           fi
 
-      - name: Fetch Mihomo sidecar
-        run: pnpm fetch:mihomo
+      - name: Prepare Mihomo sidecar
+        uses: ./.github/actions/prepare-mihomo
 
       - name: Build and publish
         uses: tauri-apps/tauri-action@v1.0.0
