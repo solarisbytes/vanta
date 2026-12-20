@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { Badge, Button } from "@/components/ui";
+import { Badge, TextButton } from "@/components/ui";
 import { formatRelativeTime } from "@/lib/format";
 import { getBackupBadge } from "./backupViewModel";
 import type { BackupConfigController } from "./useBackupConfig";
@@ -39,15 +39,16 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <Badge variant={backupBadge.variant}>{backupBadge.label}</Badge>
-            <Button
-              variant="primary"
+            <TextButton
+              tone="accent"
+              className="shrink-0 text-body"
               disabled={!config.anyChannelReady || config.busyAction === "backup"}
               onClick={() => void config.handleBackupNow()}
             >
               {config.busyAction === "backup"
                 ? t("settings.backup.backup.backingUp")
                 : t("settings.backup.backup.backupNow")}
-            </Button>
+            </TextButton>
           </div>
         </div>
       </div>

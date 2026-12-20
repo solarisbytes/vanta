@@ -46,11 +46,13 @@ export const BackupChannelForm = forwardRef<
   const [name, setName] = useState(initialName);
   const [backend, setBackend] = useState<BackupBackendConfig>(initialBackend);
   const [secret, setSecret] = useState("");
+  const [clearSecret, setClearSecret] = useState(false);
   const initialRef = useRef({ name: initialName, backend: initialBackend });
   const idRef = useRef(channel?.id ?? createChannelId());
 
   const dirty =
     secret.length > 0 ||
+    clearSecret ||
     name !== initialRef.current.name ||
     !backendEquals(backend, initialRef.current.backend);
   const requiresSecret = backendRequiresSecret(backend);
@@ -58,7 +60,8 @@ export const BackupChannelForm = forwardRef<
   const complete =
     isBackendConfigured(backend) && (!requiresSecret || hasSavedSecret || secret.trim().length > 0);
   const saving = config.busyAction === "save";
-  const canSave = complete && config.busyAction === null && (channel ? dirty : true);
+  const canSave =
+    (complete || clearSecret) && config.busyAction === null && (channel ? dirty : true);
 
   const buildInput = useCallback(
     () => ({
@@ -66,16 +69,42 @@ export const BackupChannelForm = forwardRef<
       name,
       backend,
       secret,
+      clearSecret,
       isNew: !channel,
     }),
-    [backend, channel, name, secret]
+    [backend, channel, clearSecret, name, secret]
   );
 
   const handleSubmit = useCallback(async () => {
     if (!canSave) return;
     const saved = await config.saveChannel(buildInput());
-    if (saved) onSaved(saved);
+    if (saved) {
+      setClearSecret(false);
+      onSaved(saved);
+    }
   }, [buildInput, canSave, config, onSaved]);
+
+  const handleGDriveDisconnect = useCallback(
+    async (next: BackupBackendConfig) => {
+      setBackend(next);
+      setSecret("");
+      if (!channel) return;
+      setClearSecret(true);
+      const saved = await config.saveChannel({
+        id: idRef.current,
+        name,
+        backend: next,
+        secret: "",
+        clearSecret: true,
+        isNew: false,
+      });
+      if (saved) {
+        setClearSecret(false);
+        initialRef.current = { name, backend: next };
+      }
+    },
+    [channel, config, name]
+  );
 
   useImperativeHandle(
     ref,
@@ -147,14 +176,14 @@ export const BackupChannelForm = forwardRef<
           backend={backend}
           onChange={setBackend}
           secret={secret}
-          onSecretChange={setSecret}
+          onSecretChange={(value) => {
+            setSecret(value);
+            if (value.trim()) setClearSecret(false);
+          }}
+          onDisconnect={handleGDriveDisconnect}
           savedSecretMatchesBackend={savedSecretMatchesBackend}
           builtinClientAvailable={config.config?.gdriveBuiltinClient ?? true}
         />
-      )}
-
-      {!complete && (
-        <p className="text-caption text-fg-muted">{t("settings.backup.channels.incomplete")}</p>
       )}
     </div>
   );

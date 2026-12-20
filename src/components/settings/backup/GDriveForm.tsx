@@ -12,6 +12,7 @@ export function GDriveForm({
   onChange,
   secret,
   onSecretChange,
+  onDisconnect,
   savedSecretMatchesBackend,
   builtinClientAvailable = true,
 }: {
@@ -19,6 +20,7 @@ export function GDriveForm({
   onChange: (next: GDriveBackend) => void;
   secret: string;
   onSecretChange: (value: string) => void;
+  onDisconnect: (next: GDriveBackend) => void;
   savedSecretMatchesBackend: boolean;
   builtinClientAvailable?: boolean;
 }) {
@@ -85,33 +87,41 @@ export function GDriveForm({
   };
 
   let actionLabel = t("settings.backup.connection.gdrive.signIn");
-  if (connected) actionLabel = t("settings.backup.connection.gdrive.reauth");
+  if (connected) actionLabel = t("settings.backup.connection.gdrive.disconnect");
   if (signingIn) actionLabel = t("settings.backup.connection.gdrive.signingIn");
+
+  const handleDisconnect = () => {
+    if (signingIn) return;
+    setAuthError(null);
+    setClientSecret("");
+    onDisconnect({ ...backend, accountEmail: "" });
+  };
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-3 rounded-md border border-line bg-subtle/30 px-3 py-2">
-        <div className="min-w-0">
-          <p className="truncate text-body text-fg">
-            {connected
-              ? t("settings.backup.connection.gdrive.connectedAs", { email: backend.accountEmail })
-              : t("settings.backup.connection.gdrive.notConnected")}
-          </p>
-          <p className="mt-0.5 text-caption leading-relaxed text-fg-muted">
-            {t("settings.backup.connection.gdrive.signInHint")}
-          </p>
-        </div>
+      <div className="flex items-center justify-between gap-3">
+        <p className="min-w-0 truncate text-body text-fg">
+          {connected
+            ? t("settings.backup.connection.gdrive.connectedAs", { email: backend.accountEmail })
+            : t("settings.backup.connection.gdrive.notConnected")}
+        </p>
         <Button
           variant="secondary"
           size="sm"
           className="shrink-0"
           disabled={signingIn}
-          onClick={() => void handleSignIn()}
+          onClick={connected ? handleDisconnect : () => void handleSignIn()}
         >
           {signingIn && <Icon icon={Loader2} className="animate-spin" />}
           {actionLabel}
         </Button>
       </div>
+
+      {!connected && (
+        <p className="text-caption leading-relaxed text-fg-muted">
+          {t("settings.backup.connection.gdrive.signInHint")}
+        </p>
+      )}
 
       {showBuiltinUnavailable && (
         <InlineAlert variant="info">

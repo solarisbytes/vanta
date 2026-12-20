@@ -15,9 +15,11 @@ vi.mock("@/services/tauri", async (importOriginal) => {
 function Harness({
   onSecret,
   builtinClientAvailable,
+  onDisconnect,
 }: {
   onSecret?: (value: string) => void;
   builtinClientAvailable?: boolean;
+  onDisconnect?: (next: BackupBackendConfig) => void;
 }) {
   const [backend, setBackend] = useState<BackupBackendConfig>({
     kind: "gdrive",
@@ -35,6 +37,11 @@ function Harness({
       onSecretChange={(value) => {
         setSecret(value);
         onSecret?.(value);
+      }}
+      onDisconnect={(next) => {
+        onDisconnect?.(next);
+        setBackend(next);
+        setSecret("");
       }}
       savedSecretMatchesBackend={false}
       builtinClientAvailable={builtinClientAvailable}
@@ -63,7 +70,28 @@ describe("GDriveForm", () => {
     });
     expect(signInGoogleDrive).toHaveBeenCalledWith(undefined, undefined);
     expect(onSecret).toHaveBeenCalledWith(JSON.stringify({ refreshToken: "rt-123" }));
-    expect(screen.getByRole("button", { name: "重新授权" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "取消授权" })).toBeTruthy();
+  });
+
+  it("disconnects and clears the credential", async () => {
+    signInGoogleDrive.mockResolvedValue({
+      accountEmail: "user@example.com",
+      refreshToken: "rt-789",
+    });
+    const user = userEvent.setup();
+    const onDisconnect = vi.fn();
+    render(<Harness onDisconnect={onDisconnect} />);
+
+    await user.click(screen.getByRole("button", { name: "连接 Google 账号" }));
+    await waitFor(() => {
+      expect(screen.getByText("已连接：user@example.com")).toBeTruthy();
+    });
+
+    await user.click(screen.getByRole("button", { name: "取消授权" }));
+
+    expect(onDisconnect).toHaveBeenCalledWith(expect.objectContaining({ accountEmail: "" }));
+    expect(screen.getByText("尚未连接")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "连接 Google 账号" })).toBeTruthy();
   });
 
   it("passes bring-your-own client credentials when provided", async () => {
@@ -129,7 +157,7 @@ describe("GDriveForm", () => {
     await user.click(screen.getByRole("button", { name: "连接 Google 账号" }));
 
     expect(signInGoogleDrive).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert").textContent).toContain("OAuth Client ID");
+    expect(screen.getByRole("alert").textContent).toContain("Client ID");
   });
 
   it("reveals the custom client fields when the flag flips after mount", () => {

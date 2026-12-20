@@ -763,6 +763,7 @@ export interface BackupChannelPatch {
   name: string;
   backend: BackupBackendConfig;
   secret?: string;
+  clearSecret?: boolean;
 }
 
 export interface BackupConfigPatch {

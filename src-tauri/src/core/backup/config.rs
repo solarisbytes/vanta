@@ -473,6 +473,9 @@ pub struct BackupChannelPatch {
     pub backend: BackendConfig,
     /// Non-empty = write to keyring for this channel; empty/None = unchanged.
     pub secret: Option<String>,
+    /// Clear any stored secret for this channel before applying `secret`.
+    #[serde(default)]
+    pub clear_secret: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -771,6 +774,16 @@ pub fn apply_patch_deferred(
                     existing.secret_from_keyring = false;
                     existing.secret_loaded = true;
                     existing.last_error = None;
+                }
+                if channel_patch.clear_secret {
+                    if let Some(account) = existing.keyring_account() {
+                        removed_accounts.push(account);
+                    }
+                    existing.secret.clear();
+                    existing.has_keyring_secret = false;
+                    existing.secret_dirty = false;
+                    existing.secret_from_keyring = false;
+                    existing.secret_loaded = true;
                 }
                 if let Some(secret) = provided_secret {
                     existing.secret = secret.to_string();
@@ -1090,6 +1103,7 @@ mod tests {
                     name: "Primary".to_string(),
                     backend: webdav_backend(),
                     secret: Some(String::new()),
+                    clear_secret: false,
                 }),
                 interval_hours: Some(720),
                 keep_snapshots: Some(1),
@@ -1117,6 +1131,7 @@ mod tests {
                     name: "Home".to_string(),
                     backend: webdav_backend(),
                     secret: Some("webdav-pass".to_string()),
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1131,6 +1146,7 @@ mod tests {
                     name: String::new(),
                     backend: s3_backend(),
                     secret: Some("s3-secret".to_string()),
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1150,6 +1166,7 @@ mod tests {
                     name: "Cloud".to_string(),
                     backend: s3_backend(),
                     secret: None,
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1167,6 +1184,7 @@ mod tests {
                     name: "Cloud".to_string(),
                     backend: webdav_backend(),
                     secret: None,
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1212,6 +1230,7 @@ mod tests {
                     name: String::new(),
                     backend: webdav_backend(),
                     secret: None,
+                    clear_secret: false,
                 }),
                 auto_backup: Some(true),
                 ..BackupConfigPatch::default()
@@ -1232,6 +1251,7 @@ mod tests {
                         path: "/tmp/vanta-backup-test".to_string(),
                     },
                     secret: None,
+                    clear_secret: false,
                 }),
                 auto_backup: Some(true),
                 ..BackupConfigPatch::default()
@@ -1260,6 +1280,7 @@ mod tests {
                     name: long_name,
                     backend: webdav_backend(),
                     secret: None,
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1276,6 +1297,7 @@ mod tests {
                     name: "ok".to_string(),
                     backend: webdav_backend(),
                     secret: Some("   ".to_string()),
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1284,6 +1306,35 @@ mod tests {
         .unwrap();
         assert_eq!(config.channels[0].secret, "existing");
         assert_eq!(config.channels[0].name, "ok");
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn upsert_clear_secret_removes_stored_credential() {
+        let paths = temp_paths("clear-secret");
+        let mut config = BackupConfig {
+            channels: vec![channel("chan1", webdav_backend(), "existing")],
+            ..BackupConfig::default()
+        };
+        config.channels[0].has_keyring_secret = true;
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "chan1".to_string(),
+                    name: "Primary".to_string(),
+                    backend: webdav_backend(),
+                    secret: None,
+                    clear_secret: true,
+                }),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert!(config.channels[0].secret.is_empty());
+        assert!(!config.channels[0].has_keyring_secret);
+        assert!(!config.channels[0].has_secret());
         let _ = fs::remove_dir_all(&paths.root);
     }
 
@@ -1398,6 +1449,7 @@ mod tests {
                         addressing_style: AddressingStyle::Auto,
                     },
                     secret: None,
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1420,6 +1472,7 @@ mod tests {
                         addressing_style: AddressingStyle::Auto,
                     },
                     secret: None,
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1454,6 +1507,7 @@ mod tests {
                         path: "/tmp/vanta-backup-switch".to_string(),
                     },
                     secret: None,
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1483,6 +1537,7 @@ mod tests {
                     name: String::new(),
                     backend: gdrive("bad id", "user@example.com", ""),
                     secret: Some("rt".to_string()),
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1499,6 +1554,7 @@ mod tests {
                     name: String::new(),
                     backend: gdrive("", "user@example.com", "bad client"),
                     secret: Some("rt".to_string()),
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1516,6 +1572,7 @@ mod tests {
                     name: String::new(),
                     backend: gdrive("", "", ""),
                     secret: None,
+                    clear_secret: false,
                 }),
                 ..BackupConfigPatch::default()
             },
@@ -1543,6 +1600,7 @@ mod tests {
                     name: String::new(),
                     backend: gdrive("folder_123", "user@example.com", ""),
                     secret: Some("{\"refreshToken\":\"rt\"}".to_string()),
+                    clear_secret: false,
                 }),
                 auto_backup: Some(true),
                 ..BackupConfigPatch::default()

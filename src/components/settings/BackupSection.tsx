@@ -251,14 +251,6 @@ export function BackupSection() {
             : t("settings.backup.connection.test")}
         </Button>
         <Button
-          variant="secondary"
-          className={CONTROL_MIN_WIDTH_CLASS}
-          disabled={config.busyAction === "save" || config.busyAction === "delete"}
-          onClick={() => runWithDiscardGuard(() => goBackToList())}
-        >
-          {t("settings.common.cancel")}
-        </Button>
-        <Button
           variant="primary"
           className={CONTROL_MIN_WIDTH_CLASS}
           disabled={!formState.canSave}
