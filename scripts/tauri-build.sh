@@ -6,8 +6,52 @@ set -euo pipefail
 # does not already provide one (CI injects TAURI_SIGNING_PRIVATE_KEY secrets).
 # Usage: ./scripts/tauri-build.sh [extra tauri build args...]
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "${ROOT_DIR}"
+
+# Keep build-machine paths out of compiled binaries. `strip = true` removes
+# symbols but not runtime strings such as panic locations, so remap them at
+# compile time. Cargo's encoded form handles paths containing spaces safely.
+append_rustflag() {
+  if [ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
+    CARGO_ENCODED_RUSTFLAGS+=$'\x1f'"$1"
+  else
+    CARGO_ENCODED_RUSTFLAGS="$1"
+  fi
+}
+
+add_remap() {
+  local from="${1%/}"
+  if [ -n "${from}" ]; then
+    append_rustflag "--remap-path-prefix=${from}=$2"
+  fi
+}
+
+# Preserve caller-supplied flags while converting RUSTFLAGS to Cargo's encoded
+# form. Cargo rejects RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS being set together.
+if [ -n "${RUSTFLAGS:-}" ]; then
+  read -r -a caller_rustflags <<< "${RUSTFLAGS}"
+  for flag in "${caller_rustflags[@]}"; do
+    append_rustflag "${flag}"
+  done
+  unset RUSTFLAGS
+fi
+
+# Add more specific prefixes before the home directory mapping.
+add_remap "${ROOT_DIR}" /build/vanta
+if [ -n "${CARGO_HOME:-}" ]; then
+  add_remap "${CARGO_HOME}" /build/cargo-home
+fi
+if [ -n "${RUSTUP_HOME:-}" ]; then
+  add_remap "${RUSTUP_HOME}" /build/rustup-home
+fi
+if [ -n "${TMPDIR:-}" ]; then
+  add_remap "${TMPDIR}" /build/tmp
+fi
+if [ -n "${HOME:-}" ]; then
+  add_remap "${HOME}" /build/home
+fi
+export CARGO_ENCODED_RUSTFLAGS
 
 KEY_FILE="${ROOT_DIR}/.tauri/vanta-updater.key"
 PASSWORD_FILE="${ROOT_DIR}/.tauri/vanta-updater.password"
