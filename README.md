@@ -33,7 +33,17 @@ pnpm install
 pnpm install:local
 ```
 
-Release packages are unsigned. On macOS allow the app under **System Settings → Privacy & Security → Open Anyway** (or run `xattr -dr com.apple.quarantine /Applications/Vanta.app`); on Windows choose **More info → Run anyway** at the SmartScreen prompt. Every Release ships `SHA256SUMS` for verification.
+Release packages are unsigned. On Windows choose **More info → Run anyway** at the SmartScreen prompt. Every Release ships `SHA256SUMS` for verification.
+
+### macOS unsigned app note
+
+If macOS refuses to open the app with a message like **"Vanta is damaged and can't be opened"** or **"cannot be opened because the developer cannot be verified"**, clear the quarantine flag:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Vanta.app
+```
+
+Alternatively open **System Settings → Privacy & Security** and click **Open Anyway**. If you installed to a custom directory, adjust the path accordingly.
 
 ## Build & Release
 

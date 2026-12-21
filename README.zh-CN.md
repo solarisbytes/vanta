@@ -33,7 +33,17 @@ pnpm install
 pnpm install:local
 ```
 
-发布包未做代码签名。macOS 首次打开请在 **系统设置 → 隐私与安全性 → 仍要打开**（或执行 `xattr -dr com.apple.quarantine /Applications/Vanta.app`）；Windows 在 SmartScreen 提示中选择 **更多信息 → 仍要运行**。每个 Release 附带 `SHA256SUMS` 可校验完整性。
+发布包未做代码签名。Windows 在 SmartScreen 提示中选择 **更多信息 → 仍要运行**。每个 Release 附带 `SHA256SUMS` 可校验完整性。
+
+### macOS 未签名应用提示
+
+如果 macOS 提示 **「Vanta 已损坏，无法打开」** 或 **「无法打开，因为无法验证开发者」**，清除隔离属性即可：
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Vanta.app
+```
+
+也可以在 **系统设置 → 隐私与安全性** 中点击 **仍要打开**。若安装到了自定义目录，请相应调整命令中的路径。
 
 ## 构建与发布
 
