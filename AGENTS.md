@@ -17,6 +17,7 @@ Tauri 2 (2.12.x) + React 19 + TypeScript + Tailwind CSS v4 desktop client managi
 - `src/**` (UI, Tailwind tokens, pages, Zustand stores) → `.agents/rules/frontend-ui.md`.
 - `src-tauri/**` (CoreManager, ConfigEngine, system proxy, tray, Tauri commands) → `.agents/rules/rust-tauri.md`.
 - Adding or changing a Tauri IPC command or event end-to-end → `.agents/skills/add-tauri-ipc/SKILL.md`.
+- Cutting/pushing a release (version bump, tag, Release workflow verification) → `.agents/skills/release/SKILL.md`.
 - Plugins, capabilities, permissions, CSP, remote content → `.agents/skills/tauri-security/SKILL.md`. The project runs Tauri 2.12.x, so ignore 2.13+ only APIs; this skill is managed by the skills installer (`skills-lock.json`) — update it by reinstalling, never hand-edit.
 
 ## Local Commands
