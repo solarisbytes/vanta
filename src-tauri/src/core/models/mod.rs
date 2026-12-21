@@ -160,4 +160,25 @@ mod tests {
         };
         assert_eq!(corrupt.sanitized().find_process_mode, "strict");
     }
+
+    #[test]
+    fn settings_deserializes_legacy_subscription_keys() {
+        let mut value = serde_json::to_value(AppSettings::default()).expect("serialize settings");
+        let object = value.as_object_mut().expect("settings object");
+        object.remove("autoUpdateProfiles");
+        object.remove("profileUpdateIntervalHours");
+        object.insert(
+            "autoUpdateSubscriptions".to_string(),
+            serde_json::Value::Bool(false),
+        );
+        object.insert(
+            "subscriptionUpdateIntervalHours".to_string(),
+            serde_json::Value::from(24),
+        );
+
+        let parsed: AppSettings =
+            serde_json::from_value(value).expect("legacy subscription keys should deserialize");
+        assert!(!parsed.auto_update_profiles);
+        assert_eq!(parsed.profile_update_interval_hours, 24);
+    }
 }

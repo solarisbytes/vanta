@@ -1,6 +1,6 @@
 use crate::core::config_engine::{is_safe_provider_name, DEFAULT_BASE_YAML};
 use crate::core::models::{
-    ComposeDiagnostics, ComposeRename, CompositionSourceMode, SubscriptionRuleEntry, SyntheticGroup,
+    ComposeDiagnostics, ComposeRename, CompositionSourceMode, ProfileRuleEntry, SyntheticGroup,
 };
 use crate::core::policy::filter::{is_info_node, INFO_NODE_EXCLUDE_FILTER};
 use crate::t;
@@ -66,7 +66,7 @@ pub struct SourceSymbols {
     pub group_map: HashMap<String, String>,
 }
 
-/// Read-only topology facts produced by the multi-subscription composer.
+/// Read-only topology facts produced by the multi-profile composer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposedTopology {
     pub main_group: String,
@@ -83,8 +83,8 @@ pub struct ComposedTopology {
     pub proxy_provider_keys: Vec<String>,
     /// Current `proxies` members per composed policy group.
     pub group_members: BTreeMap<String, Vec<String>>,
-    /// Subscription rules (including synthesized `MATCH`) grouped by resolved target name.
-    pub subscription_rules_by_target: BTreeMap<String, Vec<SubscriptionRuleEntry>>,
+    /// Profile rules (including synthesized `MATCH`) grouped by resolved target name.
+    pub profile_rules_by_target: BTreeMap<String, Vec<ProfileRuleEntry>>,
 }
 
 impl ComposedTopology {
@@ -95,10 +95,10 @@ impl ComposedTopology {
         valid_targets.insert("PROXY".to_string());
         let mut group_members = BTreeMap::new();
         group_members.insert("PROXY".to_string(), vec!["DIRECT".to_string()]);
-        let mut subscription_rules_by_target = BTreeMap::new();
-        subscription_rules_by_target.insert(
+        let mut profile_rules_by_target = BTreeMap::new();
+        profile_rules_by_target.insert(
             "DIRECT".to_string(),
-            vec![SubscriptionRuleEntry {
+            vec![ProfileRuleEntry {
                 condition: "MATCH".to_string(),
                 modifiers: Vec::new(),
             }],
@@ -113,7 +113,7 @@ impl ComposedTopology {
             has_proxy_providers: false,
             proxy_provider_keys: Vec::new(),
             group_members,
-            subscription_rules_by_target,
+            profile_rules_by_target,
         }
     }
 }
@@ -153,7 +153,7 @@ struct SourceBucket {
     dedicated_group_name: Option<String>,
 }
 
-/// Pure multi-subscription YAML compiler.
+/// Pure multi-profile YAML compiler.
 ///
 /// - 0 sources: returns `DEFAULT_BASE_YAML`.
 /// - 1 `Full` source (Fast Path): returns `raw_yaml` verbatim with zero mutation.
@@ -246,7 +246,7 @@ pub fn compose_sources(
             .map(|groups| extract_group_members_map(groups))
             .unwrap_or_default();
         let proxy_provider_keys = extract_provider_keys(&root);
-        let subscription_rules_by_target = extract_subscription_rules_by_target(&rule_origins);
+        let profile_rules_by_target = extract_profile_rules_by_target(&rule_origins);
         let mut sources_map = HashMap::new();
         sources_map.insert(
             src.profile_id.to_string(),
@@ -268,7 +268,7 @@ pub fn compose_sources(
             Vec::new(),
             proxy_provider_keys,
             group_members,
-            subscription_rules_by_target,
+            profile_rules_by_target,
         );
         return Ok(ComposeOutput {
             yaml: src.raw_yaml.to_string(),
@@ -537,7 +537,7 @@ pub fn compose_sources(
         }
     }
     let group_members = extract_group_members_map(&all_groups);
-    let subscription_rules_by_target = extract_subscription_rules_by_target(&rule_origins);
+    let profile_rules_by_target = extract_profile_rules_by_target(&rule_origins);
     let topology = build_topology(
         source_symbols,
         main_group,
@@ -546,7 +546,7 @@ pub fn compose_sources(
         synthetic_groups.clone(),
         proxy_provider_keys,
         group_members,
-        subscription_rules_by_target,
+        profile_rules_by_target,
     );
 
     Ok(ComposeOutput {
@@ -1125,10 +1125,10 @@ fn extract_group_members_map(groups: &[Value]) -> BTreeMap<String, Vec<String>> 
     map
 }
 
-fn extract_subscription_rules_by_target(
+fn extract_profile_rules_by_target(
     rule_origins: &[ComposedRuleOrigin],
-) -> BTreeMap<String, Vec<SubscriptionRuleEntry>> {
-    let mut map: BTreeMap<String, Vec<SubscriptionRuleEntry>> = BTreeMap::new();
+) -> BTreeMap<String, Vec<ProfileRuleEntry>> {
+    let mut map: BTreeMap<String, Vec<ProfileRuleEntry>> = BTreeMap::new();
     for origin in rule_origins {
         let line = origin.line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -1161,7 +1161,7 @@ fn extract_subscription_rules_by_target(
             .collect();
         map.entry(target.to_string())
             .or_default()
-            .push(SubscriptionRuleEntry {
+            .push(ProfileRuleEntry {
                 condition,
                 modifiers,
             });
@@ -1178,7 +1178,7 @@ fn build_topology(
     synthetic_groups: Vec<SyntheticGroup>,
     proxy_provider_keys: Vec<String>,
     group_members: BTreeMap<String, Vec<String>>,
-    subscription_rules_by_target: BTreeMap<String, Vec<SubscriptionRuleEntry>>,
+    profile_rules_by_target: BTreeMap<String, Vec<ProfileRuleEntry>>,
 ) -> ComposedTopology {
     let static_nodes = dedupe_preserve_order(proxy_names);
     let proxy_provider_keys = dedupe_preserve_order(proxy_provider_keys);
@@ -1197,7 +1197,7 @@ fn build_topology(
         has_proxy_providers,
         proxy_provider_keys,
         group_members,
-        subscription_rules_by_target,
+        profile_rules_by_target,
     }
 }
 

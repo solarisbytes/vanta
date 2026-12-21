@@ -29,7 +29,7 @@ const topology: PolicyTopology = {
   hasProxyProviders: false,
   proxyProviderKeys: [],
   groupMembers: {},
-  subscriptionRulesByTarget: {},
+  profileRulesByTarget: {},
 };
 
 const policies: Policy[] = [

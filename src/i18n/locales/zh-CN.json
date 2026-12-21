@@ -140,7 +140,7 @@
       "loadError": "无法读取生效配置",
       "rules": {
         "title": "规则",
-        "summary": "共 {{total}} 条（自定义 {{custom}} / 订阅 {{subscription}} / 隐式 {{implicit}} / 防泄露 {{guard}}）"
+        "summary": "共 {{total}} 条（自定义 {{custom}} / 订阅 {{profile}} / 隐式 {{implicit}} / 防泄露 {{guard}}）"
       },
       "overrides": {
         "title": "自定义覆写",
@@ -369,10 +369,10 @@
           "every2Hours": "每 2 小时"
         }
       },
-      "autoUpdateSubscriptions": {
+      "autoUpdateProfiles": {
         "title": "自动更新订阅"
       },
-      "subUpdateInterval": {
+      "profileUpdateInterval": {
         "title": "订阅更新间隔"
       },
       "coreAutoUpdate": {
@@ -832,7 +832,7 @@
     "row": {
       "expireSummary": "到期 <date>{{date}}</date> · 剩余 <days>{{days}}</days> 天",
       "noUrl": "未提供订阅地址",
-      "remoteSubscription": "远程订阅",
+      "remoteProfile": "远程订阅",
       "localYaml": "本地 YAML 配置",
       "activeAria": "当前配置 {{name}}",
       "activateAria": "启用配置 {{name}}",
@@ -1116,7 +1116,7 @@
       "tabs": {
         "ariaLabel": "规则视图",
         "mine": "我的规则",
-        "subscription": "订阅规则",
+        "profile": "订阅规则",
         "runtime": "运行规则"
       },
       "unsavedNotice": "有未保存的更改。运行时仍使用已保存的规则。",
@@ -1217,7 +1217,7 @@
     },
     "myRules": {
       "title": "我的规则",
-      "beforeSubscription": "排在配置规则之前",
+      "beforeProfile": "排在配置规则之前",
       "add": "添加规则",
       "searchAriaLabel": "搜索我的规则",
       "searchPlaceholder": "搜索我的规则",
@@ -1233,7 +1233,7 @@
       "moveDown": "下移",
       "edit": "编辑",
       "delete": "删除",
-      "subscription": {
+      "profile": {
         "error": "配置规则暂时无法读取。",
         "loading": "正在读取配置规则…",
         "count_one": "当前配置另有 {{count}} 条只读规则，排在自定义规则之后。",
@@ -1251,7 +1251,7 @@
       },
       "sources": {
         "custom": "我的规则",
-        "subscription": "订阅",
+        "profile": "订阅",
         "implicit": "默认",
         "guard": "防泄露保护",
         "unknown": "未归属"
@@ -1330,7 +1330,7 @@
       "externalOnly": "通过外部控制器只能获取远程或文件规则集已加载的规则数与更新时间，无法查看具体条目。此处不会重新下载，以免把规则定义误当成内核实际加载的内容。",
       "fetchedAt": "规则集状态读取于 {{time}}"
     },
-    "subscription": {
+    "profile": {
       "title": "订阅规则",
       "readOnly": "只读",
       "loading": "读取中…",
@@ -1521,7 +1521,7 @@
     "ui": {
       "loadBackendFailed": "加载后端状态失败"
     },
-    "subscriptionRefreshBlocked": {
+    "profileRefreshBlocked": {
       "title": "订阅更新已阻止",
       "description": "新订阅会导致已有规则或策略引用失效，已保留旧版本"
     }
@@ -1847,7 +1847,7 @@
         "tabMatchedRules": "选择已有规则",
         "tabCustomRules": "自定义规则",
         "searchGroupsPlaceholder": "搜索订阅策略组…",
-        "noSubscriptionGroups": "当前已启用订阅中没有可合并的策略组",
+        "noProfileGroups": "当前已启用订阅中没有可合并的策略组",
         "groupRuleCount_one": "{{count}} 条规则",
         "groupRuleCount_other": "{{count}} 条规则",
         "groupInheritedRuleCount_one": "经由 {{via}} · {{count}} 条规则",

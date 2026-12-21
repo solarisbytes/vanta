@@ -104,7 +104,7 @@ pub struct SnapshotProfile {
 }
 
 /// Domain-level, portable state. Deliberately excludes device preferences, controller secrets,
-/// UI state, derived subscription statistics and runtime/cache files.
+/// UI state, derived profile statistics and runtime/cache files.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotPayload {
@@ -305,7 +305,7 @@ pub fn validate_snapshot(payload: &SnapshotPayload) -> Result<(), String> {
                 )
             })?;
         }
-        profile_store::validate_subscription_headers(&profile.headers).map_err(|e| {
+        profile_store::validate_profile_headers(&profile.headers).map_err(|e| {
             t!(
                 "core.snapshot.profileInvalidHeaders",
                 arg0 = profile.name,

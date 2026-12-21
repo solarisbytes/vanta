@@ -23,7 +23,7 @@ import {
   describeTargetLabel,
   groupTargetRefKey,
   normalizeRuleBindingKey,
-  resolveSubscriptionGroupName,
+  resolveProfileGroupName,
   type LocalShadowingResult,
 } from "@/lib/policyModel";
 import type {
@@ -31,8 +31,8 @@ import type {
   Policy,
   PolicyTopology,
   Rule,
-  SubscriptionGroupRef,
-  SubscriptionRuleBinding,
+  ProfileGroupRef,
+  ProfileRuleBinding,
 } from "@/types/vanta";
 import { RuleConditionBuilder } from "./RuleConditionBuilder";
 
@@ -40,7 +40,7 @@ type EntryTab = "mergedGroups" | "matchedRules" | "customRules";
 
 interface GroupOption {
   key: string;
-  ref: SubscriptionGroupRef;
+  ref: ProfileGroupRef;
   label: string;
   resolvedName: string;
   ruleCount: number;
@@ -50,7 +50,7 @@ interface GroupOption {
 
 interface ExistingRuleItem {
   id: string;
-  kind: "subscription" | "custom";
+  kind: "profile" | "custom";
   condition: string;
   modifiers: string[];
   originalTarget: string;
@@ -63,16 +63,16 @@ interface PolicyEntrySectionProps {
   policyName: string;
   activeTab?: EntryTab;
   onChangeActiveTab?: (tab: EntryTab) => void;
-  mergedGroups: readonly SubscriptionGroupRef[];
-  matchedRules: readonly SubscriptionRuleBinding[];
+  mergedGroups: readonly ProfileGroupRef[];
+  matchedRules: readonly ProfileRuleBinding[];
   ownedRules: readonly Rule[];
   otherCustomRules: readonly Rule[];
   allPolicies: readonly Policy[];
   topology: PolicyTopology | null;
   shadowing: LocalShadowingResult;
   diagnostics: readonly LocalizedDiagnostic[];
-  onChangeMergedGroups: (next: SubscriptionGroupRef[]) => void;
-  onChangeMatchedRules: (next: SubscriptionRuleBinding[]) => void;
+  onChangeMergedGroups: (next: ProfileGroupRef[]) => void;
+  onChangeMatchedRules: (next: ProfileRuleBinding[]) => void;
   onChangeOwnedRules: (next: Rule[]) => void;
   onToggleReassignCustomRule: (ruleId: string) => void;
   reassignedCustomRuleIds: ReadonlySet<string>;
@@ -136,11 +136,11 @@ export function PolicyEntrySection({
     const options: GroupOption[] = [];
     const seenResolved = new Set<string>();
 
-    const pushOpt = (ref: SubscriptionGroupRef, label: string) => {
-      const resolved = resolveSubscriptionGroupName(ref, topology);
+    const pushOpt = (ref: ProfileGroupRef, label: string) => {
+      const resolved = resolveProfileGroupName(ref, topology);
       if (!resolved || seenResolved.has(resolved)) return;
       seenResolved.add(resolved);
-      const directRules = topology.subscriptionRulesByTarget[resolved] ?? [];
+      const directRules = topology.profileRulesByTarget[resolved] ?? [];
       if (directRules.length > 0) {
         options.push({
           key: groupTargetRefKey(ref),
@@ -226,18 +226,18 @@ export function PolicyEntrySection({
     return total;
   }, [groupOptions, selectedGroupKeys]);
 
-  const subscriptionRuleItems = useMemo<ExistingRuleItem[]>(() => {
+  const profileRuleItems = useMemo<ExistingRuleItem[]>(() => {
     if (!topology) return [];
     const items: ExistingRuleItem[] = [];
     const seenSubKeys = new Set<string>();
-    for (const [targetName, entries] of Object.entries(topology.subscriptionRulesByTarget)) {
+    for (const [targetName, entries] of Object.entries(topology.profileRulesByTarget)) {
       for (const entry of entries) {
         const bindingKey = normalizeRuleBindingKey(entry.condition, entry.modifiers);
         if (seenSubKeys.has(bindingKey)) continue;
         seenSubKeys.add(bindingKey);
         items.push({
-          id: `sub:${bindingKey}`,
-          kind: "subscription",
+          id: `profile:${bindingKey}`,
+          kind: "profile",
           condition: entry.condition,
           modifiers: entry.modifiers,
           originalTarget: targetName,
@@ -263,8 +263,8 @@ export function PolicyEntrySection({
   );
 
   const existingRuleItems = useMemo<ExistingRuleItem[]>(
-    () => [...customRuleItems, ...subscriptionRuleItems],
-    [customRuleItems, subscriptionRuleItems]
+    () => [...customRuleItems, ...profileRuleItems],
+    [customRuleItems, profileRuleItems]
   );
 
   const filteredExistingRules = useMemo(() => {
@@ -287,7 +287,7 @@ export function PolicyEntrySection({
     return map;
   }, [diagnostics]);
 
-  const toggleGroup = (ref: SubscriptionGroupRef) => {
+  const toggleGroup = (ref: ProfileGroupRef) => {
     const key = groupTargetRefKey(ref);
     if (selectedGroupKeys.has(key)) {
       onChangeMergedGroups(mergedGroups.filter((g) => groupTargetRefKey(g) !== key));
@@ -296,7 +296,7 @@ export function PolicyEntrySection({
     }
   };
 
-  const toggleMatchedSubRule = (binding: SubscriptionRuleBinding) => {
+  const toggleMatchedProfileRule = (binding: ProfileRuleBinding) => {
     const key = normalizeRuleBindingKey(binding.condition, binding.modifiers);
     if (selectedMatchedKeys.has(key)) {
       onChangeMatchedRules(
@@ -363,7 +363,7 @@ export function PolicyEntrySection({
 
             {filteredGroups.length === 0 ? (
               <EmptyState className="border-y border-line py-4 text-caption">
-                {t("policies.detail.entry.noSubscriptionGroups")}
+                {t("policies.detail.entry.noProfileGroups")}
               </EmptyState>
             ) : (
               <div className="divide-y divide-line border-y border-line">
@@ -566,7 +566,7 @@ export function PolicyEntrySection({
                           size="icon-xs"
                           variant="ghost"
                           aria-label={t("policies.detail.rules.deleteAria")}
-                          onClick={() => toggleMatchedSubRule(b)}
+                          onClick={() => toggleMatchedProfileRule(b)}
                         >
                           <Icon icon={X} size="xs" />
                         </Button>
@@ -603,24 +603,25 @@ export function PolicyEntrySection({
                   </EmptyState>
                 }
                 renderItem={(item) => {
-                  const selected =
-                    item.kind === "subscription"
-                      ? selectedMatchedKeys.has(item.bindingKey)
-                      : Boolean(item.ruleId && reassignedCustomRuleIds.has(item.ruleId));
-                  const owner =
-                    item.kind === "subscription"
-                      ? shadowing.ruleOwnerByKey.get(item.bindingKey)
-                      : undefined;
+                  const isProfileRule = item.kind === "profile";
+                  const selected = isProfileRule
+                    ? selectedMatchedKeys.has(item.bindingKey)
+                    : Boolean(item.ruleId && reassignedCustomRuleIds.has(item.ruleId));
+                  const owner = isProfileRule
+                    ? shadowing.ruleOwnerByKey.get(item.bindingKey)
+                    : undefined;
                   const shadowedByOther = owner && owner.policyId !== policyId ? owner : null;
+                  const sourceBadgeLabel = isProfileRule
+                    ? item.originalTarget
+                    : t("policies.detail.entry.myRuleTag");
+                  const actionLabel = selected
+                    ? t("policies.detail.egress.selected")
+                    : t("policies.detail.egress.select");
                   return (
                     <div className="flex h-full items-center justify-between gap-2 border-b border-line/60 px-1 text-xs">
                       <div className="flex min-w-0 flex-1 items-center gap-1.5">
                         <Num className="truncate text-fg">{item.condition}</Num>
-                        {item.kind === "custom" ? (
-                          <Badge variant="neutral">{t("policies.detail.entry.myRuleTag")}</Badge>
-                        ) : (
-                          <Badge variant="neutral">{item.originalTarget}</Badge>
-                        )}
+                        <Badge variant="neutral">{sourceBadgeLabel}</Badge>
                         {shadowedByOther && (
                           <Badge variant="warning">
                             {t("policies.detail.entry.shadowedByRank", {
@@ -634,10 +635,10 @@ export function PolicyEntrySection({
                         size="xs"
                         variant={selected ? "secondary" : "ghost"}
                         aria-pressed={selected}
-                        aria-label={`${selected ? t("policies.detail.egress.selected") : t("policies.detail.egress.select")} ${item.condition}`}
+                        aria-label={`${actionLabel} ${item.condition}`}
                         onClick={() => {
-                          if (item.kind === "subscription") {
-                            toggleMatchedSubRule({
+                          if (isProfileRule) {
+                            toggleMatchedProfileRule({
                               condition: item.condition,
                               modifiers: item.modifiers,
                             });
@@ -646,9 +647,7 @@ export function PolicyEntrySection({
                           }
                         }}
                       >
-                        {selected
-                          ? t("policies.detail.egress.selected")
-                          : t("policies.detail.egress.select")}
+                        {actionLabel}
                       </Button>
                     </div>
                   );

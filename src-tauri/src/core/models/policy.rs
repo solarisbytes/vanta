@@ -37,7 +37,7 @@ impl Default for OverrideFileV2 {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct SubscriptionRuleBinding {
+pub struct ProfileRuleBinding {
     pub condition: String,
     #[serde(default)]
     pub modifiers: Vec<String>,
@@ -52,14 +52,14 @@ struct PolicyWire {
     egress: Egress,
     scheduler: Scheduler,
     #[serde(default)]
-    merged_groups: Vec<SubscriptionGroupRef>,
+    merged_groups: Vec<ProfileGroupRef>,
     #[serde(default)]
-    matched_rules: Vec<SubscriptionRuleBinding>,
+    matched_rules: Vec<ProfileRuleBinding>,
     #[serde(default)]
     placements: Vec<Placement>,
     // Legacy v2 single-select fields accepted on read for seamless upgrade.
     #[serde(default)]
-    alias: Option<SubscriptionGroupRef>,
+    alias: Option<ProfileGroupRef>,
     #[serde(default)]
     placement: Option<Placement>,
 }
@@ -73,9 +73,9 @@ pub struct Policy {
     pub egress: Egress,
     pub scheduler: Scheduler,
     #[serde(default)]
-    pub merged_groups: Vec<SubscriptionGroupRef>,
+    pub merged_groups: Vec<ProfileGroupRef>,
     #[serde(default)]
-    pub matched_rules: Vec<SubscriptionRuleBinding>,
+    pub matched_rules: Vec<ProfileRuleBinding>,
     #[serde(default)]
     pub placements: Vec<Placement>,
 }
@@ -205,7 +205,7 @@ pub struct Rule {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum SubscriptionGroupRef {
+pub enum ProfileGroupRef {
     MainGroup,
     ProfileDefault { profile_id: String },
     ProfileGroup { profile_id: String, group: String },
@@ -238,14 +238,14 @@ pub enum TargetRef {
     Builtin { name: String },
 }
 
-impl From<SubscriptionGroupRef> for GroupTargetRef {
-    fn from(value: SubscriptionGroupRef) -> Self {
+impl From<ProfileGroupRef> for GroupTargetRef {
+    fn from(value: ProfileGroupRef) -> Self {
         match value {
-            SubscriptionGroupRef::MainGroup => GroupTargetRef::MainGroup,
-            SubscriptionGroupRef::ProfileDefault { profile_id } => {
+            ProfileGroupRef::MainGroup => GroupTargetRef::MainGroup,
+            ProfileGroupRef::ProfileDefault { profile_id } => {
                 GroupTargetRef::ProfileDefault { profile_id }
             }
-            SubscriptionGroupRef::ProfileGroup { profile_id, group } => {
+            ProfileGroupRef::ProfileGroup { profile_id, group } => {
                 GroupTargetRef::ProfileGroup { profile_id, group }
             }
         }
@@ -311,7 +311,7 @@ pub struct LocalizedDiagnostic {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct SubscriptionRuleEntry {
+pub struct ProfileRuleEntry {
     pub condition: String,
     #[serde(default)]
     pub modifiers: Vec<String>,
@@ -329,7 +329,7 @@ pub struct PolicyTopology {
     pub has_proxy_providers: bool,
     pub proxy_provider_keys: Vec<String>,
     pub group_members: BTreeMap<String, Vec<String>>,
-    pub subscription_rules_by_target: BTreeMap<String, Vec<SubscriptionRuleEntry>>,
+    pub profile_rules_by_target: BTreeMap<String, Vec<ProfileRuleEntry>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -371,7 +371,7 @@ pub struct PolicyWorkspace {
     pub topology: PolicyTopology,
     pub diagnostics: Vec<LocalizedDiagnostic>,
     pub summaries: Vec<CompiledPolicySummary>,
-    /// Resolved subscription group names currently claimed by enabled policies' `mergedGroups`.
+    /// Resolved profile group names currently claimed by enabled policies' `mergedGroups`.
     #[serde(default)]
     pub claimed_groups: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

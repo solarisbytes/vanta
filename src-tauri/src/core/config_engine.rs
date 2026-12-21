@@ -205,7 +205,7 @@ pub fn merge_config_yaml_with_plan(
         );
         set_key(root_map, "tun", Value::Mapping(tun));
 
-        // TUN mode must not rely on subscription/domestic DNS: fake-ip answers local resolver
+        // TUN mode must not rely on profile/domestic DNS: fake-ip answers local resolver
         // queries, while Mihomo's own upstream lookups also follow proxy rules to avoid leaks.
         harden_tun_dns(root_map, settings);
 
@@ -281,13 +281,13 @@ pub fn merge_config_yaml_with_plan(
         apply_compiled_placements(&mut merged_groups, &compiled.placements)?;
         set_key(root_map, "proxy-groups", Value::Sequence(merged_groups));
     }
-    // Subscription probe groups default to a 300 s interval, which wakes every
+    // Profile probe groups default to a 300 s interval, which wakes every
     // member node's HTTP check 12 times an hour. Clamp the runtime copy to a
     // calmer floor; user-defined custom groups keep their explicit interval.
     normalize_probe_group_intervals(root_map, &custom_group_names);
 
-    // 3. Take over subscription rule targets claimed by custom groups or single-rule bindings,
-    //    then prepend compiled custom rules ahead of the rewritten subscription rules.
+    // 3. Take over profile rule targets claimed by custom groups or single-rule bindings,
+    //    then prepend compiled custom rules ahead of the rewritten profile rules.
     if !compiled.target_rewrites.is_empty() || !compiled.rule_rewrites.is_empty() {
         if let Some(rules) = root_map
             .get(Value::from("rules"))
@@ -300,7 +300,7 @@ pub fn merge_config_yaml_with_plan(
                 .iter()
                 .map(|value| match value.as_str() {
                     Some(line) => {
-                        let (rewritten, original) = policy::rewrite_subscription_rule_line(
+                        let (rewritten, original) = policy::rewrite_profile_rule_line(
                             line,
                             &compiled.target_rewrites,
                             &compiled.rule_rewrites,
@@ -324,7 +324,7 @@ pub fn merge_config_yaml_with_plan(
         .iter()
         .map(|rule| Value::from(rule.line.as_str()))
         .collect();
-    // Injected guard rules take precedence over both custom and subscription rules.
+    // Injected guard rules take precedence over both custom and profile rules.
     let guard_rules: Vec<Value> = injected_rule_lines(settings)
         .into_iter()
         .map(Value::from)
@@ -348,7 +348,7 @@ pub fn merge_config_yaml_with_plan(
         .map_err(|e| t!("config.composer.synthesizeRuntimeFailed", e = e))
 }
 
-/// Top-level Mihomo keys that must never come from a profile/subscription.
+/// Top-level Mihomo keys that must never come from a profile.
 ///
 /// The privileged service runs Mihomo as root, so profile-controlled keys that can
 /// bind privileged ports, program packet filters, select interfaces, write/download
@@ -461,7 +461,7 @@ pub fn is_safe_provider_name(name: &str) -> bool {
 
 /// Provider files are written under Mihomo's home dir (`-d`), so only relative,
 /// traversal-free paths made of safe characters are accepted. Leading `./`
-/// segments are common in subscriptions and are normalized away.
+/// segments are common in profiles and are normalized away.
 pub fn is_safe_relative_provider_path(path: &str) -> bool {
     if path.is_empty()
         || path.len() > 200
@@ -603,7 +603,7 @@ pub fn build_rule_plan_from_compiled(
         ),
     };
     let origin_lines: Vec<String> = origins.iter().map(|origin| origin.line.clone()).collect();
-    let rewritten_lines = policy::rewrite_subscription_rules(
+    let rewritten_lines = policy::rewrite_profile_rules(
         &origin_lines,
         &compiled.target_rewrites,
         &compiled.rule_rewrites,
@@ -611,7 +611,7 @@ pub fn build_rule_plan_from_compiled(
     for (index, (origin, (line, rewritten_from))) in origins.iter().zip(rewritten_lines).enumerate()
     {
         let (id, source) = if has_sources {
-            (format!("subscription:{index}"), RuleSource::Subscription)
+            (format!("profile:{index}"), RuleSource::Profile)
         } else {
             (format!("implicit:{index}"), RuleSource::Implicit)
         };
@@ -628,7 +628,7 @@ pub fn build_rule_plan_from_compiled(
     planned
 }
 
-/// Build the source-aware top-level rule sequence from a composed multi-subscription output.
+/// Build the source-aware top-level rule sequence from a composed multi-profile output.
 pub fn build_rule_plan_from_composed(
     composed: Option<&ComposeOutput>,
     settings: &AppSettings,
@@ -682,7 +682,7 @@ pub fn count_yaml_entities(raw_yaml: &str) -> (usize, usize) {
 const DEFAULT_URL_TEST_TOLERANCE_MS: u32 = 150;
 const DEFAULT_PROBE_GROUP_INTERVAL_SECS: u32 = 600;
 
-/// Minimum probe interval applied to subscription-defined `url-test`, `fallback`,
+/// Minimum probe interval applied to profile-defined `url-test`, `fallback`,
 /// and `load-balance` groups in the synthesized runtime config.
 const MIN_PROBE_GROUP_INTERVAL_SECS: u64 = 600;
 
@@ -888,7 +888,7 @@ fn set_key(mapping: &mut Mapping, key: &str, value: Value) {
 /// Enforce a leak-safe DNS configuration for TUN mode.
 ///
 /// `dns-mode: hijack` only moves the OS resolver into Mihomo. If Mihomo then forwards
-/// lookups to domestic or subscription-defined nameservers directly, those queries still
+/// lookups to domestic or profile-defined nameservers directly, those queries still
 /// expose the local network on DNS leak tests. Resolve through foreign DoH endpoints
 /// over the proxy (`respect-rules`), keep local resolvers for proxy node bootstrap and
 /// `direct-nameserver` (which Mihomo only queries after a rule has already chosen `DIRECT`,
@@ -924,7 +924,7 @@ fn harden_tun_dns(mapping: &mut Mapping, settings: &AppSettings) {
 
     let plan = resolve_tun_dns_policy(settings);
 
-    // `profile` mode leaves the subscription DNS untouched (unless leak protection
+    // `profile` mode leaves the profile DNS untouched (unless leak protection
     // forces the leak-safe policy). TUN still hijacks port 53 into Mihomo, so DNS
     // must at least be enabled for that hijack to resolve anything.
     if plan.policy == TUN_DNS_POLICY_PROFILE {
@@ -983,7 +983,7 @@ mod tests {
     use super::*;
     use crate::core::models::{
         CompositionSourceMode, Egress, GroupTargetRef, NodeRef, OverrideFileV2, Placement,
-        PlacementPosition, Policy, Rule, Scheduler, SubscriptionGroupRef, TargetRef,
+        PlacementPosition, Policy, ProfileGroupRef, Rule, Scheduler, TargetRef,
         OVERRIDES_VERSION_V2,
     };
 
@@ -1185,7 +1185,7 @@ rules:
     }
 
     #[test]
-    fn rejects_policy_name_colliding_with_subscription_group() {
+    fn rejects_policy_name_colliding_with_profile_group() {
         let raw = r#"
 proxies:
   - { name: "HK-01", type: ss, server: 1.1.1.1, port: 443 }
@@ -1554,7 +1554,7 @@ rules:
     }
 
     #[test]
-    fn rule_plan_keeps_custom_and_subscription_sources_separate() {
+    fn rule_plan_keeps_custom_and_profile_sources_separate() {
         let raw = "proxy-groups:\n  - name: PROXY\n    type: select\n    proxies: [DIRECT]\n  - name: AI\n    type: select\n    proxies: [DIRECT]\nrules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\n  - MATCH,PROXY\n";
         let overrides = OverrideFileV2 {
             version: OVERRIDES_VERSION_V2,
@@ -1599,8 +1599,8 @@ rules:
         assert_eq!(plan[0].id, "custom:rule-00000001");
         assert_eq!(plan[0].line, "DOMAIN,openai.com,AI");
         assert_eq!(plan[0].source, RuleSource::Custom);
-        assert_eq!(plan[1].source, RuleSource::Subscription);
-        assert_eq!(plan[2].source, RuleSource::Subscription);
+        assert_eq!(plan[1].source, RuleSource::Profile);
+        assert_eq!(plan[2].source, RuleSource::Profile);
 
         let settings = AppSettings {
             mode: "rule".into(),
@@ -1831,7 +1831,7 @@ rules:
     }
 
     #[test]
-    fn allows_deep_nesting_in_raw_subscription_groups() {
+    fn allows_deep_nesting_in_raw_profile_groups() {
         let raw = r#"
 proxy-groups:
   - name: "A"
@@ -2420,7 +2420,7 @@ rules:
     }
 
     #[test]
-    fn clamps_subscription_probe_group_intervals_only() {
+    fn clamps_profile_probe_group_intervals_only() {
         let raw = r#"
 proxies:
   - { name: "HK-01", type: ss, server: 1.1.1.1, port: 443 }
@@ -2648,7 +2648,7 @@ rules:
     }
 
     #[test]
-    fn takeover_rewrites_subscription_rules_in_runtime_yaml() {
+    fn takeover_rewrites_profile_rules_in_runtime_yaml() {
         const RAW: &str = r#"
 proxies:
   - { name: "HK 01", type: ss, server: 1.1.1.1, port: 443 }
@@ -2676,7 +2676,7 @@ rules:
                     }],
                 },
                 scheduler: Scheduler::Select,
-                merged_groups: vec![SubscriptionGroupRef::ProfileGroup {
+                merged_groups: vec![ProfileGroupRef::ProfileGroup {
                     profile_id: "p".into(),
                     group: "流媒体".into(),
                 }],
@@ -2709,7 +2709,7 @@ rules:
         let rewritten = plan
             .iter()
             .find(|rule| rule.rewritten_from.is_some())
-            .expect("rewritten subscription rule");
+            .expect("rewritten profile rule");
         assert_eq!(rewritten.line, "DOMAIN-SUFFIX,netflix.com,流媒体精选");
         assert_eq!(rewritten.rewritten_from.as_deref(), Some("流媒体"));
     }
@@ -2744,7 +2744,7 @@ rules:
                     }],
                 },
                 scheduler: Scheduler::Select,
-                merged_groups: vec![SubscriptionGroupRef::ProfileGroup {
+                merged_groups: vec![ProfileGroupRef::ProfileGroup {
                     profile_id: "p".into(),
                     group: "流媒体".into(),
                 }],

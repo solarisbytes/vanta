@@ -29,9 +29,9 @@ interface MyRulesEditorProps {
   diagnostics: readonly LocalizedDiagnostic[];
   onDispatch: (cmd: PolicyDraftCommand) => void;
   onOpenPolicy: (policyId: string) => void;
-  subscriptionCount: number | null;
-  subscriptionError: boolean;
-  onOpenSubscription: () => void;
+  profileRuleCount: number | null;
+  profileRuleError: boolean;
+  onOpenProfileRules: () => void;
 }
 
 export function MyRulesEditor({
@@ -42,9 +42,9 @@ export function MyRulesEditor({
   diagnostics,
   onDispatch,
   onOpenPolicy,
-  subscriptionCount,
-  subscriptionError,
-  onOpenSubscription,
+  profileRuleCount,
+  profileRuleError,
+  onOpenProfileRules,
 }: MyRulesEditorProps) {
   const { t } = useTranslation();
   const [addOpen, setAddOpen] = useState(false);
@@ -155,6 +155,15 @@ export function MyRulesEditor({
     setQuery("");
   };
 
+  let profileRuleSummary: string;
+  if (profileRuleError) {
+    profileRuleSummary = t("rules.myRules.profile.error");
+  } else if (profileRuleCount === null) {
+    profileRuleSummary = t("rules.myRules.profile.loading");
+  } else {
+    profileRuleSummary = t("rules.myRules.profile.count", { count: profileRuleCount });
+  }
+
   return (
     <div className="flex flex-col gap-3">
       <RuleToolbar>
@@ -163,9 +172,7 @@ export function MyRulesEditor({
           <Badge variant="neutral" mono>
             {draftRules.length}
           </Badge>
-          <span className="text-caption text-fg-muted">
-            {t("rules.myRules.beforeSubscription")}
-          </span>
+          <span className="text-caption text-fg-muted">{t("rules.myRules.beforeProfile")}</span>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <Button size="md" variant="secondary" onClick={() => setTestOpen(true)}>
@@ -337,15 +344,9 @@ export function MyRulesEditor({
 
       {activeProfileId && (
         <div className="flex items-center justify-between gap-2 text-caption text-fg-muted">
-          <span>
-            {subscriptionError
-              ? t("rules.myRules.subscription.error")
-              : subscriptionCount === null
-                ? t("rules.myRules.subscription.loading")
-                : t("rules.myRules.subscription.count", { count: subscriptionCount })}
-          </span>
-          <Button size="sm" variant="ghost" onClick={onOpenSubscription}>
-            {t("rules.myRules.subscription.view")}
+          <span>{profileRuleSummary}</span>
+          <Button size="sm" variant="ghost" onClick={onOpenProfileRules}>
+            {t("rules.myRules.profile.view")}
             <Icon icon={ChevronRight} />
           </Button>
         </div>

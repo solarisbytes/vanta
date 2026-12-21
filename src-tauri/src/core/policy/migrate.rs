@@ -5,8 +5,7 @@ use crate::core::composer::ComposedTopology;
 use crate::core::models::{
     CompositionSourceMode, Diagnostic, Egress, GroupTargetRef, LegacyGroupRefV1,
     LegacyOverrideConfigV1, LegacyRuleTargetV1, NodeRef, OverrideFileV2, Placement,
-    PlacementPosition, Policy, Rule, Scheduler, SubscriptionGroupRef, TargetRef,
-    OVERRIDES_VERSION_V2,
+    PlacementPosition, Policy, ProfileGroupRef, Rule, Scheduler, TargetRef, OVERRIDES_VERSION_V2,
 };
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -136,39 +135,37 @@ fn split_regex_to_tokens(raw: Option<&str>) -> (Vec<String>, Option<String>) {
     }
 }
 
-fn map_group_ref(group_ref: &LegacyGroupRefV1) -> SubscriptionGroupRef {
+fn map_group_ref(group_ref: &LegacyGroupRefV1) -> ProfileGroupRef {
     match group_ref {
-        LegacyGroupRefV1::MainGroup => SubscriptionGroupRef::MainGroup,
-        LegacyGroupRefV1::ProfileDefault { profile_id } => SubscriptionGroupRef::ProfileDefault {
+        LegacyGroupRefV1::MainGroup => ProfileGroupRef::MainGroup,
+        LegacyGroupRefV1::ProfileDefault { profile_id } => ProfileGroupRef::ProfileDefault {
             profile_id: profile_id.clone(),
         },
-        LegacyGroupRefV1::ProfileGroup { profile_id, group } => {
-            SubscriptionGroupRef::ProfileGroup {
-                profile_id: profile_id.clone(),
-                group: group.clone(),
-            }
-        }
+        LegacyGroupRefV1::ProfileGroup { profile_id, group } => ProfileGroupRef::ProfileGroup {
+            profile_id: profile_id.clone(),
+            group: group.clone(),
+        },
     }
 }
 
-/// Reverse-lookup a group name inside the active topology into a structured `SubscriptionGroupRef`.
-fn lookup_subscription_group_by_name(
+/// Reverse-lookup a group name inside the active topology into a structured `ProfileGroupRef`.
+fn lookup_profile_group_by_name(
     topology: &ComposedTopology,
     name: &str,
-) -> Option<SubscriptionGroupRef> {
+) -> Option<ProfileGroupRef> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return None;
     }
     if trimmed == topology.main_group {
-        return Some(SubscriptionGroupRef::MainGroup);
+        return Some(ProfileGroupRef::MainGroup);
     }
     let mut source_ids: Vec<&String> = topology.sources.keys().collect();
     source_ids.sort();
     for profile_id in source_ids {
         let source = &topology.sources[profile_id];
         if source.exit_group.as_deref() == Some(trimmed) {
-            return Some(SubscriptionGroupRef::ProfileDefault {
+            return Some(ProfileGroupRef::ProfileDefault {
                 profile_id: source.profile_id.clone(),
             });
         }
@@ -177,7 +174,7 @@ fn lookup_subscription_group_by_name(
             entries.sort_by_key(|(orig, _)| *orig);
             for (original, resolved) in entries {
                 if resolved == trimmed || original == trimmed {
-                    return Some(SubscriptionGroupRef::ProfileGroup {
+                    return Some(ProfileGroupRef::ProfileGroup {
                         profile_id: source.profile_id.clone(),
                         group: original.clone(),
                     });
@@ -277,14 +274,14 @@ pub fn migrate_v1_to_v2(
 
     for (group, policy_id) in v1.groups.iter().zip(allocated_policy_ids.into_iter()) {
         let orig_name = group.name.trim().to_string();
-        let mut merged_groups: Vec<SubscriptionGroupRef> = Vec::new();
+        let mut merged_groups: Vec<ProfileGroupRef> = Vec::new();
 
-        // Detect same-name override of an active subscription group -> rename + merge group.
+        // Detect same-name override of an active profile group -> rename + merge group.
         let mut final_name = orig_name.clone();
         if group.enabled && topology.group_names.contains(&orig_name) {
             final_name = allocate_renamed_policy_name(&orig_name, topology, &used_enabled_names);
-            if let Some(sub_ref) = lookup_subscription_group_by_name(topology, &orig_name) {
-                merged_groups.push(sub_ref);
+            if let Some(profile_ref) = lookup_profile_group_by_name(topology, &orig_name) {
+                merged_groups.push(profile_ref);
             }
             diags.push(diagnostics::warning(
                 diagnostics::MIGRATION_NAME_RENAMED,
@@ -413,7 +410,7 @@ pub fn migrate_v1_to_v2(
                     if let Some(pid) = v1_name_to_id.get(trimmed) {
                         Some(GroupTargetRef::Policy { id: pid.clone() })
                     } else {
-                        lookup_subscription_group_by_name(topology, trimmed).map(Into::into)
+                        lookup_profile_group_by_name(topology, trimmed).map(Into::into)
                     }
                 }
                 LegacyRuleTargetV1::Builtin { .. } => None,
@@ -516,8 +513,8 @@ pub fn migrate_v1_to_v2(
                     TargetRef::Policy { id: pid.clone() }
                 } else if let Some(canonical) = normalize_builtin_target(trimmed) {
                     TargetRef::Builtin { name: canonical }
-                } else if let Some(sub_ref) = lookup_subscription_group_by_name(topology, trimmed) {
-                    GroupTargetRef::from(sub_ref).into()
+                } else if let Some(profile_ref) = lookup_profile_group_by_name(topology, trimmed) {
+                    GroupTargetRef::from(profile_ref).into()
                 } else {
                     degrade_rule_target(
                         &rule_id,

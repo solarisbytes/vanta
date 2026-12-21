@@ -151,7 +151,7 @@ export function PolicyEgressSection({
     [egress, previewNodes, policyMap]
   );
 
-  // Map static node name -> source subscription label for clarity in multi-subscription setups.
+  // Map static node name -> source profile label for clarity in multi-profile setups.
   const nodeSourceLabel = useMemo(() => {
     const map = new Map<string, string>();
     if (!topology || topology.sources.length < 2) return map;
@@ -167,7 +167,7 @@ export function PolicyEgressSection({
 
   // Manual node references are validated against `topology.staticNodes` (Mihomo rejects
   // non-static / provider node names in `proxies:`), so candidates always come from the
-  // composed subscription's static node list in original order with info nodes excluded;
+  // composed profile's static node list in original order with info nodes excluded;
   // `runtimeNodes` is only used to look up live latency.
   const manualCandidates = useMemo(() => {
     const q = manualQuery.trim().toLowerCase();

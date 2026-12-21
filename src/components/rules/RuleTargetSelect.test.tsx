@@ -45,7 +45,7 @@ const topology: PolicyTopology = {
   hasProxyProviders: false,
   proxyProviderKeys: [],
   groupMembers: {},
-  subscriptionRulesByTarget: {},
+  profileRulesByTarget: {},
 };
 
 const policies: Policy[] = [
@@ -66,7 +66,7 @@ function optionValues(select: HTMLSelectElement): string[] {
 }
 
 describe("RuleTargetSelect", () => {
-  it("offers fixed targets, per-subscription exits, subscription groups and custom groups", () => {
+  it("offers fixed targets, per-profile exits, profile groups and custom groups", () => {
     render(
       <RuleTargetSelect
         value={{ kind: "mainGroup" }}

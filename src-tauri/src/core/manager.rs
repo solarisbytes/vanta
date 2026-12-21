@@ -1584,7 +1584,7 @@ impl CoreManager {
         result
     }
 
-    /// Validate a hypothetical multi-subscription composition without touching runtime.yaml or live state.
+    /// Validate a hypothetical multi-profile composition without touching runtime.yaml or live state.
     pub async fn validate_candidate_composition(
         &self,
         composition: &crate::core::models::ProfileComposition,
@@ -1657,10 +1657,7 @@ impl CoreManager {
                 if let Some(meta) = &previous_meta {
                     let _ = profile_store::restore_profile_meta(&self.paths, meta);
                 }
-                let _ = app.emit(
-                    "subscription-refresh-blocked",
-                    format!("{profile_name}: {err}"),
-                );
+                let _ = app.emit("profile-refresh-blocked", format!("{profile_name}: {err}"));
                 return Err(err);
             }
         }

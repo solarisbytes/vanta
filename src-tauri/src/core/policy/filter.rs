@@ -2,7 +2,7 @@ use regex::Regex;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
-/// Subscription info nodes (`剩余流量：100G`, `套餐到期：…`, `官网地址`) carry
+/// Profile info nodes (`剩余流量：100G`, `套餐到期：…`, `官网地址`) carry
 /// account text instead of a usable server; exclude them from `filter` egress policies
 /// and `include-all` groups while avoiding false positives on real nodes such as
 /// `中国香港-HK-1-流量倍率:0.7`. Kept identical to `src/lib/infoNodes.ts`.

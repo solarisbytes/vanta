@@ -6,8 +6,8 @@ import type {
   Policy,
   Rule,
   Scheduler,
-  SubscriptionGroupRef,
-  SubscriptionRuleBinding,
+  ProfileGroupRef,
+  ProfileRuleBinding,
 } from "@/types/vanta";
 
 export const EMPTY_OVERRIDES_V2: OverrideFileV2 = {
@@ -77,9 +77,9 @@ function normalizeScheduler(scheduler: Scheduler): Scheduler {
   };
 }
 
-function dedupeMergedGroups(groups: readonly SubscriptionGroupRef[]): SubscriptionGroupRef[] {
+function dedupeMergedGroups(groups: readonly ProfileGroupRef[]): ProfileGroupRef[] {
   const seen = new Set<string>();
-  const out: SubscriptionGroupRef[] = [];
+  const out: ProfileGroupRef[] = [];
   for (const ref of groups) {
     const key = groupTargetRefKey(ref);
     if (seen.has(key)) continue;
@@ -93,11 +93,9 @@ function dedupeMergedGroups(groups: readonly SubscriptionGroupRef[]): Subscripti
   return out;
 }
 
-function dedupeMatchedRules(
-  bindings: readonly SubscriptionRuleBinding[]
-): SubscriptionRuleBinding[] {
+function dedupeMatchedRules(bindings: readonly ProfileRuleBinding[]): ProfileRuleBinding[] {
   const seen = new Set<string>();
-  const out: SubscriptionRuleBinding[] = [];
+  const out: ProfileRuleBinding[] = [];
   for (const binding of bindings) {
     const condition = binding.condition.trim();
     if (!condition) continue;
@@ -123,7 +121,7 @@ function dedupePlacements(placements: readonly Placement[]): Placement[] {
 }
 
 type LegacyPolicyWire = Policy & {
-  alias?: SubscriptionGroupRef | null;
+  alias?: ProfileGroupRef | null;
   placement?: Placement | null;
 };
 

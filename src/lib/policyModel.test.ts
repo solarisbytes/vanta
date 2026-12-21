@@ -54,7 +54,7 @@ const baseTopology: PolicyTopology = {
   hasProxyProviders: false,
   proxyProviderKeys: [],
   groupMembers: {},
-  subscriptionRulesByTarget: {},
+  profileRulesByTarget: {},
 };
 
 const samplePolicies: Policy[] = [
@@ -258,7 +258,7 @@ describe("collectInheritedGroupRules", () => {
         CycleA: ["CycleB"],
         CycleB: ["CycleA"],
       },
-      subscriptionRulesByTarget: {
+      profileRulesByTarget: {
         Proxy: [
           { condition: "DOMAIN-SUFFIX,google.com", modifiers: [] },
           { condition: "MATCH", modifiers: [] },

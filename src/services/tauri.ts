@@ -433,7 +433,7 @@ function demoPolicyWorkspace(): PolicyWorkspace {
       hasProxyProviders: false,
       proxyProviderKeys: [],
       groupMembers: { PROXY: ["HK 01", "JP 01", "SG 01", "US 01", "DIRECT"] },
-      subscriptionRulesByTarget: {
+      profileRulesByTarget: {
         PROXY: [{ condition: "MATCH", modifiers: [] }],
       },
     },
@@ -861,10 +861,10 @@ export function listenProfilesUpdated(handler: () => void): Promise<() => void> 
   return listenEvent("profiles-updated", () => handler());
 }
 
-export function listenSubscriptionRefreshBlocked(
+export function listenProfileRefreshBlocked(
   handler: (message: string) => void
 ): Promise<() => void> {
-  return listenEvent("subscription-refresh-blocked", handler);
+  return listenEvent("profile-refresh-blocked", handler);
 }
 
 export function listenGeodataUpdated(

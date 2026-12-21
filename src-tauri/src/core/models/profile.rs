@@ -18,7 +18,7 @@ pub struct CompositionSource {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileComposition {
-    /// Enabled subscription sources in priority order (index 0 = highest).
+    /// Enabled profile sources in priority order (index 0 = highest).
     #[serde(default)]
     pub sources: Vec<CompositionSource>,
 }
@@ -85,7 +85,7 @@ pub struct ProfileMeta {
     pub id: String,
     pub name: String,
     pub url: Option<String>,
-    /// Optional custom HTTP headers for remote subscription requests.
+    /// Optional custom HTTP headers for remote profile requests.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
     #[serde(rename = "type")]
@@ -134,7 +134,7 @@ pub struct InspectedSource {
 #[serde(rename_all = "camelCase")]
 pub enum RuleSource {
     Custom,
-    Subscription,
+    Profile,
     Implicit,
     /// Leak-protection guard rules injected ahead of custom and profile rules.
     Guard,
@@ -148,13 +148,13 @@ pub struct PlannedRule {
     pub id: String,
     pub line: String,
     pub source: RuleSource,
-    /// Originating subscription profile id when compiled from subscription rules.
+    /// Originating profile id when compiled from profile rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_profile_id: Option<String>,
-    /// Originating subscription display name when compiled from multi-source rules.
+    /// Originating profile display name when compiled from multi-source rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_profile_name: Option<String>,
-    /// Original target name when a subscription rule was taken over by a custom group.
+    /// Original target name when a profile rule was taken over by a custom group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rewritten_from: Option<String>,
 }
@@ -166,8 +166,8 @@ pub struct RuleWorkspace {
     pub profile_id: Option<String>,
     pub profile_name: Option<String>,
     pub profile_updated_at: i64,
-    /// Rules from the raw subscription, kept separate from user overrides.
-    pub subscription_rules: Vec<PlannedRule>,
+    /// Rules from the raw profile, kept separate from user overrides.
+    pub profile_rules: Vec<PlannedRule>,
     /// Final top-level rule sequence after incorporating enabled custom rules.
     pub expected_rules: Vec<PlannedRule>,
 }

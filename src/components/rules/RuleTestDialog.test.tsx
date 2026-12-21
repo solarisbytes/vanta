@@ -136,4 +136,25 @@ describe("RuleTestDialog", () => {
     expect(screen.queryByText("DOMAIN-SUFFIX,example.com,PROXY")).toBeNull();
     expect(screen.getByRole("button", { name: "测试" })).toBeTruthy();
   });
+
+  it("renders the profile source label for profile-matched rules", async () => {
+    const user = userEvent.setup();
+    testRuleMatch.mockResolvedValue(
+      matchResult({
+        matched: {
+          position: 4,
+          ruleId: "profile:4",
+          line: "DOMAIN-SUFFIX,example.com,PROXY",
+          source: "profile",
+          ruleType: "DOMAIN-SUFFIX",
+          payload: "example.com",
+          target: "PROXY",
+        },
+      })
+    );
+    renderDialog();
+
+    await user.type(screen.getByRole("textbox"), "example.com{Enter}");
+    expect(await screen.findByText("命中第 4 条 · 订阅")).toBeTruthy();
+  });
 });

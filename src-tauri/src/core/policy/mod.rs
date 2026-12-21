@@ -14,8 +14,7 @@ use crate::core::composer::{split_top_level_fields, ComposedTopology, SourceSymb
 use crate::core::models::{
     CompiledPolicySummary, Diagnostic, DiagnosticSeverity, Egress, GroupTargetRef, InspectedGroup,
     InspectedSource, NodeRef, OverrideFileV2, PlacementPosition, Policy, PolicyTopology,
-    PolicyWorkspace, Scheduler, ShadowedBinding, SubscriptionGroupRef, TargetRef,
-    BUILTIN_RULE_TARGETS,
+    PolicyWorkspace, ProfileGroupRef, Scheduler, ShadowedBinding, TargetRef, BUILTIN_RULE_TARGETS,
 };
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -87,9 +86,9 @@ pub struct CompiledPlacement {
 pub struct CompiledPolicyPlan {
     pub groups: Vec<CompiledPolicyGroup>,
     pub placements: Vec<CompiledPlacement>,
-    /// Original resolved subscription target name -> winning policy name (rewrites subscription rules).
+    /// Original resolved profile target name -> winning policy name (rewrites profile rules).
     pub target_rewrites: HashMap<String, String>,
-    /// Normalized subscription rule binding key -> winning policy name (takes precedence over `target_rewrites`).
+    /// Normalized profile rule binding key -> winning policy name (takes precedence over `target_rewrites`).
     pub rule_rewrites: HashMap<String, String>,
     pub compiled_rules: Vec<CompiledRule>,
     pub policies: Vec<CompiledPolicySummary>,
@@ -193,32 +192,32 @@ fn resolve_profile_default(topology: &ComposedTopology, profile_id: &str) -> Opt
     )
 }
 
-fn resolve_subscription_group(
+fn resolve_profile_group_ref(
     topology: &ComposedTopology,
-    group_ref: &SubscriptionGroupRef,
+    group_ref: &ProfileGroupRef,
 ) -> Option<String> {
     match group_ref {
-        SubscriptionGroupRef::MainGroup => {
+        ProfileGroupRef::MainGroup => {
             if topology.main_group.trim().is_empty() {
                 None
             } else {
                 Some(topology.main_group.clone())
             }
         }
-        SubscriptionGroupRef::ProfileDefault { profile_id } => {
+        ProfileGroupRef::ProfileDefault { profile_id } => {
             resolve_profile_default(topology, profile_id)
         }
-        SubscriptionGroupRef::ProfileGroup { profile_id, group } => {
+        ProfileGroupRef::ProfileGroup { profile_id, group } => {
             resolve_profile_group(topology, profile_id, group)
         }
     }
 }
 
-fn describe_subscription_ref(group_ref: &SubscriptionGroupRef) -> String {
+fn describe_profile_ref(group_ref: &ProfileGroupRef) -> String {
     match group_ref {
-        SubscriptionGroupRef::MainGroup => "mainGroup".to_string(),
-        SubscriptionGroupRef::ProfileDefault { profile_id } => format!("{profile_id} (default)"),
-        SubscriptionGroupRef::ProfileGroup { profile_id, group } => format!("{profile_id}:{group}"),
+        ProfileGroupRef::MainGroup => "mainGroup".to_string(),
+        ProfileGroupRef::ProfileDefault { profile_id } => format!("{profile_id} (default)"),
+        ProfileGroupRef::ProfileGroup { profile_id, group } => format!("{profile_id}:{group}"),
     }
 }
 
@@ -420,10 +419,10 @@ pub fn compile(
         }
     }
 
-    // Step 3: Resolve matched single subscription rules and merged subscription groups in a
+    // Step 3: Resolve matched single profile rules and merged profile groups in a
     // single top-to-bottom pass over enabled policies (strict First-Match-Wins; no priority inversion).
-    let available_sub_rule_keys: HashSet<String> = topology
-        .subscription_rules_by_target
+    let available_profile_rule_keys: HashSet<String> = topology
+        .profile_rules_by_target
         .values()
         .flatten()
         .map(|entry| normalize_rule_binding_key(&entry.condition, &entry.modifiers))
@@ -480,8 +479,8 @@ pub fn compile(
             }
             rule_owner_by_key.insert(key.clone(), (policy.id.clone(), policy_name.clone()));
             rule_rewrites.insert(key.clone(), policy_name.clone());
-            // Only count rules that still exist in the active subscription topology.
-            let in_active_topology = available_sub_rule_keys.contains(&key);
+            // Only count rules that still exist in the active profile topology.
+            let in_active_topology = available_profile_rule_keys.contains(&key);
             if in_active_topology {
                 *matched_rule_count_by_policy_id
                     .entry(policy.id.clone())
@@ -495,7 +494,7 @@ pub fn compile(
 
         let mut seen_groups_in_policy = HashSet::new();
         for group_ref in &policy.merged_groups {
-            match resolve_subscription_group(topology, group_ref) {
+            match resolve_profile_group_ref(topology, group_ref) {
                 Some(target) if topology.group_names.contains(&target) => {
                     if !seen_groups_in_policy.insert(target.clone()) {
                         continue;
@@ -517,9 +516,9 @@ pub fn compile(
                     group_owner_by_target
                         .insert(target.clone(), (policy.id.clone(), policy_name.clone()));
                     target_rewrites.insert(target.clone(), policy_name.clone());
-                    // Claim every subscription rule belonging to this group so lower-priority
+                    // Claim every profile rule belonging to this group so lower-priority
                     // policies' `matched_rules` targeting them are shadowed cleanly.
-                    if let Some(entries) = topology.subscription_rules_by_target.get(&target) {
+                    if let Some(entries) = topology.profile_rules_by_target.get(&target) {
                         for entry in entries {
                             let key =
                                 normalize_rule_binding_key(&entry.condition, &entry.modifiers);
@@ -538,7 +537,7 @@ pub fn compile(
                         diagnostics::ALIAS_TARGET_MISSING,
                         diagnostics::policy_owner(&policy.id),
                         Some("mergedGroups"),
-                        diagnostics::params(&[("target", describe_subscription_ref(group_ref))]),
+                        diagnostics::params(&[("target", describe_profile_ref(group_ref))]),
                     ));
                 }
             }
@@ -1103,7 +1102,7 @@ pub fn compile(
         }
     }
 
-    // Step 7b: Cross-layer shadowing — custom rules always precede rewritten subscription rules,
+    // Step 7b: Cross-layer shadowing — custom rules always precede rewritten profile rules,
     // so a custom rule with the same condition shadows any policy's `matched_rules` (or a
     // `merged_groups` target when every rule under that group is shadowed by custom rules).
     let mut shadowed_merged_group_count_by_policy_id: HashMap<String, usize> = HashMap::new();
@@ -1131,7 +1130,7 @@ pub fn compile(
     }
     for (policy_id, targets) in &merged_targets_by_policy_id {
         for target in targets {
-            let Some(entries) = topology.subscription_rules_by_target.get(target) else {
+            let Some(entries) = topology.profile_rules_by_target.get(target) else {
                 continue;
             };
             if entries.is_empty() {
@@ -1194,7 +1193,7 @@ pub fn compile(
             .unwrap_or_default();
         let inherited_rule_count: usize = merged_group_targets
             .iter()
-            .filter_map(|t| topology.subscription_rules_by_target.get(t))
+            .filter_map(|t| topology.profile_rules_by_target.get(t))
             .map(Vec::len)
             .sum();
         let placement_parents = placement_parents_by_policy_id
@@ -1414,20 +1413,20 @@ pub fn compile_validated(
     }
 }
 
-/// Rewrite subscription rule targets using pre-resolved `rule_rewrites` and `target_rewrites`.
+/// Rewrite profile rule targets using pre-resolved `rule_rewrites` and `target_rewrites`.
 /// Priority order (including single-rule vs. merged-group conflicts) is already resolved in `compile()`.
-pub fn rewrite_subscription_rules(
+pub fn rewrite_profile_rules(
     lines: &[String],
     target_rewrites: &HashMap<String, String>,
     rule_rewrites: &HashMap<String, String>,
 ) -> Vec<(String, Option<String>)> {
     lines
         .iter()
-        .map(|line| rewrite_subscription_rule_line(line, target_rewrites, rule_rewrites))
+        .map(|line| rewrite_profile_rule_line(line, target_rewrites, rule_rewrites))
         .collect()
 }
 
-pub(crate) fn rewrite_subscription_rule_line(
+pub(crate) fn rewrite_profile_rule_line(
     line: &str,
     target_rewrites: &HashMap<String, String>,
     rule_rewrites: &HashMap<String, String>,
@@ -1523,7 +1522,7 @@ pub fn build_topology_snapshot(topology: &ComposedTopology) -> PolicyTopology {
         has_proxy_providers: topology.has_proxy_providers,
         proxy_provider_keys: topology.proxy_provider_keys.clone(),
         group_members: topology.group_members.clone(),
-        subscription_rules_by_target: topology.subscription_rules_by_target.clone(),
+        profile_rules_by_target: topology.profile_rules_by_target.clone(),
     }
 }
 
@@ -1565,11 +1564,11 @@ pub fn profile_reference_labels(overrides: &OverrideFileV2, profile_id: &str) ->
                 if id == profile_id
         )
     }
-    fn sub_ref_refs(sub: &SubscriptionGroupRef, profile_id: &str) -> bool {
+    fn profile_group_refs(group_ref: &ProfileGroupRef, profile_id: &str) -> bool {
         matches!(
-            sub,
-            SubscriptionGroupRef::ProfileDefault { profile_id: id }
-                | SubscriptionGroupRef::ProfileGroup { profile_id: id, .. }
+            group_ref,
+            ProfileGroupRef::ProfileDefault { profile_id: id }
+                | ProfileGroupRef::ProfileGroup { profile_id: id, .. }
                 if id == profile_id
         )
     }
@@ -1587,7 +1586,7 @@ pub fn profile_reference_labels(overrides: &OverrideFileV2, profile_id: &str) ->
         let merged_hit = policy
             .merged_groups
             .iter()
-            .any(|sub| sub_ref_refs(sub, profile_id));
+            .any(|group_ref| profile_group_refs(group_ref, profile_id));
         let placement_hit = policy
             .placements
             .iter()

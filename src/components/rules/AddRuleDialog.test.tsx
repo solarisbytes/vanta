@@ -16,7 +16,7 @@ const defaultTopology: PolicyTopology = {
   hasProxyProviders: false,
   proxyProviderKeys: [],
   groupMembers: {},
-  subscriptionRulesByTarget: {},
+  profileRulesByTarget: {},
 };
 
 function Harness({

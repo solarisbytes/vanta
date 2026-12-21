@@ -75,7 +75,7 @@ const baseWorkspace: PolicyWorkspace = {
     hasProxyProviders: true,
     proxyProviderKeys: ["prov-a"],
     groupMembers: { PROXY: ["节点选择", "DIRECT"] },
-    subscriptionRulesByTarget: {
+    profileRulesByTarget: {
       OpenAI: [{ condition: "DOMAIN-SUFFIX,openai.com", modifiers: [] }],
       Claude: [{ condition: "DOMAIN-SUFFIX,claude.ai", modifiers: [] }],
     },
@@ -281,7 +281,7 @@ describe("PoliciesPage", () => {
     await user.type(screen.getByLabelText("添加包含关键词"), "SG{Enter}");
     expect(screen.getByText("SG")).toBeTruthy();
 
-    // Add a second merged subscription group (Claude) alongside OpenAI
+    // Add a second merged profile group (Claude) alongside OpenAI
     await user.click(screen.getByRole("button", { name: "添加 Claude" }));
 
     // Switch to custom rules tab & add a rule with modifier
@@ -336,7 +336,7 @@ describe("PoliciesPage", () => {
     expect(screen.getByText("mihomo -t failed")).toBeTruthy();
   });
 
-  it("picks existing subscription rule and auto-enables reassigned disabled custom rule on Save & Apply", async () => {
+  it("picks existing profile rule and auto-enables reassigned disabled custom rule on Save & Apply", async () => {
     const user = userEvent.setup();
     const withDisabledRule: OverrideFileV2 = {
       ...sampleOverrides,
@@ -366,7 +366,7 @@ describe("PoliciesPage", () => {
     render(<PoliciesPage />);
     await user.click(screen.getByRole("radio", { name: /选择已有规则/ }));
 
-    // Pick both the disabled custom rule and Claude's subscription rule by accessible label.
+    // Pick both the disabled custom rule and Claude's profile rule by accessible label.
     await user.click(
       screen.getByRole("button", { name: "添加 DOMAIN-SUFFIX,disabled-custom.example" })
     );
@@ -406,7 +406,7 @@ describe("PoliciesPage", () => {
     ).toBe(false);
   });
 
-  it("lists only subscription staticNodes (never Mihomo built-ins) in manual picker when core is running", async () => {
+  it("lists only profile staticNodes (never Mihomo built-ins) in manual picker when core is running", async () => {
     const user = userEvent.setup();
     useAppStore.setState({
       coreRunning: true,
@@ -527,7 +527,7 @@ describe("PoliciesPage", () => {
     expect(screen.getByText("已选 0 个（有序）")).toBeTruthy();
   });
 
-  it("displays all rules beyond 60 when expanding a subscription policy group", async () => {
+  it("displays all rules beyond 60 when expanding a profile policy group", async () => {
     const user = userEvent.setup();
     const manyRules = Array.from({ length: 85 }, (_, idx) => ({
       condition: `DOMAIN-SUFFIX,service-${idx + 1}.example.com`,
@@ -537,8 +537,8 @@ describe("PoliciesPage", () => {
       ...baseWorkspace,
       topology: {
         ...baseWorkspace.topology,
-        subscriptionRulesByTarget: {
-          ...baseWorkspace.topology.subscriptionRulesByTarget,
+        profileRulesByTarget: {
+          ...baseWorkspace.topology.profileRulesByTarget,
           OpenAI: manyRules,
         },
       },
@@ -556,7 +556,7 @@ describe("PoliciesPage", () => {
     expect(screen.getByText("DOMAIN-SUFFIX,service-85.example.com")).toBeTruthy();
   });
 
-  it("expands nested subscription sub-groups like Auto to display rules inherited from parent group", async () => {
+  it("expands nested profile sub-groups like Auto to display rules inherited from parent group", async () => {
     const user = userEvent.setup();
     const nestedWorkspace: PolicyWorkspace = {
       ...baseWorkspace,
@@ -575,7 +575,7 @@ describe("PoliciesPage", () => {
         ],
         groupNames: ["Proxy", "Auto"],
         groupMembers: { Proxy: ["Auto", "HK-01"], Auto: ["HK-01", "US-01"] },
-        subscriptionRulesByTarget: {
+        profileRulesByTarget: {
           Proxy: [
             { condition: "DOMAIN-SUFFIX,google.com", modifiers: [] },
             { condition: "MATCH", modifiers: [] },

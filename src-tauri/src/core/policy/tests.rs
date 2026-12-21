@@ -5,8 +5,8 @@ use crate::core::i18n::{self, Language};
 use crate::core::models::{
     AppSettings, CompositionSourceMode, Egress, GroupTargetRef, LegacyCustomGroupOverrideV1,
     LegacyCustomRuleOverrideV1, LegacyGroupRefV1, LegacyOverrideConfigV1, LegacyRuleTargetV1,
-    NodeRef, OverrideFileV2, Placement, PlacementPosition, Policy, Rule, Scheduler,
-    SubscriptionGroupRef, TargetRef, OVERRIDES_VERSION_V2,
+    NodeRef, OverrideFileV2, Placement, PlacementPosition, Policy, ProfileGroupRef, Rule,
+    Scheduler, TargetRef, OVERRIDES_VERSION_V2,
 };
 use crate::core::paths::AppPaths;
 use crate::core::profile_store;
@@ -431,7 +431,7 @@ fn disabled_policy_inert_rules_match_fallback_and_no_unused_stack() {
                     custom_exclude: None,
                 },
                 scheduler: Scheduler::Select,
-                merged_groups: vec![SubscriptionGroupRef::MainGroup],
+                merged_groups: vec![ProfileGroupRef::MainGroup],
                 matched_rules: vec![],
                 placements: vec![],
             },
@@ -566,7 +566,7 @@ fn alias_conflict_and_name_id_validations_and_match_not_last() {
                     custom_exclude: None,
                 },
                 scheduler: Scheduler::Select,
-                merged_groups: vec![SubscriptionGroupRef::ProfileGroup {
+                merged_groups: vec![ProfileGroupRef::ProfileGroup {
                     profile_id: "p1".into(),
                     group: "流媒体".into(),
                 }],
@@ -584,7 +584,7 @@ fn alias_conflict_and_name_id_validations_and_match_not_last() {
                     custom_exclude: None,
                 },
                 scheduler: Scheduler::Select,
-                merged_groups: vec![SubscriptionGroupRef::ProfileGroup {
+                merged_groups: vec![ProfileGroupRef::ProfileGroup {
                     profile_id: "p1".into(),
                     group: "流媒体".into(),
                 }],
@@ -602,7 +602,7 @@ fn alias_conflict_and_name_id_validations_and_match_not_last() {
                     custom_exclude: None,
                 },
                 scheduler: Scheduler::Select,
-                merged_groups: vec![SubscriptionGroupRef::ProfileGroup {
+                merged_groups: vec![ProfileGroupRef::ProfileGroup {
                     profile_id: "p1".into(),
                     group: "流媒体".into(),
                 }],
@@ -620,7 +620,7 @@ fn alias_conflict_and_name_id_validations_and_match_not_last() {
                     custom_exclude: None,
                 },
                 scheduler: Scheduler::Select,
-                merged_groups: vec![SubscriptionGroupRef::ProfileGroup {
+                merged_groups: vec![ProfileGroupRef::ProfileGroup {
                     profile_id: "p1".into(),
                     group: "流媒体".into(),
                 }],
@@ -823,11 +823,11 @@ fn migrate_v1_to_v2_handles_regex_rename_alias_rules_and_persistence() {
     assert_eq!(
         p0.merged_groups,
         vec![
-            SubscriptionGroupRef::ProfileGroup {
+            ProfileGroupRef::ProfileGroup {
                 profile_id: "p1".into(),
                 group: "流媒体".into()
             },
-            SubscriptionGroupRef::MainGroup,
+            ProfileGroupRef::MainGroup,
         ]
     );
     assert_eq!(
@@ -904,7 +904,7 @@ fn migrate_v1_to_v2_handles_regex_rename_alias_rules_and_persistence() {
 
 #[test]
 fn priority_order_resolves_overlapping_merged_groups_matched_rules_and_custom_rules() {
-    use crate::core::models::SubscriptionRuleBinding;
+    use crate::core::models::ProfileRuleBinding;
 
     let raw = r#"
 proxies:
@@ -945,11 +945,11 @@ rules:
                     }],
                 },
                 scheduler: Scheduler::Select,
-                merged_groups: vec![SubscriptionGroupRef::ProfileGroup {
+                merged_groups: vec![ProfileGroupRef::ProfileGroup {
                     profile_id: "p1".into(),
                     group: "OpenAI".into(),
                 }],
-                matched_rules: vec![SubscriptionRuleBinding {
+                matched_rules: vec![ProfileRuleBinding {
                     condition: "DOMAIN-SUFFIX,claude.ai".into(),
                     modifiers: vec![],
                 }],
@@ -966,21 +966,21 @@ rules:
                 },
                 scheduler: Scheduler::Select,
                 merged_groups: vec![
-                    SubscriptionGroupRef::ProfileGroup {
+                    ProfileGroupRef::ProfileGroup {
                         profile_id: "p1".into(),
                         group: "OpenAI".into(),
                     },
-                    SubscriptionGroupRef::ProfileGroup {
+                    ProfileGroupRef::ProfileGroup {
                         profile_id: "p1".into(),
                         group: "Claude".into(),
                     },
                 ],
                 matched_rules: vec![
-                    SubscriptionRuleBinding {
+                    ProfileRuleBinding {
                         condition: "DOMAIN-SUFFIX,openai.com".into(),
                         modifiers: vec![],
                     },
-                    SubscriptionRuleBinding {
+                    ProfileRuleBinding {
                         condition: "DOMAIN-SUFFIX,stale-removed.example".into(),
                         modifiers: vec![],
                     },
@@ -1047,7 +1047,7 @@ rules:
     );
 
     // Lower policy records shadowed OpenAI, openai.com matched rule & cursor.sh while winning Claude group.
-    // Stale matched rule absent from subscription is not counted in active `matched_rule_count`.
+    // Stale matched rule absent from profile is not counted in active `matched_rule_count`.
     let low_summary = plan
         .policies
         .iter()
@@ -1105,7 +1105,7 @@ fn legacy_v2_single_alias_and_placement_deserialize_into_multi_fields() {
     let parsed: OverrideFileV2 = serde_json::from_value(legacy_json).expect("legacy v2 parses");
     assert_eq!(
         parsed.policies[0].merged_groups,
-        vec![SubscriptionGroupRef::MainGroup]
+        vec![ProfileGroupRef::MainGroup]
     );
     assert_eq!(parsed.policies[0].placements.len(), 1);
     assert!(parsed.policies[0].matched_rules.is_empty());
@@ -1207,7 +1207,7 @@ fn cross_layer_custom_rule_shadows_higher_policy_matched_rule() {
                 },
                 scheduler: Scheduler::Select,
                 merged_groups: vec![],
-                matched_rules: vec![crate::core::models::SubscriptionRuleBinding {
+                matched_rules: vec![crate::core::models::ProfileRuleBinding {
                     condition: "DOMAIN-SUFFIX,openai.com".into(),
                     modifiers: vec![],
                 }],

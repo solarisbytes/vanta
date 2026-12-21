@@ -140,7 +140,7 @@
       "loadError": "Unable to read the effective configuration",
       "rules": {
         "title": "Rules",
-        "summary": "{{total}} total (custom {{custom}} / subscription {{subscription}} / implicit {{implicit}} / leak guard {{guard}})"
+        "summary": "{{total}} total (custom {{custom}} / profile {{profile}} / implicit {{implicit}} / leak guard {{guard}})"
       },
       "overrides": {
         "title": "Custom overrides",
@@ -213,10 +213,10 @@
         "title": "DNS policy",
         "leak_safe": "Leak-safe",
         "custom": "Custom",
-        "profile": "Follow subscription",
+        "profile": "Follow profile",
         "lockedHint": "Leak protection is enabled, so the DNS policy is locked to leak-safe encrypted DNS.",
-        "tunOffHint": "TUN is off, so the DNS policy has no effect; the subscription DNS is used.",
-        "warning": "Custom or subscription DNS may reduce leak protection. Make sure the upstreams are trusted."
+        "tunOffHint": "TUN is off, so the DNS policy has no effect; the profile DNS is used.",
+        "warning": "Custom or profile DNS may reduce leak protection. Make sure the upstreams are trusted."
       },
       "customNameservers": {
         "title": "Custom encrypted DNS upstreams",
@@ -369,11 +369,11 @@
           "every2Hours": "Every 2 hours"
         }
       },
-      "autoUpdateSubscriptions": {
-        "title": "Auto-update subscriptions"
+      "autoUpdateProfiles": {
+        "title": "Auto-update profiles"
       },
-      "subUpdateInterval": {
-        "title": "Subscription update interval"
+      "profileUpdateInterval": {
+        "title": "Profile update interval"
       },
       "coreAutoUpdate": {
         "title": "Auto-update Mihomo core",
@@ -697,7 +697,7 @@
     "profile": {
       "section": "Profile",
       "empty": "No profile imported",
-      "composedTitle": "{{count}} subscriptions composed"
+      "composedTitle": "{{count}} profiles composed"
     },
     "controls": {
       "section": "Connection controls",
@@ -787,9 +787,9 @@
       "toggleModeTitle": "Switch participation mode (Full rules / Nodes only)",
       "moveUpAria": "Raise priority of {{name}}",
       "moveDownAria": "Lower priority of {{name}}",
-      "summaryLine": "{{sources}} subscriptions · {{proxies}} nodes · {{groups}} groups · {{rules}} rules",
+      "summaryLine": "{{sources}} profiles · {{proxies}} nodes · {{groups}} groups · {{rules}} rules",
       "renamedCount": "{{count}} name collisions automatically renamed",
-      "multiFullWarning": "Multiple “Full” subscriptions enabled: rules match top-down by priority, so broad rules in higher-priority sources take precedence."
+      "multiFullWarning": "Multiple “Full” profiles enabled: rules match top-down by priority, so broad rules in higher-priority sources take precedence."
     },
     "actions": {
       "add": "Add profile",
@@ -798,11 +798,11 @@
       "save": "Save",
       "saving": "Saving…",
       "delete": "Delete profile",
-      "refresh": "Update subscription",
-      "refreshAria": "Update subscription {{name}}",
+      "refresh": "Update profile",
+      "refreshAria": "Update profile {{name}}",
       "more": "More actions",
       "moreAria": "More actions for {{name}}",
-      "copyUrl": "Copy subscription link",
+      "copyUrl": "Copy profile link",
       "saveLocalCopy": "Save as local copy",
       "editMeta": "Edit name and link",
       "rename": "Rename profile",
@@ -821,8 +821,8 @@
       "refreshing": "Updating all profiles…"
     },
     "empty": {
-      "all": "No profiles yet. Use the button in the top right to add a remote subscription or a local YAML profile.",
-      "remote": "No remote subscriptions",
+      "all": "No profiles yet. Use the button in the top right to add a remote profile or a local YAML profile.",
+      "remote": "No remote profiles",
       "local": "No local profiles"
     },
     "badges": {
@@ -831,16 +831,16 @@
     },
     "row": {
       "expireSummary": "Expires <date>{{date}}</date> · Days left: <days>{{days}}</days>",
-      "noUrl": "No subscription URL provided",
-      "remoteSubscription": "Remote subscription",
+      "noUrl": "No profile URL provided",
+      "remoteProfile": "Remote profile",
       "localYaml": "Local YAML profile",
       "activeAria": "Current profile: {{name}}",
       "activateAria": "Activate profile: {{name}}",
-      "usageAria": "Subscription traffic usage",
+      "usageAria": "Profile traffic usage",
       "nodeRuleSummary": "Nodes: {{nodes}} · Rules: {{rules}}"
     },
     "toasts": {
-      "copiedUrl": "Subscription link copied",
+      "copiedUrl": "Profile link copied",
       "copyFailed": "Copy failed",
       "exportedYaml": "YAML file exported",
       "exportFailed": "Export failed"
@@ -852,11 +852,11 @@
       "confirm": "Delete"
     },
     "defaults": {
-      "remoteName": "Remote subscription",
+      "remoteName": "Remote profile",
       "localName": "Local profile {{number}}"
     },
     "errors": {
-      "fetchFailed": "Failed to fetch subscription. Check the link or your network connection.",
+      "fetchFailed": "Failed to fetch profile. Check the link or your network connection.",
       "yamlInvalid": "YAML validation failed",
       "saveFailed": "Failed to save",
       "fileReadFailed": "Failed to read the local file"
@@ -864,7 +864,7 @@
     "add": {
       "title": "Add profile",
       "sourceAria": "Profile source",
-      "remoteTab": "Remote subscription link",
+      "remoteTab": "Remote profile",
       "localTab": "Local file / YAML",
       "fetching": "Fetching…",
       "validatingCreate": "Validating and creating…",
@@ -872,19 +872,19 @@
       "validateAndCreate": "Validate and create"
     },
     "meta": {
-      "remoteTitle": "Edit subscription details",
+      "remoteTitle": "Edit profile details",
       "localTitle": "Rename local profile"
     },
     "fields": {
       "displayName": "Display name",
       "url": "Subscription URL",
       "nameOptional": "Name (optional)",
-      "namePlaceholder": "Leave blank to use the subscription domain",
+      "namePlaceholder": "Leave blank to use the URL domain",
       "profileName": "Profile name",
       "yamlContent": "YAML content",
       "headers": "Custom request headers (optional)",
       "headersPlaceholder": "Authorization: Bearer ...",
-      "headersHint": "One Header-Name: value per line for token-protected subscriptions; stored with profile metadata (including backups)"
+      "headersHint": "One Header-Name: value per line for token-protected profiles; stored with profile metadata (including backups)"
     },
     "local": {
       "importFile": "Import YAML file"
@@ -895,13 +895,13 @@
       "viewTitleWithName": "View original YAML · {{name}}",
       "editTitleWithName": "Edit YAML · {{name}}",
       "readOnly": "Read-only",
-      "readOnlyDescription": "The original remote subscription file is read-only. To make changes, configure this subscription's overrides under Rules / Proxies, or use Save as local copy.",
+      "readOnlyDescription": "The original remote profile file is read-only. To make changes, configure this profile's overrides under Rules / Proxies, or use Save as local copy.",
       "validatingSave": "Validating and saving…",
       "validateAndSave": "Validate and save"
     },
     "targetRepair": {
       "title": "Target references would break",
-      "description": "This change breaks subscription groups referenced by some rules or custom groups. Point the affected targets at the default exit and continue, or edit them first.",
+      "description": "This change breaks profile groups referenced by some rules or custom groups. Point the affected targets at the default exit and continue, or edit them first.",
       "confirm": "Use the default exit and continue",
       "editTargets": "Edit rule targets"
     }
@@ -1118,7 +1118,7 @@
       "tabs": {
         "ariaLabel": "Rule views",
         "mine": "My rules",
-        "subscription": "Profile rules",
+        "profile": "Profile rules",
         "runtime": "Runtime rules"
       },
       "unsavedNotice": "You have unsaved changes. The runtime is still using the saved rules.",
@@ -1219,7 +1219,7 @@
     },
     "myRules": {
       "title": "My rules",
-      "beforeSubscription": "Applied before profile rules",
+      "beforeProfile": "Applied before profile rules",
       "add": "Add rule",
       "searchAriaLabel": "Search my rules",
       "searchPlaceholder": "Search my rules",
@@ -1235,7 +1235,7 @@
       "moveDown": "Move down",
       "edit": "Edit",
       "delete": "Delete",
-      "subscription": {
+      "profile": {
         "error": "Profile rules are temporarily unavailable.",
         "loading": "Reading profile rules…",
         "count_one": "The profile also provides {{count}} read-only rule, applied after these.",
@@ -1253,7 +1253,7 @@
       },
       "sources": {
         "custom": "My rules",
-        "subscription": "Profile",
+        "profile": "Profile",
         "implicit": "Default",
         "guard": "Leak protection",
         "unknown": "Unassigned"
@@ -1332,7 +1332,7 @@
       "externalOnly": "The core only exposes a rule provider's loaded rule count and update time through the external controller; it does not expose the individual entries of remote or file-based providers. The provider is not re-downloaded here, so rule definitions are not mistaken for what the core actually loaded.",
       "fetchedAt": "Provider status read at {{time}}"
     },
-    "subscription": {
+    "profile": {
       "title": "Profile rules",
       "readOnly": "Read-only",
       "loading": "Loading…",
@@ -1359,8 +1359,8 @@
       "fixed": "Fixed targets",
       "mainGroup": "Default exit",
       "reject": "Reject",
-      "profileDefaults": "Subscription default exits",
-      "profileGroups": "Subscription policy groups",
+      "profileDefaults": "Profile default exits",
+      "profileGroups": "Profile policy groups",
       "customGroups": "Custom policy groups",
       "unresolved": "Unresolved",
       "unresolvedHint": "Target cannot be resolved; pick another one"
@@ -1513,8 +1513,8 @@
       "saveAsLocalFailed": "Failed to save local copy",
       "metaUpdated": "Profile details updated",
       "metaUpdateFailed": "Failed to update profile details",
-      "refreshed": "Subscription updated",
-      "refreshFailed": "Failed to update subscription",
+      "refreshed": "Profile updated",
+      "refreshFailed": "Failed to update profile",
       "deleted": "Profile deleted",
       "deleteFailed": "Failed to delete profile",
       "yamlSaved": "YAML validated and saved",
@@ -1523,9 +1523,9 @@
     "ui": {
       "loadBackendFailed": "Failed to load backend state"
     },
-    "subscriptionRefreshBlocked": {
-      "title": "Subscription update blocked",
-      "description": "The new subscription would break existing rule or policy references; the previous version was kept"
+    "profileRefreshBlocked": {
+      "title": "Profile update blocked",
+      "description": "The new profile would break existing rule or policy references; the previous version was kept"
     }
   },
   "traffic": {
@@ -1742,7 +1742,7 @@
         "defaultName": "New Policy"
       },
       "noParentGroupTitle": "No parent group set",
-      "noParentGroupDescription": "No parent subscription group is available yet. Placement was omitted; add a rule or pick a parent later."
+      "noParentGroupDescription": "No parent profile group is available yet. Placement was omitted; add a rule or pick a parent later."
     },
     "regions": {
       "hk": "Hong Kong",
@@ -1849,7 +1849,7 @@
         "tabMatchedRules": "Pick existing rules",
         "tabCustomRules": "Custom rules",
         "searchGroupsPlaceholder": "Search profile groups…",
-        "noSubscriptionGroups": "No groups available in active profiles",
+        "noProfileGroups": "No groups available in active profiles",
         "groupRuleCount_one": "{{count}} rule",
         "groupRuleCount_other": "{{count}} rules",
         "groupInheritedRuleCount_one": "via {{via}} · {{count}} rule",
@@ -1892,9 +1892,9 @@
       "nameEmpty": "Policy name cannot be empty",
       "nameInvalid": "Invalid name or collides with built-in target: {{name}}",
       "nameDuplicate": "Duplicate policy name: {{name}}",
-      "nameCollision": "Collides with subscription or synthetic group: {{name}} (use Replace instead)",
+      "nameCollision": "Collides with profile or synthetic group: {{name}} (use Replace instead)",
       "nameNodeCollision": "Collides with static node name: {{name}}",
-      "aliasTargetMissing": "Subscription group to replace is unavailable",
+      "aliasTargetMissing": "Profile group to replace is unavailable",
       "aliasConflict": "Multiple enabled policies replace \"{{target}}\"",
       "schedulerInvalid": "Invalid scheduler parameters (interval > 0, tolerance >= 0)",
       "schedulerUrlInvalid": "Test URL must be a valid http:// or https:// URL",
@@ -1908,7 +1908,7 @@
       "placementMissing": "Parent policy group is unavailable",
       "placementDuplicate": "Also listed manually in \"{{parent}}\"; placement position wins",
       "ruleConditionInvalid": "Invalid rule condition: {{condition}}",
-      "matchNotLast": "MATCH/FINAL is not last; subsequent rules and subscription rules will be shadowed",
+      "matchNotLast": "MATCH/FINAL is not last; subsequent rules and profile rules will be shadowed",
       "ruleTargetMissing": "Rule target is unavailable",
       "unused": "Not referenced by any rule, alias, parent group, or member list"
     }

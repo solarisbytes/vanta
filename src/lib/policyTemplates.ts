@@ -38,7 +38,7 @@ export const COMMON_SERVICE_DOMAINS: readonly string[] = [
 
 /**
  * Allocate a unique policy name avoiding builtins, existing policies (enabled & disabled),
- * subscription/synthetic groups, and static nodes.
+ * profile/synthetic groups, and static nodes.
  */
 export function allocateUniquePolicyName(
   base: string,

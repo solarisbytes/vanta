@@ -10,7 +10,7 @@ use std::fs;
 use uuid::Uuid;
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct SubscriptionUserInfo {
+pub struct ProfileUserInfo {
     pub upload: u64,
     pub download: u64,
     pub total: u64,
@@ -18,8 +18,8 @@ pub struct SubscriptionUserInfo {
 }
 
 /// Parse `Subscription-Userinfo` header: e.g. `upload=1024; download=2048; total=107374182400; expire=1790000000`
-pub fn parse_subscription_userinfo(header: &str) -> SubscriptionUserInfo {
-    let mut info = SubscriptionUserInfo::default();
+pub fn parse_profile_userinfo(header: &str) -> ProfileUserInfo {
+    let mut info = ProfileUserInfo::default();
     for part in header.split(';') {
         let mut kv = part.trim().splitn(2, '=');
         let Some(k) = kv.next().map(|s| s.trim().to_ascii_lowercase()) else {
@@ -309,7 +309,7 @@ pub fn load_profiles(paths: &AppPaths) -> Vec<ProfileMeta> {
 }
 
 pub fn save_profiles(paths: &AppPaths, profiles: &[ProfileMeta]) -> Result<(), String> {
-    // Subscription URLs and custom headers (often bearer tokens) live here, so
+    // Remote profile URLs and custom headers (often bearer tokens) live here, so
     // keep the index restricted to the current user like settings.json.
     JsonFile::secret(&paths.profiles_index).save(profiles)
 }
@@ -326,18 +326,15 @@ pub fn write_profile_yaml(paths: &AppPaths, id: &str, yaml: &str) -> Result<(), 
 }
 
 pub(crate) fn validate_remote_url(url: &str) -> Result<(), String> {
-    let parsed = reqwest::Url::parse(url)
-        .map_err(|e| t!("core.profile.invalidSubscriptionUrlDetail", e = e))?;
+    let parsed =
+        reqwest::Url::parse(url).map_err(|e| t!("core.profile.invalidProfileUrlDetail", e = e))?;
     match parsed.scheme() {
         "http" | "https" => Ok(()),
-        other => Err(t!(
-            "core.profile.unsupportedSubscriptionScheme",
-            other = other
-        )),
+        other => Err(t!("core.profile.unsupportedProfileScheme", other = other)),
     }
 }
 
-pub fn validate_subscription_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
+pub fn validate_profile_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
     if headers.len() > 20 {
         return Err(t!("core.profile.customHeadersMax"));
     }
@@ -356,8 +353,8 @@ pub fn validate_subscription_headers(headers: &BTreeMap<String, String>) -> Resu
     Ok(())
 }
 
-const MAX_SUBSCRIPTION_BYTES: usize = 16 * 1024 * 1024;
-const MAX_SUBSCRIPTION_REDIRECTS: usize = 5;
+const MAX_PROFILE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PROFILE_REDIRECTS: usize = 5;
 
 fn is_same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
     a.scheme().eq_ignore_ascii_case(b.scheme())
@@ -366,12 +363,12 @@ fn is_same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
         && a.port_or_known_default() == b.port_or_known_default()
 }
 
-pub async fn fetch_remote_subscription(
+pub async fn fetch_remote_profile(
     url: &str,
     headers: &BTreeMap<String, String>,
-) -> Result<(String, SubscriptionUserInfo), String> {
+) -> Result<(String, ProfileUserInfo), String> {
     validate_remote_url(url)?;
-    validate_subscription_headers(headers)?;
+    validate_profile_headers(headers)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
@@ -380,11 +377,11 @@ pub async fn fetch_remote_subscription(
         .map_err(|e| t!("core.profile.createHttpClientFailed", e = e))?;
 
     let mut current_url =
-        reqwest::Url::parse(url).map_err(|e| t!("core.profile.invalidSubscriptionUrl", e = e))?;
+        reqwest::Url::parse(url).map_err(|e| t!("core.profile.invalidProfileUrl", e = e))?;
     let mut send_custom_headers = true;
     let mut response = None;
 
-    for hop in 0..=MAX_SUBSCRIPTION_REDIRECTS {
+    for hop in 0..=MAX_PROFILE_REDIRECTS {
         let mut request = client.get(current_url.clone());
         if send_custom_headers {
             for (name, value) in headers {
@@ -394,10 +391,10 @@ pub async fn fetch_remote_subscription(
         let resp = request
             .send()
             .await
-            .map_err(|e| t!("core.profile.fetchSubscriptionFailed", e = e))?;
+            .map_err(|e| t!("core.profile.fetchProfileFailed", e = e))?;
 
         if resp.status().is_redirection() {
-            if hop == MAX_SUBSCRIPTION_REDIRECTS {
+            if hop == MAX_PROFILE_REDIRECTS {
                 return Err(t!("core.profile.tooManyRedirects"));
             }
             let location = resp
@@ -423,7 +420,7 @@ pub async fn fetch_remote_subscription(
 
     if !response.status().is_success() {
         return Err(t!(
-            "core.profile.subscriptionHttpStatus",
+            "core.profile.profileHttpStatus",
             arg0 = response.status()
         ));
     }
@@ -432,23 +429,23 @@ pub async fn fetch_remote_subscription(
         .headers()
         .get("subscription-userinfo")
         .and_then(|v| v.to_str().ok())
-        .map(parse_subscription_userinfo)
+        .map(parse_profile_userinfo)
         .unwrap_or_default();
 
     let raw_bytes = crate::core::read_response_bytes_limited(
         response,
-        MAX_SUBSCRIPTION_BYTES,
+        MAX_PROFILE_BYTES,
         || {
             t!(
-                "core.profile.subscriptionTooLarge",
-                max = MAX_SUBSCRIPTION_BYTES / (1024 * 1024)
+                "core.profile.profileTooLarge",
+                max = MAX_PROFILE_BYTES / (1024 * 1024)
             )
         },
-        |e| t!("core.profile.readSubscriptionContentFailed", e = e),
+        |e| t!("core.profile.readProfileContentFailed", e = e),
     )
     .await?;
     let body = String::from_utf8(raw_bytes)
-        .map_err(|e| t!("core.profile.readSubscriptionContentFailed", e = e))?;
+        .map_err(|e| t!("core.profile.readProfileContentFailed", e = e))?;
 
     // Basic YAML sanity check before saving
     serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&body)
@@ -464,8 +461,8 @@ pub async fn import_remote_profile(
     headers: BTreeMap<String, String>,
 ) -> Result<ProfileMeta, String> {
     let trimmed_url = url.trim().to_string();
-    validate_subscription_headers(&headers)?;
-    let (body, userinfo) = fetch_remote_subscription(&trimmed_url, &headers).await?;
+    validate_profile_headers(&headers)?;
+    let (body, userinfo) = fetch_remote_profile(&trimmed_url, &headers).await?;
     let (node_count, rule_count) = count_yaml_entities(&body);
 
     let id = format!("prof-{}", Uuid::new_v4().simple());
@@ -552,7 +549,7 @@ pub async fn refresh_remote_profile(paths: &AppPaths, id: &str) -> Result<Profil
         .ok_or_else(|| t!("core.profile.localProfileNoRemoteUpdate"))?;
 
     let headers = profiles[idx].headers.clone();
-    let (body, userinfo) = fetch_remote_subscription(&url, &headers).await?;
+    let (body, userinfo) = fetch_remote_profile(&url, &headers).await?;
     let (node_count, rule_count) = count_yaml_entities(&body);
     write_profile_yaml(paths, id, &body)?;
 
@@ -643,13 +640,13 @@ pub fn update_profile_meta(
         if let Some(u) = url {
             let trimmed_url = u.trim().to_string();
             if trimmed_url.is_empty() {
-                return Err(t!("core.profile.remoteSubscriptionUrlEmpty"));
+                return Err(t!("core.profile.remoteProfileUrlEmpty"));
             }
             validate_remote_url(&trimmed_url)?;
             profiles[idx].url = Some(trimmed_url);
         }
         if let Some(headers) = headers {
-            validate_subscription_headers(&headers)?;
+            validate_profile_headers(&headers)?;
             profiles[idx].headers = headers;
         }
     }
@@ -666,7 +663,7 @@ mod tests {
     #[test]
     fn parses_full_userinfo_header() {
         let h = "upload=1048576; download=2097152; total=107374182400; expire=1790000000";
-        let info = parse_subscription_userinfo(h);
+        let info = parse_profile_userinfo(h);
         assert_eq!(info.upload, 1_048_576);
         assert_eq!(info.download, 2_097_152);
         assert_eq!(info.total, 107_374_182_400);
@@ -676,7 +673,7 @@ mod tests {
     #[test]
     fn tolerates_partial_or_malformed_userinfo() {
         let h = "download=512; expire=invalid; foo=bar";
-        let info = parse_subscription_userinfo(h);
+        let info = parse_profile_userinfo(h);
         assert_eq!(info.upload, 0);
         assert_eq!(info.download, 512);
         assert_eq!(info.total, 0);
@@ -728,23 +725,23 @@ mod tests {
     }
 
     #[test]
-    fn validates_custom_subscription_headers() {
+    fn validates_custom_profile_headers() {
         let mut headers = BTreeMap::new();
         headers.insert("Authorization".to_string(), "Bearer token".to_string());
         headers.insert("X-Custom".to_string(), "value".to_string());
-        assert!(validate_subscription_headers(&headers).is_ok());
+        assert!(validate_profile_headers(&headers).is_ok());
 
         let mut bad_name = BTreeMap::new();
         bad_name.insert("Bad Header".to_string(), "v".to_string());
-        assert!(validate_subscription_headers(&bad_name).is_err());
+        assert!(validate_profile_headers(&bad_name).is_err());
 
         let mut bad_value = BTreeMap::new();
         bad_value.insert("X-Test".to_string(), "line1\r\nline2".to_string());
-        assert!(validate_subscription_headers(&bad_value).is_err());
+        assert!(validate_profile_headers(&bad_value).is_err());
     }
 
     #[test]
-    fn rejects_non_http_subscription_urls() {
+    fn rejects_non_http_profile_urls() {
         assert!(validate_remote_url("https://example.com/sub").is_ok());
         assert!(validate_remote_url("http://127.0.0.1:8080/sub").is_ok());
         assert!(validate_remote_url("file:///etc/passwd").is_err());

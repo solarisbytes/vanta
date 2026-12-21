@@ -16,7 +16,7 @@ const workspace: PolicyWorkspace = {
     hasProxyProviders: false,
     proxyProviderKeys: [],
     groupMembers: {},
-    subscriptionRulesByTarget: {},
+    profileRulesByTarget: {},
   },
   diagnostics: [],
   summaries: [],

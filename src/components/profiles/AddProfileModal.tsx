@@ -11,7 +11,7 @@ import {
   SegmentedControl,
 } from "@/components/ui";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
-import { parseHeaderLines } from "@/lib/subscriptionHeaders";
+import { parseHeaderLines } from "@/lib/profileHeaders";
 import { cn } from "@/lib/cn";
 import { extractHostname } from "@/lib/format";
 import { useAppStore } from "@/stores/useAppStore";

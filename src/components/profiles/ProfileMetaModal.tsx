@@ -11,7 +11,7 @@ import {
   Textarea,
 } from "@/components/ui";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
-import { formatHeaderLines, parseHeaderLines } from "@/lib/subscriptionHeaders";
+import { formatHeaderLines, parseHeaderLines } from "@/lib/profileHeaders";
 import { useAppStore } from "@/stores/useAppStore";
 import type { ProfileMeta } from "@/types/vanta";
 

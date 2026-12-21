@@ -27,7 +27,7 @@ pub struct EffectiveDnsConfig {
     pub nameservers: Vec<String>,
     /// Effective DNS policy: `leak_safe`, `custom`, or `profile`.
     pub dns_policy: String,
-    /// TUN currently replaces subscription DNS with the leak-safe resolver.
+    /// TUN currently replaces profile DNS with the leak-safe resolver.
     pub policy_overridden: bool,
     /// Validated custom upstreams applied under the `custom` policy.
     pub custom_applied: Vec<String>,
@@ -152,7 +152,7 @@ pub struct EffectiveTunConfig {
 #[serde(rename_all = "camelCase")]
 pub struct EffectiveRuleSummary {
     pub custom: usize,
-    pub subscription: usize,
+    pub profile: usize,
     pub implicit: usize,
     /// App-injected guard rules (split-DNS direct routes and leak protection)
     /// injected ahead of custom and profile rules.
@@ -511,9 +511,9 @@ pub fn preview_full(
             .iter()
             .filter(|rule| rule.source == RuleSource::Custom)
             .count(),
-        subscription: planned
+        profile: planned
             .iter()
-            .filter(|rule| rule.source == RuleSource::Subscription)
+            .filter(|rule| rule.source == RuleSource::Profile)
             .count(),
         implicit: planned
             .iter()

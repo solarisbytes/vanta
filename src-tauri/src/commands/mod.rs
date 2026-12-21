@@ -1250,9 +1250,9 @@ pub async fn get_rule_workspace(core: State<'_, SharedCore>) -> Result<RuleWorks
     let composed = compose_active_yaml(&core, &settings)?;
     let compiled = policy::compile(composed.as_ref().map(|output| &output.topology), &overrides);
     let expected_rules = build_rule_plan_from_compiled(composed.as_ref(), &settings, &compiled);
-    let subscription_rules = expected_rules
+    let profile_rules = expected_rules
         .iter()
-        .filter(|rule| rule.source == RuleSource::Subscription)
+        .filter(|rule| rule.source == RuleSource::Profile)
         .cloned()
         .collect();
 
@@ -1267,7 +1267,7 @@ pub async fn get_rule_workspace(core: State<'_, SharedCore>) -> Result<RuleWorks
         profile_id: primary.map(|profile| profile.id.clone()),
         profile_name: primary.map(|profile| profile.name.clone()),
         profile_updated_at,
-        subscription_rules,
+        profile_rules,
         expected_rules,
     })
 }
@@ -1518,8 +1518,8 @@ mod tests {
         next.auto_test_on_startup = false;
         next.auto_test_on_enter = false;
         next.auto_test_interval_min = 0;
-        next.auto_update_subscriptions = false;
-        next.subscription_update_interval_hours = 24;
+        next.auto_update_profiles = false;
+        next.profile_update_interval_hours = 24;
         next.silent_start = true;
         assert!(!runtime_config_changed(&base, &next));
     }

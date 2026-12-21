@@ -34,13 +34,13 @@ const GRID_COLS = "grid-cols-[2rem_5.25rem_minmax(0,1fr)_7.5rem] gap-3 px-3";
 const SOURCE_LABEL_KEY: Record<
   RuntimeRuleSource,
   | "rules.runtime.sources.custom"
-  | "rules.runtime.sources.subscription"
+  | "rules.runtime.sources.profile"
   | "rules.runtime.sources.implicit"
   | "rules.runtime.sources.guard"
   | "rules.runtime.sources.unknown"
 > = {
   custom: "rules.runtime.sources.custom",
-  subscription: "rules.runtime.sources.subscription",
+  profile: "rules.runtime.sources.profile",
   implicit: "rules.runtime.sources.implicit",
   guard: "rules.runtime.sources.guard",
   unknown: "rules.runtime.sources.unknown",
@@ -163,7 +163,7 @@ export function RuntimeRules({
           >
             <option value="all">{t("rules.runtime.filter.all")}</option>
             <option value="custom">{t(SOURCE_LABEL_KEY.custom)}</option>
-            <option value="subscription">{t(SOURCE_LABEL_KEY.subscription)}</option>
+            <option value="profile">{t(SOURCE_LABEL_KEY.profile)}</option>
             <option value="implicit">{t(SOURCE_LABEL_KEY.implicit)}</option>
             <option value="unknown">{t(SOURCE_LABEL_KEY.unknown)}</option>
           </Select>

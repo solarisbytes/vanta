@@ -21,7 +21,7 @@ import type {
   Policy,
   ProfileComposition,
   ProfileMeta,
-  SubscriptionGroupRef,
+  ProfileGroupRef,
   TargetRef,
 } from "@/types/vanta";
 import type { AppState, PendingRepair, ProfileSliceState } from "../appState";
@@ -55,7 +55,7 @@ function groupTargetBroken(target: GroupTargetRef, refs: BrokenRefs): boolean {
   return false;
 }
 
-function subRefBroken(subRef: SubscriptionGroupRef, refs: BrokenRefs): boolean {
+function profileRefBroken(subRef: ProfileGroupRef, refs: BrokenRefs): boolean {
   if (subRef.kind === "profileDefault") return refs.removed.has(subRef.profileId);
   if (subRef.kind === "profileGroup") {
     return refs.removed.has(subRef.profileId) || refs.nodesOnly.has(subRef.profileId);
@@ -81,7 +81,7 @@ function hasAffectedReferences(overrides: OverrideFileV2, refs: BrokenRefs): boo
   const policyHit = overrides.policies.some(
     (policy) =>
       (policy.placements ?? []).some((pl) => groupTargetBroken(pl.parent, refs)) ||
-      (policy.mergedGroups ?? []).some((sub) => subRefBroken(sub, refs))
+      (policy.mergedGroups ?? []).some((sub) => profileRefBroken(sub, refs))
   );
   return ruleHit || policyHit;
 }
@@ -90,7 +90,7 @@ function hasAffectedReferences(overrides: OverrideFileV2, refs: BrokenRefs): boo
 function repairOverrides(overrides: OverrideFileV2, refs: BrokenRefs): OverrideFileV2 {
   const repairPolicy = (policy: Policy): Policy => ({
     ...policy,
-    mergedGroups: (policy.mergedGroups ?? []).filter((sub) => !subRefBroken(sub, refs)),
+    mergedGroups: (policy.mergedGroups ?? []).filter((sub) => !profileRefBroken(sub, refs)),
     placements: (policy.placements ?? []).filter((pl) => !groupTargetBroken(pl.parent, refs)),
   });
   return {

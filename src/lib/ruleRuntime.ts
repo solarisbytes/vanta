@@ -1,6 +1,6 @@
 import {
   resolveCompiledTargetName as resolvePolicyCompiledTargetName,
-  resolveSubscriptionGroupName,
+  resolveProfileGroupName,
   resolveTargetRefName,
 } from "@/lib/policyModel";
 import type {
@@ -9,7 +9,7 @@ import type {
   PolicyTopology,
   RuleItem,
   RuleSource,
-  SubscriptionGroupRef,
+  ProfileGroupRef,
   TargetRef,
 } from "@/types/vanta";
 
@@ -106,12 +106,12 @@ export function resolveTargetName(
   return resolveTargetRefName(target, topology, policies);
 }
 
-/** Resolve a subscription group reference to the final composed group name. */
+/** Resolve a profile group reference to the final composed group name. */
 export function resolveGroupRefName(
-  groupRef: SubscriptionGroupRef | null | undefined,
+  groupRef: ProfileGroupRef | null | undefined,
   topology?: PolicyTopology | null
 ): string {
-  return resolveSubscriptionGroupName(groupRef, topology);
+  return resolveProfileGroupName(groupRef, topology);
 }
 
 /**

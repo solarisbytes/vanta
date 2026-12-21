@@ -382,9 +382,9 @@ describe("combinePreflight", () => {
     const unrelated = combinePreflight(
       ownResult({
         position: 5,
-        ruleId: "subscription:4",
+        ruleId: "profile:4",
         line: "MATCH,PROXY",
-        source: "subscription",
+        source: "profile",
         ruleType: "MATCH",
         payload: "",
         target: "PROXY",

@@ -135,7 +135,7 @@ export function ProfileRow({
         </>
       );
     }
-    return expireSummary ?? t("profiles.row.remoteSubscription");
+    return expireSummary ?? t("profiles.row.remoteProfile");
   }
 
   function renderCheckboxIcon() {

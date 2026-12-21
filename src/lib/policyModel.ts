@@ -13,7 +13,7 @@ import type {
   Rule,
   Scheduler,
   ShadowedBinding,
-  SubscriptionGroupRef,
+  ProfileGroupRef,
   TargetRef,
 } from "@/types/vanta";
 
@@ -47,7 +47,7 @@ export function normalizeBuiltinTarget(name: string): BuiltinTarget | null {
   return (BUILTIN_TARGETS as readonly string[]).includes(upper) ? (upper as BuiltinTarget) : null;
 }
 
-/** Stable canonical key for any subscription group or policy target reference. */
+/** Stable canonical key for any profile group or policy target reference. */
 export function groupTargetRefKey(ref: GroupTargetRef): string {
   switch (ref.kind) {
     case "mainGroup":
@@ -185,25 +185,25 @@ function hasValidPolicyPlacement(
       return pl.parent.id !== policy.id && validPolicyIds.has(pl.parent.id);
     }
     if (!topology) return true;
-    const resolved = resolveSubscriptionGroupName(pl.parent, topology);
+    const resolved = resolveProfileGroupName(pl.parent, topology);
     return Boolean(resolved && topoGroupSet.has(resolved));
   });
 }
 
 const MAX_U32 = 0xffff_ffff;
 
-const subscriptionRuleKeysByTopology = new WeakMap<PolicyTopology, Set<string>>();
+const profileRuleKeysByTopology = new WeakMap<PolicyTopology, Set<string>>();
 
-function subscriptionRuleBindingKeys(topology: PolicyTopology): Set<string> {
-  const cached = subscriptionRuleKeysByTopology.get(topology);
+function profileRuleBindingKeys(topology: PolicyTopology): Set<string> {
+  const cached = profileRuleKeysByTopology.get(topology);
   if (cached) return cached;
   const keys = new Set<string>();
-  for (const entries of Object.values(topology.subscriptionRulesByTarget)) {
+  for (const entries of Object.values(topology.profileRulesByTarget)) {
     for (const entry of entries) {
       keys.add(normalizeRuleBindingKey(entry.condition, entry.modifiers));
     }
   }
-  subscriptionRuleKeysByTopology.set(topology, keys);
+  profileRuleKeysByTopology.set(topology, keys);
   return keys;
 }
 
@@ -220,7 +220,7 @@ export function computePolicyShadowing(
   const customRuleOwnerByKey = new Map<string, PolicyPriorityOwner>();
   const topoGroupSet = new Set(topology?.groupNames ?? []);
   const topoStaticNodeSet = new Set(topology?.staticNodes ?? []);
-  const availableSubRuleKeys = topology ? subscriptionRuleBindingKeys(topology) : new Set<string>();
+  const availableProfileRuleKeys = topology ? profileRuleBindingKeys(topology) : new Set<string>();
 
   const pushShadowed = (policyId: string, binding: ShadowedBinding) => {
     const list = shadowedByPolicyId.get(policyId) ?? [];
@@ -307,7 +307,7 @@ export function computePolicyShadowing(
         });
       } else if (!existing) {
         ruleOwnerByKey.set(key, { policyId: p.id, policyName, rank });
-        const inTopology = !topology || availableSubRuleKeys.has(key);
+        const inTopology = !topology || availableProfileRuleKeys.has(key);
         if (inTopology) {
           effectiveMatchedCount.set(p.id, (effectiveMatchedCount.get(p.id) ?? 0) + 1);
         }
@@ -319,7 +319,7 @@ export function computePolicyShadowing(
 
     const seenGroups = new Set<string>();
     for (const ref of p.mergedGroups ?? []) {
-      const target = resolveSubscriptionGroupName(ref, topology);
+      const target = resolveProfileGroupName(ref, topology);
       if (!target || (topology && !topoGroupSet.has(target))) continue;
       if (seenGroups.has(target)) continue;
       seenGroups.add(target);
@@ -337,8 +337,8 @@ export function computePolicyShadowing(
         const list = activeMergedTargets.get(p.id) ?? [];
         list.push(target);
         activeMergedTargets.set(p.id, list);
-        // Claim every rule in this subscription group so lower-priority matchedRules are shadowed.
-        const groupEntries = topology?.subscriptionRulesByTarget[target];
+        // Claim every rule in this profile group so lower-priority matchedRules are shadowed.
+        const groupEntries = topology?.profileRulesByTarget[target];
         if (groupEntries) {
           for (const entry of groupEntries) {
             const key = normalizeRuleBindingKey(entry.condition, entry.modifiers);
@@ -383,7 +383,7 @@ export function computePolicyShadowing(
     }
   }
 
-  // Cross-layer shadowing: custom rules precede rewritten subscription rules.
+  // Cross-layer shadowing: custom rules precede rewritten profile rules.
   for (const [policyId, bindings] of activeMatchedBindings.entries()) {
     for (const { key, cond, inTopology } of bindings) {
       const customWinner = customRuleOwnerByKey.get(key);
@@ -406,7 +406,7 @@ export function computePolicyShadowing(
 
   for (const [policyId, targets] of activeMergedTargets.entries()) {
     for (const target of targets) {
-      const entries = topology?.subscriptionRulesByTarget[target];
+      const entries = topology?.profileRulesByTarget[target];
       if (!entries || entries.length === 0) continue;
       let firstWinner: PolicyPriorityOwner | null = null;
       const allShadowed = entries.every((entry) => {
@@ -591,7 +591,7 @@ const NON_LEAF_RUNTIME_PROXY_TYPES = new Set([
   "smart",
 ]);
 
-/** Mihomo built-in proxy names (including `PASS-RULE`) that are never subscription nodes. */
+/** Mihomo built-in proxy names (including `PASS-RULE`) that are never profile nodes. */
 const RUNTIME_BUILTIN_PROXY_NAMES = new Set<string>([...BUILTIN_TARGETS, "PASS-RULE"]);
 
 export function isRuntimeBuiltinOrGroupNode(
@@ -673,9 +673,9 @@ export interface InheritedGroupRule {
 }
 
 export interface InheritedGroupRules {
-  /** Ancestor group names (BFS order) that contain this group and carry subscription rules. */
+  /** Ancestor group names (BFS order) that contain this group and carry profile rules. */
   viaGroups: string[];
-  /** Deduplicated subscription rules inherited from ancestor groups. */
+  /** Deduplicated profile rules inherited from ancestor groups. */
   rules: InheritedGroupRule[];
 }
 
@@ -700,7 +700,7 @@ export function buildParentsByMemberMap(
 }
 
 /**
- * Walk `topology.groupMembers` upward from a nested subscription group (e.g. `Auto` inside `Proxy`)
+ * Walk `topology.groupMembers` upward from a nested profile group (e.g. `Auto` inside `Proxy`)
  * to collect rules defined on ancestor groups that route traffic into it.
  */
 export function collectInheritedGroupRules(
@@ -728,7 +728,7 @@ export function collectInheritedGroupRules(
       visited.add(parent);
       queue.push(parent);
 
-      const entries = topology.subscriptionRulesByTarget[parent] ?? [];
+      const entries = topology.profileRulesByTarget[parent] ?? [];
       if (entries.length === 0) continue;
       if (!seenVia.has(parent)) {
         seenVia.add(parent);
@@ -750,8 +750,8 @@ export function collectInheritedGroupRules(
   return { viaGroups, rules };
 }
 
-export function resolveSubscriptionGroupName(
-  ref: SubscriptionGroupRef | null | undefined,
+export function resolveProfileGroupName(
+  ref: ProfileGroupRef | null | undefined,
   topology: PolicyTopology | null | undefined
 ): string {
   if (!ref || !topology) return "";
@@ -782,7 +782,7 @@ export function resolveGroupTargetName(
     const policy = policies.find((p) => p.id === ref.id);
     return policy ? policy.name.trim() : "";
   }
-  return resolveSubscriptionGroupName(ref, topology);
+  return resolveProfileGroupName(ref, topology);
 }
 
 export function resolveTargetRefName(
@@ -1014,7 +1014,7 @@ function detectLocalPolicyCycles(
         if (placement.parent.id === policy.id) continue;
         parentName = enabledById.get(placement.parent.id)?.name.trim() ?? "";
       } else if (topology) {
-        const resolved = resolveSubscriptionGroupName(placement.parent, topology);
+        const resolved = resolveProfileGroupName(placement.parent, topology);
         if (resolved && topoGroupSet.has(resolved)) parentName = resolved;
       }
       if (!parentName || parentName === policyName || seenParents.has(parentName)) continue;
@@ -1161,7 +1161,7 @@ export function validateDraftLocally(
   for (const p of enabledById.values()) {
     if (topology) {
       for (const groupRef of p.mergedGroups ?? []) {
-        const target = resolveSubscriptionGroupName(groupRef, topology);
+        const target = resolveProfileGroupName(groupRef, topology);
         if (!target || !topoGroupSet.has(target)) {
           diags.push({
             code: "alias-target-missing",
@@ -1384,7 +1384,7 @@ export function validateDraftLocally(
           }
         }
       } else if (topology) {
-        const resolved = resolveSubscriptionGroupName(parent, topology);
+        const resolved = resolveProfileGroupName(parent, topology);
         if (!resolved || !topoGroupSet.has(resolved)) {
           diags.push({
             code: "placement-parent-missing",
@@ -1455,7 +1455,7 @@ export function validateDraftLocally(
         });
       }
     } else if (topology && rule.target.kind !== "builtin") {
-      const resolved = resolveSubscriptionGroupName(rule.target, topology);
+      const resolved = resolveProfileGroupName(rule.target, topology);
       if (!resolved) {
         diags.push({
           code: "rule-target-missing",
@@ -1506,7 +1506,7 @@ export function describeTargetLabel(
     return p?.name || target.id;
   }
   if (target.kind === "builtin") return target.name;
-  const resolved = resolveSubscriptionGroupName(target, topology);
+  const resolved = resolveProfileGroupName(target, topology);
   if (resolved) return resolved;
   if (target.kind === "mainGroup") return topology?.mainGroup || "PROXY";
   if (target.kind === "profileDefault") {

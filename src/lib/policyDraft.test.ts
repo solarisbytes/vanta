@@ -22,7 +22,7 @@ const topology: PolicyTopology = {
   hasProxyProviders: false,
   proxyProviderKeys: [],
   groupMembers: {},
-  subscriptionRulesByTarget: {},
+  profileRulesByTarget: {},
 };
 
 function makePolicy(id: string, name: string, overrides: Partial<Policy> = {}): Policy {

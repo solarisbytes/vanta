@@ -278,7 +278,7 @@ function EffectiveConfigContent({
             {t("settings.effectiveConfig.rules.summary", {
               total: config.rules.total,
               custom: config.rules.custom,
-              subscription: config.rules.subscription,
+              profile: config.rules.profile,
               implicit: config.rules.implicit,
               guard: config.rules.guard,
             })}

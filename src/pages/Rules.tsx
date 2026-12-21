@@ -13,13 +13,13 @@ import {
 } from "@/components/ui";
 import { MyRulesEditor } from "@/components/rules/MyRulesEditor";
 import { RuntimeRules } from "@/components/rules/RuntimeRules";
-import { SubscriptionRulesView } from "@/components/rules/SubscriptionRulesView";
+import { ProfileRulesView } from "@/components/rules/ProfileRulesView";
 import { useRulesData } from "@/components/rules/useRulesData";
 import { canonicalEqual } from "@/lib/policyDraft";
 import { validateDraftLocally } from "@/lib/policyModel";
 import { useAppStore } from "@/stores/useAppStore";
 
-type RuleTab = "mine" | "subscription" | "runtime";
+type RuleTab = "mine" | "profile" | "runtime";
 
 export function RulesPage() {
   const { t } = useTranslation();
@@ -91,6 +91,46 @@ export function RulesPage() {
     }
   };
 
+  function renderTabContent() {
+    switch (tab) {
+      case "mine":
+        return (
+          <MyRulesEditor
+            activeProfileId={activeProfileId}
+            draftRules={policyDraft.rules}
+            policies={policyDraft.policies}
+            topology={topology}
+            diagnostics={diagnostics}
+            onDispatch={dispatchPolicyDraft}
+            onOpenPolicy={(id) => openPolicy(id)}
+            profileRuleCount={workspace.data?.profileRules.length ?? null}
+            profileRuleError={Boolean(workspace.error)}
+            onOpenProfileRules={() => setTab("profile")}
+          />
+        );
+      case "profile":
+        return (
+          <ProfileRulesView
+            profileRules={workspace.data?.profileRules ?? []}
+            loading={workspace.loading}
+            error={workspace.error}
+            topology={topology}
+            onRetry={() => void refreshWorkspace()}
+          />
+        );
+      case "runtime":
+        return (
+          <RuntimeRules
+            workspace={workspace}
+            runtime={runtime}
+            coreRunning={coreRunning}
+            mode={mode}
+            onRefresh={() => void refreshRuntime()}
+          />
+        );
+    }
+  }
+
   const pageDescription = useMemo(() => {
     if (enabledProfiles.length >= 2) {
       const names = enabledProfiles.map((p) => p.name).join(" / ");
@@ -112,7 +152,7 @@ export function RulesPage() {
               ariaLabel={t("rules.page.tabs.ariaLabel")}
               options={[
                 { id: "mine", label: t("rules.page.tabs.mine") },
-                { id: "subscription", label: t("rules.page.tabs.subscription") },
+                { id: "profile", label: t("rules.page.tabs.profile") },
                 { id: "runtime", label: t("rules.page.tabs.runtime") },
               ]}
               onChange={setTab}
@@ -190,36 +230,7 @@ export function RulesPage() {
         </InlineAlert>
       )}
 
-      {tab === "mine" ? (
-        <MyRulesEditor
-          activeProfileId={activeProfileId}
-          draftRules={policyDraft.rules}
-          policies={policyDraft.policies}
-          topology={topology}
-          diagnostics={diagnostics}
-          onDispatch={dispatchPolicyDraft}
-          onOpenPolicy={(id) => openPolicy(id)}
-          subscriptionCount={workspace.data?.subscriptionRules.length ?? null}
-          subscriptionError={Boolean(workspace.error)}
-          onOpenSubscription={() => setTab("subscription")}
-        />
-      ) : tab === "subscription" ? (
-        <SubscriptionRulesView
-          subscriptionRules={workspace.data?.subscriptionRules ?? []}
-          loading={workspace.loading}
-          error={workspace.error}
-          topology={topology}
-          onRetry={() => void refreshWorkspace()}
-        />
-      ) : (
-        <RuntimeRules
-          workspace={workspace}
-          runtime={runtime}
-          coreRunning={coreRunning}
-          mode={mode}
-          onRefresh={() => void refreshRuntime()}
-        />
-      )}
+      {renderTabContent()}
     </PageContainer>
   );
 }

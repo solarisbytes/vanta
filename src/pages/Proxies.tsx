@@ -110,7 +110,7 @@ export function ProxiesPage() {
     void loadPolicyWorkspace();
   }, [loadPolicyWorkspace, composition, profileFingerprint]);
 
-  // Composer-generated groups stay in the runtime config (subscription rules and
+  // Composer-generated groups stay in the runtime config (profile rules and
   // per-source switching need them) but are presented as source buckets instead
   // of standalone policy-group cards.
   const hiddenGroupNames = useMemo(

@@ -72,7 +72,7 @@ struct MacosNativeTrayMenu {
     toggle_system_proxy: muda::CheckMenuItem,
     toggle_tun: muda::CheckMenuItem,
     test_delay: muda::MenuItem,
-    refresh_subscription: muda::MenuItem,
+    refresh_profile: muda::MenuItem,
     copy_env: muda::MenuItem,
     restart_core: muda::MenuItem,
     quit_item: muda::MenuItem,
@@ -103,8 +103,7 @@ impl MacosNativeTrayMenu {
             self.toggle_tun.set_checked(snapshot.tun);
             self.test_delay.set_text(&t!("tray.testDelay"));
             self.test_delay.set_enabled(snapshot.running);
-            self.refresh_subscription
-                .set_text(&t!("tray.refreshSubscription"));
+            self.refresh_profile.set_text(&t!("tray.refreshProfile"));
             self.copy_env.set_text(&t!("tray.copyProxyEnv"));
             self.restart_core.set_text(&t!("tray.restartCore"));
             self.quit_item.set_text(&t!("tray.quit"));
@@ -343,12 +342,8 @@ fn build_macos_native_menu(
         );
         let test_delay =
             muda::MenuItem::with_id("test_delay", &t!("tray.testDelay"), snapshot.running, None);
-        let refresh_subscription = muda::MenuItem::with_id(
-            "refresh_subscription",
-            &t!("tray.refreshSubscription"),
-            true,
-            None,
-        );
+        let refresh_profile =
+            muda::MenuItem::with_id("refresh_profile", &t!("tray.refreshProfile"), true, None);
 
         let sep3 = muda::PredefinedMenuItem::separator();
         let copy_env =
@@ -372,7 +367,7 @@ fn build_macos_native_menu(
             &toggle_system_proxy,
             &toggle_tun,
             &test_delay,
-            &refresh_subscription,
+            &refresh_profile,
             &sep3,
             &copy_env,
             &restart_core,
@@ -391,7 +386,7 @@ fn build_macos_native_menu(
             toggle_system_proxy,
             toggle_tun,
             test_delay,
-            refresh_subscription,
+            refresh_profile,
             copy_env,
             restart_core,
             quit_item,
@@ -901,10 +896,10 @@ fn build_tray_menu(
             snapshot.running,
             None::<&str>,
         )?;
-        let refresh_subscription = MenuItem::with_id(
+        let refresh_profile = MenuItem::with_id(
             app,
-            "refresh_subscription",
-            &t!("tray.refreshSubscription"),
+            "refresh_profile",
+            &t!("tray.refreshProfile"),
             true,
             None::<&str>,
         )?;
@@ -943,7 +938,7 @@ fn build_tray_menu(
                 &toggle_system_proxy,
                 &toggle_tun,
                 &test_delay,
-                &refresh_subscription,
+                &refresh_profile,
                 &sep3,
                 &copy_env,
                 &restart_core,
@@ -1037,7 +1032,7 @@ pub fn setup_tray(
             "toggle_system_proxy" => spawn_toggle_system_proxy(app),
             "toggle_tun" => spawn_toggle_tun(app),
             "test_delay" => spawn_delay_test(app),
-            "refresh_subscription" => spawn_refresh_subscription(app),
+            "refresh_profile" => spawn_refresh_profile(app),
             "copy_proxy_env" => {
                 copy_proxy_env_to_clipboard(app);
             }
@@ -1495,7 +1490,7 @@ fn spawn_restart_core(app: &AppHandle) {
     });
 }
 
-fn spawn_refresh_subscription(app: &AppHandle) {
+fn spawn_refresh_profile(app: &AppHandle) {
     spawn_tray_task(app, |app, core| async move {
         let _state = core.state_lock.lock().await;
         let composition = { core.settings.lock().await.composition.clone() };

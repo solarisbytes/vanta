@@ -42,8 +42,8 @@ beforeEach(() => {
   });
 });
 
-describe("ProfilesPage multi-subscription composition", () => {
-  it("enables a second subscription as nodes-only by default and renders multi-source summary", async () => {
+describe("ProfilesPage multi-profile composition", () => {
+  it("enables a second profile as nodes-only by default and renders multi-source summary", async () => {
     const updateComposition = vi.fn().mockImplementation(async (next) => {
       useAppStore.setState({
         composition: next,
@@ -109,7 +109,7 @@ describe("ProfilesPage multi-subscription composition", () => {
     expect(screen.getByText(/HK 01 @备用机场/)).toBeTruthy();
   });
 
-  it("shows composed summary row on Dashboard when multiple subscriptions are enabled", () => {
+  it("shows composed summary row on Dashboard when multiple profiles are enabled", () => {
     useAppStore.setState({
       composition: {
         sources: [

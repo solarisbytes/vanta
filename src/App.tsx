@@ -38,7 +38,7 @@ import {
   listenOverridesUpdated,
   listenProfilesUpdated,
   listenRuntimeStatus,
-  listenSubscriptionRefreshBlocked,
+  listenProfileRefreshBlocked,
   listenTrayActions,
   listenTrayError,
   reconcileRuntime,
@@ -243,9 +243,9 @@ export default function App() {
     track(listenOverridesUpdated(receiveOverridesUpdated));
 
     track(
-      listenSubscriptionRefreshBlocked((message) => {
+      listenProfileRefreshBlocked((message) => {
         pushToast({
-          title: t("store.subscriptionRefreshBlocked.title"),
+          title: t("store.profileRefreshBlocked.title"),
           description: message,
           variant: "warning",
         });

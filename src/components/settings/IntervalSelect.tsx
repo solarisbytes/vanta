@@ -24,7 +24,7 @@ const intervalOptions = (values: number[]): IntervalOption[] =>
   });
 
 export const INTERVAL_OPTIONS_STANDARD = intervalOptions([12, 24, 48, 168]);
-export const INTERVAL_OPTIONS_SUBSCRIPTION = intervalOptions([6, 12, 24, 48, 72]);
+export const INTERVAL_OPTIONS_PROFILE = intervalOptions([6, 12, 24, 48, 72]);
 export const INTERVAL_OPTIONS_BACKUP = intervalOptions([6, 12, 24, 48, 72, 168]);
 
 export function IntervalSelect({

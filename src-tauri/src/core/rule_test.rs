@@ -237,7 +237,7 @@ mod tests {
         PlannedRule {
             id: id.to_string(),
             line: line.to_string(),
-            source: RuleSource::Subscription,
+            source: RuleSource::Profile,
             source_profile_id: None,
             source_profile_name: None,
             rewritten_from: None,

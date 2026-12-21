@@ -74,8 +74,8 @@ export interface AppSettings {
   autoTestOnStartup: boolean;
   autoTestOnEnter: boolean;
   autoTestIntervalMin: number;
-  autoUpdateSubscriptions: boolean;
-  subscriptionUpdateIntervalHours: number;
+  autoUpdateProfiles: boolean;
+  profileUpdateIntervalHours: number;
   geodataAutoUpdate: boolean;
   geodataUpdateIntervalHours: number;
   coreAutoUpdate: boolean;
@@ -135,7 +135,7 @@ export interface EffectiveDnsConfig {
   tunDnsMode: string | null;
   nameservers: string[];
   dnsPolicy: TunDnsPolicy | "profile";
-  /** TUN has replaced subscription DNS with the leak-safe resolver. */
+  /** TUN has replaced profile DNS with the leak-safe resolver. */
   policyOverridden: boolean;
   /** Validated custom upstreams applied under the `custom` policy. */
   customApplied: string[];
@@ -167,7 +167,7 @@ export interface EffectiveTunConfig {
 
 export interface EffectiveRuleSummary {
   custom: number;
-  subscription: number;
+  profile: number;
   implicit: number;
   /** Leak-protection guard rules injected ahead of custom rules. */
   guard: number;
@@ -291,12 +291,12 @@ export interface ProtectionOverview {
 
 export type BuiltinTarget = "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "COMPATIBLE" | "GLOBAL";
 
-export type SubscriptionGroupRef =
+export type ProfileGroupRef =
   | { kind: "mainGroup" }
   | { kind: "profileDefault"; profileId: string }
   | { kind: "profileGroup"; profileId: string; group: string };
 
-export type GroupTargetRef = { kind: "policy"; id: string } | SubscriptionGroupRef;
+export type GroupTargetRef = { kind: "policy"; id: string } | ProfileGroupRef;
 
 export type TargetRef = GroupTargetRef | { kind: "builtin"; name: BuiltinTarget };
 
@@ -326,7 +326,7 @@ export interface Placement {
   position: PlacementPosition;
 }
 
-export interface SubscriptionRuleBinding {
+export interface ProfileRuleBinding {
   condition: string;
   modifiers: string[];
 }
@@ -337,8 +337,8 @@ export interface Policy {
   enabled: boolean;
   egress: Egress;
   scheduler: Scheduler;
-  mergedGroups: SubscriptionGroupRef[];
-  matchedRules: SubscriptionRuleBinding[];
+  mergedGroups: ProfileGroupRef[];
+  matchedRules: ProfileRuleBinding[];
   placements: Placement[];
 }
 
@@ -373,7 +373,7 @@ export interface LocalizedDiagnostic {
   message: string;
 }
 
-export interface SubscriptionRuleEntry {
+export interface ProfileRuleEntry {
   condition: string;
   modifiers: string[];
 }
@@ -411,7 +411,7 @@ export interface PolicyTopology {
   hasProxyProviders: boolean;
   proxyProviderKeys: string[];
   groupMembers: Record<string, string[]>;
-  subscriptionRulesByTarget: Record<string, SubscriptionRuleEntry[]>;
+  profileRulesByTarget: Record<string, ProfileRuleEntry[]>;
 }
 
 export interface ShadowedBinding {
@@ -466,7 +466,7 @@ export interface OverridesUpdatedEvent {
   source: string;
 }
 
-export type RuleSource = "custom" | "subscription" | "implicit" | "guard";
+export type RuleSource = "custom" | "profile" | "implicit" | "guard";
 
 export interface PlannedRule {
   id: string;
@@ -474,7 +474,7 @@ export interface PlannedRule {
   source: RuleSource;
   sourceProfileId?: string | null;
   sourceProfileName?: string | null;
-  /** Original target name when a custom group took over this subscription rule. */
+  /** Original target name when a custom group took over this profile rule. */
   rewrittenFrom?: string | null;
 }
 
@@ -482,7 +482,7 @@ export interface RuleWorkspace {
   profileId: string | null;
   profileName: string | null;
   profileUpdatedAt: number;
-  subscriptionRules: PlannedRule[];
+  profileRules: PlannedRule[];
   expectedRules: PlannedRule[];
 }
 

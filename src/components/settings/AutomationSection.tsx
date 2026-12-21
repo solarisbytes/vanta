@@ -6,7 +6,7 @@ import { SettingsRow, SettingsSwitchRow } from "./SettingsRow";
 import {
   INTERVAL_OPTIONS_BACKUP,
   INTERVAL_OPTIONS_STANDARD,
-  INTERVAL_OPTIONS_SUBSCRIPTION,
+  INTERVAL_OPTIONS_PROFILE,
   IntervalSelect,
 } from "./IntervalSelect";
 import { useBackupConfig } from "./backup/useBackupConfig";
@@ -17,8 +17,8 @@ export function AutomationSection() {
   const autoTestOnEnter = useAppStore((s) => s.autoTestOnEnter);
   const autoTestIntervalMin = useAppStore((s) => s.autoTestIntervalMin);
   const autoSelectFastest = useAppStore((s) => s.autoSelectFastest);
-  const autoUpdateSubscriptions = useAppStore((s) => s.autoUpdateSubscriptions);
-  const subscriptionUpdateIntervalHours = useAppStore((s) => s.subscriptionUpdateIntervalHours);
+  const autoUpdateProfiles = useAppStore((s) => s.autoUpdateProfiles);
+  const profileUpdateIntervalHours = useAppStore((s) => s.profileUpdateIntervalHours);
   const coreAutoUpdate = useAppStore((s) => s.coreAutoUpdate);
   const coreUpdateIntervalHours = useAppStore((s) => s.coreUpdateIntervalHours);
   const coreUpdating = useAppStore((s) => s.coreUpdating);
@@ -66,18 +66,18 @@ export function AutomationSection() {
       </SettingsRow>
 
       <SettingsSwitchRow
-        title={t("settings.automation.autoUpdateSubscriptions.title")}
-        checked={autoUpdateSubscriptions}
-        onCheckedChange={(v) => void updateSettings({ autoUpdateSubscriptions: v })}
+        title={t("settings.automation.autoUpdateProfiles.title")}
+        checked={autoUpdateProfiles}
+        onCheckedChange={(v) => void updateSettings({ autoUpdateProfiles: v })}
       />
 
-      <SettingsRow title={t("settings.automation.subUpdateInterval.title")}>
+      <SettingsRow title={t("settings.automation.profileUpdateInterval.title")}>
         <IntervalSelect
-          ariaLabel={t("settings.automation.subUpdateInterval.title")}
-          disabled={!autoUpdateSubscriptions}
-          value={subscriptionUpdateIntervalHours}
-          options={INTERVAL_OPTIONS_SUBSCRIPTION}
-          onChange={(value) => void updateSettings({ subscriptionUpdateIntervalHours: value })}
+          ariaLabel={t("settings.automation.profileUpdateInterval.title")}
+          disabled={!autoUpdateProfiles}
+          value={profileUpdateIntervalHours}
+          options={INTERVAL_OPTIONS_PROFILE}
+          onChange={(value) => void updateSettings({ profileUpdateIntervalHours: value })}
         />
       </SettingsRow>
 

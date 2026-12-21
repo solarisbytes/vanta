@@ -1,5 +1,5 @@
 /**
- * Subscription "info nodes" carry traffic/expiry text instead of a real server
+ * Profile "info nodes" carry traffic/expiry text instead of a real server
  * (e.g. `剩余流量：100G`, `套餐到期：2025-01-01`, `剩余 143.07 GB · 01-01 发放新流量`).
  * Kept identical to Rust `INFO_NODE_EXCLUDE_FILTER` while avoiding false positives
  * on real nodes containing `流量倍率:0.7`, etc.

@@ -22,7 +22,7 @@ fn backoff_elapsed(failed_at: Option<i64>, now: i64) -> bool {
 
 /// Periodic background scheduler coordinating TUN service recovery, Geo database
 /// updates, Mihomo core updates, desktop app update checks, backup auto-uploads
-/// (all configured channels), and remote subscription refreshes.
+/// (all configured channels), and remote profile refreshes.
 pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(TICK_INTERVAL_SECS));
@@ -178,9 +178,7 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                 let _ = app.emit("backup-status-changed", &view);
             }
 
-            if !settings.auto_update_subscriptions
-                || settings.subscription_update_interval_hours == 0
-            {
+            if !settings.auto_update_profiles || settings.profile_update_interval_hours == 0 {
                 continue;
             }
 
@@ -194,7 +192,7 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
             {
                 if !is_interval_due(
                     profile.updated_at,
-                    settings.subscription_update_interval_hours,
+                    settings.profile_update_interval_hours,
                     now,
                 ) {
                     continue;

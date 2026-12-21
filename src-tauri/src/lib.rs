@@ -112,7 +112,7 @@ pub fn run() {
                 }
             });
 
-            // Background scheduler for periodic maintenance and subscription refreshes
+            // Background scheduler for periodic maintenance and profile refreshes
             core::scheduler::spawn_background_scheduler(app.handle().clone(), core_manager.clone());
             // Sole consumer of Mihomo's connection list: live UI snapshots + daily rollups
             core::traffic_stats::spawn_collector(app.handle().clone(), core_manager.clone());

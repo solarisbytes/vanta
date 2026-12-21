@@ -25,19 +25,21 @@ interface SourceOption {
   count: number;
 }
 
-export function SubscriptionRulesView({
-  subscriptionRules,
-  loading,
-  error,
-  topology,
-  onRetry,
-}: {
-  subscriptionRules: PlannedRule[];
+interface ProfileRulesViewProps {
+  profileRules: PlannedRule[];
   loading: boolean;
   error: string | null;
   topology?: PolicyTopology | null;
   onRetry: () => void;
-}) {
+}
+
+export function ProfileRulesView({
+  profileRules,
+  loading,
+  error,
+  topology,
+  onRetry,
+}: ProfileRulesViewProps) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [selectedSource, setSelectedSource] = useState("ALL");
@@ -45,7 +47,7 @@ export function SubscriptionRulesView({
 
   const rows = useMemo(
     () =>
-      subscriptionRules.map((rule, index) => {
+      profileRules.map((rule, index) => {
         const sourceId = rule.sourceProfileId?.trim();
         const sourceName = rule.sourceProfileName?.trim();
         const sourceKey = sourceId || sourceName || SYNTHETIC_SOURCE_KEY;
@@ -56,7 +58,7 @@ export function SubscriptionRulesView({
           ...describeRuleLine(rule.line),
         };
       }),
-    [subscriptionRules]
+    [profileRules]
   );
 
   const sourceOptions = useMemo<SourceOption[]>(() => {
@@ -69,7 +71,7 @@ export function SubscriptionRulesView({
     for (const rule of rows) {
       counts.set(rule.sourceKey, (counts.get(rule.sourceKey) ?? 0) + 1);
       if (rule.sourceKey === SYNTHETIC_SOURCE_KEY) {
-        labelByKey.set(rule.sourceKey, t("rules.subscription.syntheticSource"));
+        labelByKey.set(rule.sourceKey, t("rules.profile.syntheticSource"));
       } else if (!labelByKey.has(rule.sourceKey)) {
         labelByKey.set(rule.sourceKey, rule.sourceProfileName?.trim() || rule.sourceKey);
       }
@@ -158,43 +160,116 @@ export function SubscriptionRulesView({
     Boolean(normalizedQuery) || selectedType !== "ALL" || selectedSource !== "ALL";
 
   let countSummary: string;
-  if (loading && subscriptionRules.length === 0) {
-    countSummary = t("rules.subscription.loading");
+  if (loading && profileRules.length === 0) {
+    countSummary = t("rules.profile.loading");
   } else if (hasActiveFilter) {
-    countSummary = t("rules.subscription.filteredCount", {
-      count: subscriptionRules.length,
+    countSummary = t("rules.profile.filteredCount", {
+      count: profileRules.length,
       visible: visibleRows.length,
-      total: subscriptionRules.length,
+      total: profileRules.length,
     });
   } else {
-    countSummary = t("rules.subscription.count", { count: subscriptionRules.length });
+    countSummary = t("rules.profile.count", { count: profileRules.length });
+  }
+
+  function renderContent() {
+    if (error) {
+      return (
+        <EmptyState
+          className="px-3"
+          action={
+            <Button size="sm" variant="secondary" onClick={onRetry}>
+              {t("rules.profile.retry")}
+            </Button>
+          }
+        >
+          {t("rules.profile.error", { error })}
+        </EmptyState>
+      );
+    }
+
+    if (loading && profileRules.length === 0) {
+      return <EmptyState className="px-3">{t("rules.profile.loadingRules")}</EmptyState>;
+    }
+
+    if (visibleRows.length === 0) {
+      return (
+        <EmptyState className="px-3">
+          {profileRules.length === 0 ? t("rules.profile.empty") : t("rules.profile.noMatch")}
+        </EmptyState>
+      );
+    }
+
+    return (
+      <VirtualList
+        items={visibleRows}
+        estimateSize={40}
+        overscan={12}
+        className="min-h-0 flex-1 overflow-y-auto"
+        rowClassName={cn(LIST_GRID_ROW_CLASS, GRID_COLS)}
+        renderItem={(rule) => (
+          <>
+            <Num className="text-center text-caption text-fg-muted">{rule.sourceIndex + 1}</Num>
+            <div className="flex min-w-0 items-center gap-2">
+              <Badge variant="neutral" mono className="max-w-40 shrink-0 truncate justify-start">
+                {rule.type}
+              </Badge>
+              <Num className="truncate font-medium text-fg">{rule.payload || "—"}</Num>
+              {hasMultipleSources && rule.sourceProfileName && (
+                <Badge variant="neutral" className="max-w-28 shrink-0 truncate">
+                  {rule.sourceProfileName}
+                </Badge>
+              )}
+            </div>
+            <span className="flex min-w-0 items-center justify-end gap-1.5">
+              {rule.rewrittenFrom && (
+                <Badge
+                  variant="accent"
+                  title={describeGroupName(rule.rewrittenFrom, topology)}
+                  className="max-w-24 shrink-0 truncate"
+                >
+                  {t("rules.profile.takenOver")}
+                </Badge>
+              )}
+              <Badge
+                variant={targetVariant(rule.target)}
+                title={rule.target}
+                className="w-fit max-w-full shrink-0 truncate"
+              >
+                {describeGroupName(rule.target, topology) || "—"}
+              </Badge>
+            </span>
+          </>
+        )}
+      />
+    );
   }
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <RuleToolbar>
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 className="text-xs font-semibold text-fg">{t("rules.subscription.title")}</h2>
-          <Badge variant="neutral">{t("rules.subscription.readOnly")}</Badge>
+          <h2 className="text-xs font-semibold text-fg">{t("rules.profile.title")}</h2>
+          <Badge variant="neutral">{t("rules.profile.readOnly")}</Badge>
           <Num className="text-caption text-fg-muted">{countSummary}</Num>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <SearchInput
             value={query}
             onChange={setQuery}
-            ariaLabel={t("rules.subscription.searchAriaLabel")}
-            placeholder={t("rules.subscription.searchPlaceholder")}
+            ariaLabel={t("rules.profile.searchAriaLabel")}
+            placeholder={t("rules.profile.searchPlaceholder")}
             className="w-60"
           />
           {sourceOptions.length > 0 && (
             <Select
-              aria-label={t("rules.subscription.sourceFilterAriaLabel")}
+              aria-label={t("rules.profile.sourceFilterAriaLabel")}
               value={selectedSource}
               onChange={(event) => setSelectedSource(event.target.value)}
               className="w-auto min-w-28 max-w-48 shrink-0"
             >
               <option value="ALL">
-                {t("rules.subscription.allSources", { count: subscriptionRules.length })}
+                {t("rules.profile.allSources", { count: profileRules.length })}
               </option>
               {sourceOptions.map((opt) => (
                 <option key={opt.key} value={opt.key}>
@@ -204,13 +279,13 @@ export function SubscriptionRulesView({
             </Select>
           )}
           <Select
-            aria-label={t("rules.subscription.filterAriaLabel")}
+            aria-label={t("rules.profile.filterAriaLabel")}
             value={selectedType}
             onChange={(event) => setSelectedType(event.target.value)}
             className="w-auto min-w-28 max-w-48 shrink-0"
           >
             <option value="ALL">
-              {t("rules.subscription.allTypes", { count: sourceFilteredRows.length })}
+              {t("rules.profile.allTypes", { count: sourceFilteredRows.length })}
             </option>
             {ruleTypes.map((type) => (
               <option key={type} value={type}>
@@ -228,72 +303,7 @@ export function SubscriptionRulesView({
           <span className="text-right">{t("rules.columns.target")}</span>
         </ListHeaderRow>
 
-        {error ? (
-          <EmptyState
-            className="px-3"
-            action={
-              <Button size="sm" variant="secondary" onClick={onRetry}>
-                {t("rules.subscription.retry")}
-              </Button>
-            }
-          >
-            {t("rules.subscription.error", { error })}
-          </EmptyState>
-        ) : loading && subscriptionRules.length === 0 ? (
-          <EmptyState className="px-3">{t("rules.subscription.loadingRules")}</EmptyState>
-        ) : visibleRows.length === 0 ? (
-          <EmptyState className="px-3">
-            {subscriptionRules.length === 0
-              ? t("rules.subscription.empty")
-              : t("rules.subscription.noMatch")}
-          </EmptyState>
-        ) : (
-          <VirtualList
-            items={visibleRows}
-            estimateSize={40}
-            overscan={12}
-            className="min-h-0 flex-1 overflow-y-auto"
-            rowClassName={cn(LIST_GRID_ROW_CLASS, GRID_COLS)}
-            renderItem={(rule) => (
-              <>
-                <Num className="text-center text-caption text-fg-muted">{rule.sourceIndex + 1}</Num>
-                <div className="flex min-w-0 items-center gap-2">
-                  <Badge
-                    variant="neutral"
-                    mono
-                    className="max-w-40 shrink-0 truncate justify-start"
-                  >
-                    {rule.type}
-                  </Badge>
-                  <Num className="truncate font-medium text-fg">{rule.payload || "—"}</Num>
-                  {hasMultipleSources && rule.sourceProfileName && (
-                    <Badge variant="neutral" className="max-w-28 shrink-0 truncate">
-                      {rule.sourceProfileName}
-                    </Badge>
-                  )}
-                </div>
-                <span className="flex min-w-0 items-center justify-end gap-1.5">
-                  {rule.rewrittenFrom && (
-                    <Badge
-                      variant="accent"
-                      title={describeGroupName(rule.rewrittenFrom, topology)}
-                      className="max-w-24 shrink-0 truncate"
-                    >
-                      {t("rules.subscription.takenOver")}
-                    </Badge>
-                  )}
-                  <Badge
-                    variant={targetVariant(rule.target)}
-                    title={rule.target}
-                    className="w-fit max-w-full shrink-0 truncate"
-                  >
-                    {describeGroupName(rule.target, topology) || "—"}
-                  </Badge>
-                </span>
-              </>
-            )}
-          />
-        )}
+        {renderContent()}
       </div>
     </div>
   );

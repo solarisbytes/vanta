@@ -563,7 +563,7 @@ mod unix_daemon {
     /// Read the user-written runtime config, strip every privileged/profile-controlled
     /// key, and write a root-owned copy that Mihomo actually loads. This closes the
     /// TOCTOU window on the user-writable app data file and keeps the root process
-    /// from honoring subscription-supplied privileged settings.
+    /// from honoring profile-supplied privileged settings.
     fn prepare_root_config(config_path: &Path) -> Result<PathBuf, String> {
         let raw_bytes = read_bounded_no_follow(config_path, MAX_CONFIG_BYTES)
             .map_err(|e| t!("service.daemon.readRuntimeConfigFailed", e = e))?;

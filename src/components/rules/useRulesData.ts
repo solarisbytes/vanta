@@ -76,10 +76,10 @@ function demoRuleTargetName(target: Rule["target"], policies: readonly Policy[])
 function demoWorkspace(): RuleWorkspace {
   const state = useAppStore.getState();
   const profile = state.profiles.find((item) => item.id === state.activeProfileId);
-  const subscriptionRules: PlannedRule[] = state.rules.map((rule, index) => ({
-    id: `subscription:${index}`,
+  const profileRules: PlannedRule[] = state.rules.map((rule, index) => ({
+    id: `profile:${index}`,
     line: runtimeRuleLine(rule),
-    source: "subscription",
+    source: "profile",
   }));
   const customRules: PlannedRule[] = state.policySaved.rules
     .filter((rule) => rule.enabled && rule.condition.trim().length > 0)
@@ -95,8 +95,8 @@ function demoWorkspace(): RuleWorkspace {
     profileId: profile?.id ?? null,
     profileName: profile?.name ?? null,
     profileUpdatedAt: profile?.updatedAt ?? 0,
-    subscriptionRules,
-    expectedRules: [...customRules, ...subscriptionRules],
+    profileRules,
+    expectedRules: [...customRules, ...profileRules],
   };
 }
 

@@ -91,8 +91,8 @@ export interface CoreSliceState {
   autoTestOnStartup: boolean;
   autoTestOnEnter: boolean;
   autoTestIntervalMin: number;
-  autoUpdateSubscriptions: boolean;
-  subscriptionUpdateIntervalHours: number;
+  autoUpdateProfiles: boolean;
+  profileUpdateIntervalHours: number;
   geodataAutoUpdate: boolean;
   geodataUpdateIntervalHours: number;
   coreAutoUpdate: boolean;

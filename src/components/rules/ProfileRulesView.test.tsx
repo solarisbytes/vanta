@@ -26,7 +26,7 @@ vi.mock("@/components/ui", async (importOriginal) => {
   };
 });
 
-import { SubscriptionRulesView } from "./SubscriptionRulesView";
+import { ProfileRulesView } from "./ProfileRulesView";
 
 const sampleTopology: PolicyTopology = {
   mainGroup: "PROXY",
@@ -55,44 +55,44 @@ const sampleTopology: PolicyTopology = {
   hasProxyProviders: false,
   proxyProviderKeys: [],
   groupMembers: {},
-  subscriptionRulesByTarget: {},
+  profileRulesByTarget: {},
 };
 
 const sampleRules: PlannedRule[] = [
   {
-    id: "sub:0",
+    id: "profile:0",
     line: "DOMAIN-SUFFIX,openai.com,Proxy",
-    source: "subscription",
+    source: "profile",
     sourceProfileId: "p1",
     sourceProfileName: "机场A",
   },
   {
-    id: "sub:1",
+    id: "profile:1",
     line: "IP-CIDR,1.1.1.0/24,DIRECT",
-    source: "subscription",
+    source: "profile",
     sourceProfileId: "p1",
     sourceProfileName: "机场A",
   },
   {
-    id: "sub:2",
+    id: "profile:2",
     line: "DOMAIN-SUFFIX,claude.ai,Proxy",
-    source: "subscription",
+    source: "profile",
     sourceProfileId: "p2",
     sourceProfileName: "机场B",
   },
   {
-    id: "sub:3",
+    id: "profile:3",
     line: "MATCH,PROXY",
-    source: "subscription",
+    source: "profile",
   },
 ];
 
-describe("SubscriptionRulesView subscription filter", () => {
-  it("filters rules by selected subscription and updates rule-type counts accordingly", async () => {
+describe("ProfileRulesView profile filter", () => {
+  it("filters rules by selected profile and updates rule-type counts accordingly", async () => {
     const user = userEvent.setup();
     render(
-      <SubscriptionRulesView
-        subscriptionRules={sampleRules}
+      <ProfileRulesView
+        profileRules={sampleRules}
         loading={false}
         error={null}
         topology={sampleTopology}

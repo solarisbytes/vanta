@@ -45,7 +45,7 @@ pub struct AppSettings {
     #[serde(default = "default_find_process_mode")]
     pub find_process_mode: String,
     pub active_profile_id: Option<String>,
-    /// Multi-subscription composition recipe; index 0 is highest priority.
+    /// Multi-profile composition recipe; index 0 is highest priority.
     #[serde(default)]
     pub composition: ProfileComposition,
     /// 启动内核后自动测速一次
@@ -58,11 +58,14 @@ pub struct AppSettings {
     #[serde(default = "default_auto_test_interval")]
     pub auto_test_interval_min: u32,
     /// 后台定时更新远程订阅
-    #[serde(default = "default_true")]
-    pub auto_update_subscriptions: bool,
+    #[serde(default = "default_true", alias = "autoUpdateSubscriptions")]
+    pub auto_update_profiles: bool,
     /// 订阅更新间隔（小时，0 = 关闭）
-    #[serde(default = "default_subscription_update_interval")]
-    pub subscription_update_interval_hours: u32,
+    #[serde(
+        default = "default_profile_update_interval",
+        alias = "subscriptionUpdateIntervalHours"
+    )]
+    pub profile_update_interval_hours: u32,
     /// 后台自动更新 GeoIP / GeoSite 数据库
     #[serde(default = "default_true")]
     pub geodata_auto_update: bool,
@@ -132,7 +135,7 @@ pub fn is_supported_find_process_mode(mode: &str) -> bool {
     matches!(mode, "off" | "strict" | "always")
 }
 
-fn default_subscription_update_interval() -> u32 {
+fn default_profile_update_interval() -> u32 {
     12
 }
 
@@ -176,8 +179,8 @@ pub struct AppSettingsView {
     pub auto_test_on_startup: bool,
     pub auto_test_on_enter: bool,
     pub auto_test_interval_min: u32,
-    pub auto_update_subscriptions: bool,
-    pub subscription_update_interval_hours: u32,
+    pub auto_update_profiles: bool,
+    pub profile_update_interval_hours: u32,
     pub geodata_auto_update: bool,
     pub geodata_update_interval_hours: u32,
     pub core_auto_update: bool,
@@ -213,8 +216,8 @@ impl From<&AppSettings> for AppSettingsView {
             auto_test_on_startup: settings.auto_test_on_startup,
             auto_test_on_enter: settings.auto_test_on_enter,
             auto_test_interval_min: settings.auto_test_interval_min,
-            auto_update_subscriptions: settings.auto_update_subscriptions,
-            subscription_update_interval_hours: settings.subscription_update_interval_hours,
+            auto_update_profiles: settings.auto_update_profiles,
+            profile_update_interval_hours: settings.profile_update_interval_hours,
             geodata_auto_update: settings.geodata_auto_update,
             geodata_update_interval_hours: settings.geodata_update_interval_hours,
             core_auto_update: settings.core_auto_update,
@@ -271,8 +274,8 @@ impl Default for AppSettings {
             auto_test_on_startup: true,
             auto_test_on_enter: true,
             auto_test_interval_min: default_auto_test_interval(),
-            auto_update_subscriptions: true,
-            subscription_update_interval_hours: default_subscription_update_interval(),
+            auto_update_profiles: true,
+            profile_update_interval_hours: default_profile_update_interval(),
             geodata_auto_update: true,
             geodata_update_interval_hours: default_daily_interval(),
             core_auto_update: true,
@@ -306,8 +309,8 @@ pub struct SettingsPatch {
     pub auto_test_on_startup: Option<bool>,
     pub auto_test_on_enter: Option<bool>,
     pub auto_test_interval_min: Option<u32>,
-    pub auto_update_subscriptions: Option<bool>,
-    pub subscription_update_interval_hours: Option<u32>,
+    pub auto_update_profiles: Option<bool>,
+    pub profile_update_interval_hours: Option<u32>,
     pub geodata_auto_update: Option<bool>,
     pub geodata_update_interval_hours: Option<u32>,
     pub core_auto_update: Option<bool>,
@@ -462,11 +465,11 @@ impl AppSettings {
         if let Some(v) = patch.auto_test_interval_min {
             self.auto_test_interval_min = v;
         }
-        if let Some(v) = patch.auto_update_subscriptions {
-            self.auto_update_subscriptions = v;
+        if let Some(v) = patch.auto_update_profiles {
+            self.auto_update_profiles = v;
         }
-        if let Some(v) = patch.subscription_update_interval_hours {
-            self.subscription_update_interval_hours = v;
+        if let Some(v) = patch.profile_update_interval_hours {
+            self.profile_update_interval_hours = v;
         }
         if let Some(v) = patch.geodata_auto_update {
             self.geodata_auto_update = v;
