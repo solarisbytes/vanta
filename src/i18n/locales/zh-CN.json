@@ -40,6 +40,12 @@
   },
   "settings": {
     "pageTitle": "应用设置",
+    "search": {
+      "placeholder": "搜索设置项",
+      "ariaLabel": "搜索设置项",
+      "empty": "没有找到匹配的设置项",
+      "clear": "清除搜索"
+    },
     "appearance": {
       "section": "外观",
       "theme": {
@@ -1008,7 +1014,7 @@
     },
     "flow": {
       "openSettings": "前往设置",
-      "processHint": "进程识别模式不是「始终」，入口无法按应用拆分，已合并为一项。将「设置 → 通用 → 进程识别模式」改为「始终」后可按应用查看流向。",
+      "processHint": "进程识别模式不是「始终」，入口无法按应用拆分，已合并为一项。将「设置 → 常规与内核 → 进程识别模式」改为「始终」后可按应用查看流向。",
       "noActive": "暂无活跃连接",
       "unknownProcess": "未知进程",
       "connectionCount": "{{count}} 条连接",

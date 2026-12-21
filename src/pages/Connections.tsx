@@ -35,7 +35,7 @@ export function ConnectionsPage() {
   const closeConnection = useAppStore((s) => s.closeConnection);
   const closeAllConnections = useAppStore((s) => s.closeAllConnections);
   const findProcessMode = useAppStore((s) => s.findProcessMode);
-  const setActivePage = useAppStore((s) => s.setActivePage);
+  const openSettingsSection = useAppStore((s) => s.openSettingsSection);
 
   const [view, setView] = useState<"list" | "flow">("list");
   const [tab, setTab] = useState<"active" | "closed">("active");
@@ -199,7 +199,7 @@ export function ConnectionsPage() {
         <ConnectionFlow
           connections={connections}
           findProcessMode={findProcessMode}
-          onOpenSettings={() => setActivePage("settings")}
+          onOpenSettings={() => openSettingsSection("find-process-mode")}
           onOpenConnectionDetail={setSelected}
           onCloseConnection={(conn) => void closeConnection(conn.id)}
         />

@@ -40,6 +40,12 @@
   },
   "settings": {
     "pageTitle": "Settings",
+    "search": {
+      "placeholder": "Search settings",
+      "ariaLabel": "Search settings",
+      "empty": "No settings match your search",
+      "clear": "Clear search"
+    },
     "appearance": {
       "section": "Appearance",
       "theme": {
@@ -1008,7 +1014,7 @@
     },
     "flow": {
       "openSettings": "Open settings",
-      "processHint": "Process matching is not set to \"Always\", so ingress cannot be split by app and is merged into one node. Set Settings → General → Process matching to \"Always\" to see flows per app.",
+      "processHint": "Process matching is not set to \"Always\", so ingress cannot be split by app and is merged into one node. Set Settings → General & core → Process identification to \"Always\" to see flows per app.",
       "noActive": "No active connections",
       "unknownProcess": "Unknown process",
       "connectionCount": "{{count}} connections",

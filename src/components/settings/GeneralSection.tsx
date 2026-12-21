@@ -48,7 +48,10 @@ export function GeneralSection() {
         onCheckedChange={(v) => void updateSettings({ silentStart: v })}
       />
 
-      <SettingsRow title={t("settings.general.findProcessMode.title")}>
+      <SettingsRow
+        id="settings-find-process-mode"
+        title={t("settings.general.findProcessMode.title")}
+      >
         <Select
           className="w-auto shrink-0"
           aria-label={t("settings.general.findProcessMode.ariaLabel")}

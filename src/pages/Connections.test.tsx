@@ -95,4 +95,15 @@ describe("ConnectionsPage flow view", () => {
     fireEvent.click(within(dock).getByRole("button", { name: "完整详情" }));
     expect(screen.getByText("连接详情")).toBeTruthy();
   });
+
+  it("deep-links the process hint to the process identification setting", () => {
+    useAppStore.setState({ findProcessMode: "strict", settingsSectionFocus: null });
+    render(<ConnectionsPage />);
+
+    fireEvent.click(screen.getByRole("radio", { name: "流向" }));
+    fireEvent.click(screen.getByRole("button", { name: "前往设置" }));
+
+    expect(useAppStore.getState().settingsSectionFocus).toBe("find-process-mode");
+    expect(useAppStore.getState().activePage).toBe("settings");
+  });
 });

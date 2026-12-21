@@ -32,7 +32,7 @@ import type {
 } from "@/types/vanta";
 import type { PolicyDraftCommand } from "@/lib/policyDraft";
 
-export type SettingsSectionId = "traffic-data" | "software-update";
+export type SettingsSectionId = "traffic-data" | "software-update" | "find-process-mode";
 
 export type AutoDelayTestReason = "startup" | "enter" | "interval";
 

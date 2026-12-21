@@ -1,0 +1,81 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SettingsPage } from "@/pages/Settings";
+import { useAppStore } from "@/stores/useAppStore";
+
+// jsdom does not implement scrollIntoView; stub it per test and restore after.
+const originalScrollIntoView = Element.prototype.scrollIntoView;
+
+beforeEach(() => {
+  Element.prototype.scrollIntoView = vi.fn();
+  useAppStore.setState({ settingsSectionFocus: null });
+});
+
+afterEach(() => {
+  Element.prototype.scrollIntoView = originalScrollIntoView;
+  vi.restoreAllMocks();
+});
+
+function searchSettings(value: string): HTMLInputElement {
+  const search = screen.getByRole("textbox", { name: "搜索设置项" }) as HTMLInputElement;
+  fireEvent.change(search, { target: { value } });
+  return search;
+}
+
+function getSection(label: string): HTMLElement {
+  return screen.getByText(label).closest("[data-settings-section]") as HTMLElement;
+}
+
+function getSectionBody(section: HTMLElement): HTMLElement {
+  return section.querySelector("[data-settings-section-body]") as HTMLElement;
+}
+
+function findBlock(body: HTMLElement, text: string): HTMLElement {
+  return Array.from(body.children).find((el) => el.textContent?.includes(text)) as HTMLElement;
+}
+
+describe("SettingsPage", () => {
+  it("filters settings sections and items from the header search", () => {
+    render(<SettingsPage />);
+    searchSettings("进程识别");
+
+    const generalSection = getSection("常规与内核");
+    expect(generalSection.hidden).toBe(false);
+    expect(getSection("外观").hidden).toBe(true);
+
+    // Rows inside a matching section that don't match are hidden too.
+    const body = getSectionBody(generalSection);
+    expect(findBlock(body, "开机自动启动").hidden).toBe(true);
+    expect(findBlock(body, "进程识别模式").hidden).toBe(false);
+  });
+
+  it("shows every item in a section when its label matches", () => {
+    render(<SettingsPage />);
+    searchSettings("外观");
+
+    const appearanceSection = getSection("外观");
+    expect(appearanceSection.hidden).toBe(false);
+    for (const item of Array.from(getSectionBody(appearanceSection).children) as HTMLElement[]) {
+      expect(item.hidden).toBe(false);
+    }
+  });
+
+  it("shows an empty state and clears the query", () => {
+    render(<SettingsPage />);
+    const search = searchSettings("不存在的设置项");
+
+    expect(screen.getByText("没有找到匹配的设置项")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(search.value).toBe("");
+    expect(screen.queryByText("没有找到匹配的设置项")).toBeNull();
+  });
+
+  it("focuses the deep-linked settings row", () => {
+    useAppStore.setState({ settingsSectionFocus: "find-process-mode" });
+    render(<SettingsPage />);
+
+    const select = screen.getByRole("combobox", { name: "进程识别模式" });
+    expect(document.activeElement).toBe(select);
+    expect(useAppStore.getState().settingsSectionFocus).toBeNull();
+  });
+});

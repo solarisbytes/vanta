@@ -23,12 +23,16 @@ export function SettingsSection({
   children: React.ReactNode;
 }) {
   return (
-    <section id={id}>
+    <section id={id} data-settings-section>
       <div className="mb-2 flex items-center justify-between gap-3">
-        <SectionLabel className="outline-none">{label}</SectionLabel>
+        <SectionLabel className="outline-none">
+          <span data-settings-section-label>{label}</span>
+        </SectionLabel>
         {trailing}
       </div>
-      <div className="border-y border-line">{children}</div>
+      <div className="border-y border-line" data-settings-section-body>
+        {children}
+      </div>
     </section>
   );
 }
