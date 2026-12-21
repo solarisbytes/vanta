@@ -49,8 +49,18 @@ Release packages are unsigned. On macOS allow the app under **System Settings �
 
 ## Scope & Compliance
 
-Vanta is an open-source GUI for Mihomo (Clash.Meta). It provides no proxy service, nodes, subscriptions, or recommendations — you bring your own configuration and are responsible for using it lawfully. Provided "as is" without warranty; see [LICENSE](LICENSE).
+Vanta is an open-source GUI for Mihomo (Clash.Meta). It is not affiliated with, endorsed by, or sponsored by MetaCubeX, the Mihomo/Clash projects, Google, or any proxy or cloud storage provider.
+
+Vanta provides no proxy service, nodes, subscriptions, or recommendations — you bring your own configuration and are solely responsible for:
+
+- ensuring your use complies with the laws and regulations that apply to you;
+- the legality and trustworthiness of profiles, subscriptions, nodes and backup destinations you import or configure;
+- any changes Vanta makes to your system proxy, DNS, TUN/routing settings or privileged service (including network disruption or leaks caused by misconfiguration);
+- the security of credentials stored in the OS keychain and of your backed-up data;
+- complying with the terms of service of third-party services you connect (Google Drive, WebDAV, S3-compatible storage) and upstream sources (Mihomo releases, Geo databases).
+
+Release packages are unsigned, and auto-updated core binaries and Geo databases come from upstream sources; you accept the associated risk when you install the app or enable updates. Vanta is provided "as is", without warranty of any kind, express or implied, and the authors are not liable for any damages or losses arising from its use; see [LICENSE](LICENSE). If you do not agree, do not use the software.
 
 ## Contributing & Security
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before contributing; [AGENTS.md](AGENTS.md) covers architecture and conventions. Report security issues privately per [SECURITY.md](SECURITY.md).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before contributing; [AGENTS.md](AGENTS.md) covers architecture and conventions. Report security issues privately per [SECURITY.md](SECURITY.md), and see [PRIVACY.md](PRIVACY.md) for how Vanta handles your data.

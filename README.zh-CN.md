@@ -49,8 +49,18 @@ pnpm install:local
 
 ## 定位与合规
 
-Vanta 是 Mihomo（Clash.Meta）的开源图形客户端，不提供代理服务、节点、订阅源或推荐；用户自行导入配置并对合法合规使用负责。本项目按「现状」提供，不附带任何担保，详见 [LICENSE](LICENSE)。
+Vanta 是 Mihomo（Clash.Meta）的开源图形客户端，与 MetaCubeX、Mihomo/Clash 项目、Google 以及任何代理服务或云存储服务商均无关联、未获其认可或赞助。
+
+Vanta 不提供代理服务、节点、订阅源或推荐；用户自行导入配置，并需自行承担以下责任：
+
+- 确保使用行为符合所在国家/地区的法律法规；
+- 自行确认导入的配置、订阅、节点及备份目标合法可信；
+- 应用对系统代理、DNS、TUN/路由设置或提权服务的修改（包括因配置错误导致的网络中断或流量泄露）；
+- 系统钥匙串中的凭据以及备份数据的安全保管；
+- 遵守所接入的第三方服务（Google Drive、WebDAV、S3 兼容存储）及上游来源（Mihomo 发布包、Geo 数据库）的服务条款。
+
+发布包未做代码签名，自动更新的内核二进制与 Geo 数据库来自上游来源；安装应用或开启更新即表示你接受相应风险。本项目按「现状」提供，不附带任何明示或暗示的担保，作者不对使用本软件造成的任何损失或损害承担责任，详见 [LICENSE](LICENSE)。如不同意上述条款，请勿使用本软件。
 
 ## 贡献与安全
 
-参与贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)，架构与约定见 [AGENTS.md](AGENTS.md)；安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+参与贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)，架构与约定见 [AGENTS.md](AGENTS.md)；安全问题请按 [SECURITY.md](SECURITY.md) 私下报告，数据处理方式见 [PRIVACY.md](PRIVACY.md)。
