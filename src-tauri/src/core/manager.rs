@@ -356,8 +356,7 @@ pub struct CoreManager {
     service_core_cache: Mutex<Option<(Instant, bool)>>,
     /// Promotes a verified core binary to the root-owned service copy. Injectable so
     /// the update orchestration can be tested without an administrator prompt.
-    service_core_promoter:
-        Arc<dyn Fn(&Path, &str) -> Result<service::CoreReplaceOutcome, String> + Send + Sync>,
+    service_core_promoter: Arc<dyn Fn(&Path, &str) -> Result<(), String> + Send + Sync>,
     /// Restores the previous root-owned service copy after a failed update.
     service_core_rollback: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
     service_log_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -1285,13 +1284,9 @@ impl CoreManager {
         let promoter = Arc::clone(&self.service_core_promoter);
         let staging = staging.to_path_buf();
         let expected_sha = expected_sha.to_string();
-        let outcome = tokio::task::spawn_blocking(move || promoter(&staging, &expected_sha))
+        tokio::task::spawn_blocking(move || promoter(&staging, &expected_sha))
             .await
-            .map_err(|e| t!("core.manager.installServiceTaskFailed", e = e))?;
-        match outcome? {
-            service::CoreReplaceOutcome::Replaced => Ok(()),
-            service::CoreReplaceOutcome::Cancelled => Err(t!("core.manager.coreUpdateCancelled")),
-        }
+            .map_err(|e| t!("core.manager.installServiceTaskFailed", e = e))?
     }
 
     /// Discard the staged binary and, when the core was running, bring it back up.
@@ -2835,12 +2830,6 @@ mod service_core_tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    fn stub_promoter(
-        outcome: Result<service::CoreReplaceOutcome, String>,
-    ) -> Arc<dyn Fn(&Path, &str) -> Result<service::CoreReplaceOutcome, String> + Send + Sync> {
-        Arc::new(move |_, _| outcome.clone())
-    }
-
     #[tokio::test]
     async fn cancelled_promotion_leaves_both_copies_untouched() {
         let root = temp_root("promote-cancel");
@@ -2849,14 +2838,15 @@ mod service_core_tests {
         let before = fs::read(&managed).unwrap();
         let staging = root.join("staged");
         write_fake_core(&staging, "v1.19.2");
-        core.service_core_promoter = stub_promoter(Ok(service::CoreReplaceOutcome::Cancelled));
+        let cancelled = "promotion cancelled";
+        core.service_core_promoter = Arc::new(move |_, _| Err(cancelled.to_string()));
 
         let err = core
             .promote_service_core(&staging, Some(&"a".repeat(64)))
             .await
             .unwrap_err();
 
-        assert_eq!(err, t!("core.manager.coreUpdateCancelled"));
+        assert_eq!(err, cancelled);
         // The app-managed copy is only installed after the privileged step succeeds.
         assert_eq!(fs::read(&managed).unwrap(), before);
         let _ = fs::remove_dir_all(root);
@@ -2872,7 +2862,7 @@ mod service_core_tests {
         let flag = Arc::clone(&called);
         core.service_core_promoter = Arc::new(move |_, _| {
             flag.store(true, Ordering::Relaxed);
-            Ok(service::CoreReplaceOutcome::Replaced)
+            Ok(())
         });
 
         let err = core.promote_service_core(&staging, None).await.unwrap_err();

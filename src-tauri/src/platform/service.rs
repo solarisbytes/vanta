@@ -14,16 +14,6 @@ pub const SERVICE_PROTOCOL_VERSION: &str = "0.5.3";
 pub const INSTALLED_CORE_DIR: &str = "/Library/Application Support/Vanta/bin";
 pub const INSTALLED_CORE_PATH: &str = "/Library/Application Support/Vanta/bin/mihomo";
 
-/// Result of promoting a verified core binary to the root-owned service copy.
-#[cfg_attr(all(not(target_os = "macos"), not(test)), allow(dead_code))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CoreReplaceOutcome {
-    /// The root copy now holds the verified binary.
-    Replaced,
-    /// The administrator prompt was dismissed; nothing on disk was changed.
-    Cancelled,
-}
-
 pub fn installed_core_path() -> std::path::PathBuf {
     std::path::PathBuf::from(INSTALLED_CORE_PATH)
 }
@@ -41,7 +31,7 @@ pub struct ServiceResponse {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{CoreReplaceOutcome, ServiceResponse, INSTALLED_CORE_DIR, INSTALLED_CORE_PATH};
+    use super::{ServiceResponse, INSTALLED_CORE_DIR, INSTALLED_CORE_PATH};
     use crate::t;
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
@@ -160,15 +150,16 @@ mod macos {
     /// installed and running, so no plist/socket churn is involved. `expected_sha`
     /// is the signed manifest's `binarySha256`; the post-copy hash guard re-checks
     /// the staged copy as root so a local process cannot swap it mid-copy.
-    pub fn replace_installed_core(
-        src_core: &Path,
-        expected_sha: &str,
-    ) -> Result<CoreReplaceOutcome, String> {
+    pub fn replace_installed_core(src_core: &Path, expected_sha: &str) -> Result<(), String> {
         ensure_not_group_world_writable(src_core)?;
         let shell_cmd = replace_installed_core_shell(src_core, expected_sha);
-        match run_privileged_shell_outcome(&shell_cmd)? {
-            PrivilegedOutcome::Ran => Ok(CoreReplaceOutcome::Replaced),
-            PrivilegedOutcome::Cancelled => Ok(CoreReplaceOutcome::Cancelled),
+        map_core_replace_outcome(run_privileged_shell_outcome(&shell_cmd)?)
+    }
+
+    fn map_core_replace_outcome(outcome: PrivilegedOutcome) -> Result<(), String> {
+        match outcome {
+            PrivilegedOutcome::Ran => Ok(()),
+            PrivilegedOutcome::Cancelled => Err(t!("service.host.coreUpdateCancelled")),
         }
     }
 
@@ -494,6 +485,15 @@ mod macos {
         }
 
         #[test]
+        fn core_replace_outcome_maps_to_user_visible_result() {
+            assert_eq!(map_core_replace_outcome(PrivilegedOutcome::Ran), Ok(()));
+            assert_eq!(
+                map_core_replace_outcome(PrivilegedOutcome::Cancelled),
+                Err(t!("service.host.coreUpdateCancelled"))
+            );
+        }
+
+        #[test]
         fn hash_guard_checks_copied_file_before_continuing() {
             let guard = shell_hash_guard(INSTALLED_CORE_PATH, "abc123", "Mihomo 内核");
             assert!(guard.contains("/usr/bin/shasum -a 256"));
@@ -622,10 +622,7 @@ pub fn service_stop_mihomo() -> Result<(), String> {
     }
 }
 
-pub fn replace_installed_core(
-    src_core: &Path,
-    expected_sha: &str,
-) -> Result<CoreReplaceOutcome, String> {
+pub fn replace_installed_core(src_core: &Path, expected_sha: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         macos::replace_installed_core(src_core, expected_sha)
