@@ -10,6 +10,7 @@ use std::fs;
 use std::path::Path;
 
 pub const DEFAULT_FAKE_IP_RANGE: &str = "198.18.0.1/16";
+pub const DEFAULT_FAKE_IP_RANGE6: &str = "fc00::/18";
 
 /// Encrypted upstreams used whenever TUN hardening overrides profile DNS.
 pub const LEAK_SAFE_NAMESERVERS: [&str; 2] =
@@ -113,11 +114,14 @@ pub struct RuntimeDnsConfig {
     pub runtime_available: bool,
     pub tun_enable: bool,
     pub tun_stack: Option<String>,
+    pub tun_strict_route: bool,
+    pub tun_route_exclude_address: Vec<String>,
     pub tun_dns_mode: Option<String>,
     pub tun_dns_hijack: Vec<String>,
     pub dns_enable: bool,
     pub enhanced_mode: Option<String>,
     pub fake_ip_range: String,
+    pub fake_ip_range6: String,
     pub respect_rules: bool,
     pub ipv6: bool,
     pub nameservers: Vec<String>,
@@ -144,6 +148,7 @@ impl RuntimeDnsConfig {
         let mut cfg = Self {
             runtime_available: true,
             fake_ip_range: DEFAULT_FAKE_IP_RANGE.to_string(),
+            fake_ip_range6: DEFAULT_FAKE_IP_RANGE6.to_string(),
             ..Self::default()
         };
 
@@ -156,6 +161,12 @@ impl RuntimeDnsConfig {
                 .get(Value::from("stack"))
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            cfg.tun_strict_route = tun
+                .get(Value::from("strict-route"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            cfg.tun_route_exclude_address =
+                string_sequence(tun.get(Value::from("route-exclude-address")));
             cfg.tun_dns_mode = tun
                 .get(Value::from("dns-mode"))
                 .and_then(Value::as_str)
@@ -177,6 +188,12 @@ impl RuntimeDnsConfig {
                 .and_then(Value::as_str)
             {
                 cfg.fake_ip_range = range.to_string();
+            }
+            if let Some(range6) = dns
+                .get(Value::from("fake-ip-range6"))
+                .and_then(Value::as_str)
+            {
+                cfg.fake_ip_range6 = range6.to_string();
             }
             cfg.respect_rules = dns
                 .get(Value::from("respect-rules"))

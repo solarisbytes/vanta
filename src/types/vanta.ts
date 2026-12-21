@@ -30,6 +30,7 @@ export type CompositionSourceMode = "full" | "nodes-only";
 export interface CompositionSource {
   profileId: string;
   mode: CompositionSourceMode;
+  dialerProxy?: GroupTargetRef | null;
 }
 
 export interface ProfileComposition {
@@ -52,6 +53,7 @@ export interface ComposeDiagnostics {
   renames: ComposeRename[];
   multiFullWarning: boolean;
   syntheticGroups: SyntheticGroup[];
+  warnings?: LocalizedDiagnostic[];
 }
 
 export interface AppSettings {
@@ -87,9 +89,65 @@ export interface AppSettings {
   autoSelectFastest: boolean;
   tunDnsPolicy: TunDnsPolicy;
   tunDnsNameservers: string;
+  tunStack: TunStack;
+  tunStrictRoute: boolean;
+  bypassEntries: BypassEntry[];
+  delayTestUrl: string;
+  pinnedTrayGroups: string[];
+  globalShortcuts: GlobalShortcutSettings;
+}
+
+export interface GlobalShortcutSettings {
+  toggleSystemProxy: string | null;
+  toggleTun: string | null;
+  cycleMode: string | null;
+  toggleWindow: string | null;
+}
+
+export interface GlobalShortcutActionStatus {
+  action: keyof GlobalShortcutSettings;
+  shortcut: string | null;
+  registered: boolean;
+  error: string | null;
+}
+
+export interface ProfileAlertEvent {
+  profileId: string;
+  profileName: string;
+  kind: "usage" | "expiry";
+  title: string;
+  body: string;
 }
 
 export type TunDnsPolicy = "leak_safe" | "custom" | "profile";
+
+export type TunStack = "mixed" | "system" | "gvisor";
+
+export type BypassEntry = { kind: "cidr"; value: string } | { kind: "domainSuffix"; value: string };
+
+export type ProfileFetchMode = "direct" | "proxy" | "auto";
+
+export type ImportKind = "remoteUrl" | "clashYaml" | "nodeList" | "invalid";
+
+export interface ImportPreview {
+  kind: ImportKind;
+  sourceLabel?: string | null;
+  remoteUrl?: string | null;
+  suggestedName?: string | null;
+  yamlContent?: string | null;
+  importToken?: string | null;
+  nodeCount: number;
+  groupCount: number;
+  ruleCount: number;
+  protocolCounts: Record<string, number>;
+  error?: string | null;
+}
+
+export interface PendingDeepLink {
+  url: string;
+  name?: string | null;
+  sourceLabel: string;
+}
 
 export type FindProcessMode = "off" | "strict" | "always";
 
@@ -161,6 +219,7 @@ export interface EffectiveTunConfig {
   autoRoute: boolean;
   autoDetectInterface: boolean;
   strictRoute: boolean;
+  routeExcludeAddress: string[];
   dnsMode: string | null;
   dnsHijack: string[];
 }
@@ -237,6 +296,8 @@ export interface RuntimeStatus {
   /** User-desired proxy mode persisted in settings. */
   desiredMode: ProxyMode;
   systemProxy: boolean;
+  /** User-desired system proxy intent persisted in settings. */
+  desiredSystemProxy?: boolean;
   tunEnabled: boolean;
   tunSupported: boolean;
   leakProtectionEnabled: boolean;
@@ -270,7 +331,7 @@ export interface LeakCheckReport {
 }
 
 export type LeakProtectionState = "off" | "active" | "degraded";
-export type LeakProtectionCheckId = "core" | "tun" | "dns" | "rules";
+export type LeakProtectionCheckId = "core" | "tun" | "dns" | "rules" | "strictRoute" | "bypass";
 
 export interface LeakProtectionCheck {
   id: LeakProtectionCheckId;
@@ -548,6 +609,7 @@ export interface ProfileMeta {
   name: string;
   url?: string;
   headers?: Record<string, string>;
+  fetchMode?: ProfileFetchMode;
   type: "remote" | "local";
   updatedAt: number;
   usedBytes: number;
@@ -555,7 +617,21 @@ export interface ProfileMeta {
   expireAt?: number; // epoch ms
   nodeCount: number;
   ruleCount: number;
+  hasPreviousVersion?: boolean;
   yamlPreview: string;
+}
+
+export interface ProfileDiffSummary {
+  profileId: string;
+  profileName: string;
+  addedNodes: string[];
+  removedNodes: string[];
+  addedGroups: string[];
+  removedGroups: string[];
+  previousNodeCount: number;
+  currentNodeCount: number;
+  ruleCountDelta: number;
+  nodeDropWarning: boolean;
 }
 
 export interface ConnectionItem {
@@ -612,6 +688,82 @@ export interface RuleProviderSummary {
   updatedAt: number | null;
   /** Only inline providers expose their entries through the controller API. */
   payload?: string[];
+}
+
+export interface ProxyProviderSubscriptionInfo {
+  upload: number;
+  download: number;
+  total: number;
+  expire?: number | null;
+}
+
+export interface ProxyProviderSummary {
+  name: string;
+  type: string;
+  vehicleType: string;
+  proxyCount: number;
+  updatedAt: number | null;
+  subscriptionInfo?: ProxyProviderSubscriptionInfo | null;
+}
+
+export interface DnsQueryAnswer {
+  name: string;
+  type: number;
+  ttl: number;
+  data: string;
+}
+
+export interface DnsQueryResponse {
+  name: string;
+  recordType: string;
+  status: number;
+  isFakeIp: boolean;
+  answers: DnsQueryAnswer[];
+}
+
+export interface DiagnosticDnsStage {
+  skipped: boolean;
+  queryName: string;
+  recordType: string;
+  status: number | null;
+  isFakeIp: boolean;
+  elapsedMs: number | null;
+  answers: DnsQueryAnswer[];
+  error: string | null;
+}
+
+export interface DiagnosticConnectivityStage {
+  nodeName: string;
+  targetUrl: string;
+  delayMs: number | null;
+  reachable: boolean;
+  error: string | null;
+}
+
+export interface DiagnosticEgressIpStage {
+  ip: string | null;
+  asn: number | null;
+  asnOrg: string | null;
+  asnDbAvailable: boolean;
+  endpoint: string;
+  error: string | null;
+}
+
+export interface NetworkDiagnosticsReport {
+  target: string;
+  normalizedHost: string;
+  kind: "domain" | "ip";
+  coreRunning: boolean;
+  mode: ProxyMode;
+  routeChain: string[];
+  dns: DiagnosticDnsStage | null;
+  ruleMatch: RuleTestResult | null;
+  connectivity: DiagnosticConnectivityStage | null;
+}
+
+export interface LanAddress {
+  interface: string;
+  ip: string;
 }
 
 export interface MihomoTrafficRate {
@@ -673,8 +825,16 @@ export interface TrafficStats {
   days: TrafficDay[];
   host: TrafficDimensionRow[];
   egress: TrafficDimensionRow[];
+  rule?: TrafficDimensionRow[];
+  process?: TrafficDimensionRow[];
   totalUpload: number;
   totalDownload: number;
+}
+
+export interface RunningAppInfo {
+  processName: string;
+  processPath?: string;
+  connectionCount: number;
 }
 
 /** Fifteen-minute totals for one selected local calendar day. */
@@ -756,6 +916,9 @@ export interface BackupConfig {
   platformHints: BackupPlatformHints;
   /** Whether this build has a built-in Google Drive OAuth client. */
   gdriveBuiltinClient: boolean;
+  encryptionEnabled: boolean;
+  allowPlaintextRestore: boolean;
+  hasEncryptionPassphrase: boolean;
 }
 
 export interface BackupChannelPatch {
@@ -772,6 +935,10 @@ export interface BackupConfigPatch {
   autoBackup?: boolean;
   intervalHours?: number;
   keepSnapshots?: number;
+  encryptionEnabled?: boolean;
+  allowPlaintextRestore?: boolean;
+  encryptionPassphrase?: string;
+  clearEncryptionPassphrase?: boolean;
 }
 
 export interface RemoteSnapshotInfo {
@@ -780,6 +947,7 @@ export interface RemoteSnapshotInfo {
   createdAt: number;
   revision: string;
   isCurrentDevice: boolean;
+  encrypted: boolean;
 }
 
 export interface RestoreProfilePreview {

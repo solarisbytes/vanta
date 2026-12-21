@@ -1,7 +1,9 @@
 use crate::core::config_engine::{is_safe_provider_name, DEFAULT_BASE_YAML};
 use crate::core::models::{
-    ComposeDiagnostics, ComposeRename, CompositionSourceMode, ProfileRuleEntry, SyntheticGroup,
+    ComposeDiagnostics, ComposeRename, CompositionSourceMode, Diagnostic, GroupTargetRef,
+    ProfileRuleEntry, SyntheticGroup,
 };
+use crate::core::policy::diagnostics;
 use crate::core::policy::filter::{is_info_node, INFO_NODE_EXCLUDE_FILTER};
 use crate::t;
 use regex::Regex;
@@ -19,7 +21,7 @@ const BUILTIN_TARGETS: &[&str] = &[
 ];
 
 const INHERITED_TOP_LEVEL_KEYS: &[&str] = &["dns", "sniffer", "hosts", "profile"];
-const DEFAULT_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
+const DEFAULT_PROBE_URL: &str = crate::core::models::DEFAULT_DELAY_TEST_URL;
 const DEFAULT_PROBE_INTERVAL: u64 = 600;
 const DEFAULT_PROBE_TOLERANCE: u64 = 150;
 
@@ -28,6 +30,7 @@ pub struct SourceInput<'a> {
     pub label: &'a str,
     pub mode: CompositionSourceMode,
     pub raw_yaml: &'a str,
+    pub dialer_proxy: Option<&'a GroupTargetRef>,
 }
 
 #[derive(Debug, Clone)]
@@ -35,6 +38,9 @@ pub struct ComposeOptions {
     pub include_auto_group: bool,
     pub primary_group_name: String,
     pub auto_group_name: String,
+    pub probe_url: String,
+    /// Enabled policy `id -> name` map so source-level `dialer-proxy` can target user policies.
+    pub policy_names: BTreeMap<String, String>,
 }
 
 impl Default for ComposeOptions {
@@ -43,6 +49,21 @@ impl Default for ComposeOptions {
             include_auto_group: false,
             primary_group_name: "PROXY".to_string(),
             auto_group_name: "AUTO".to_string(),
+            probe_url: DEFAULT_PROBE_URL.to_string(),
+            policy_names: BTreeMap::new(),
+        }
+    }
+}
+
+impl ComposeOptions {
+    pub fn with_policy_names_and_probe_url(
+        policy_names: BTreeMap<String, String>,
+        probe_url: String,
+    ) -> Self {
+        Self {
+            policy_names,
+            probe_url,
+            ..Self::default()
         }
     }
 }
@@ -85,6 +106,14 @@ pub struct ComposedTopology {
     pub group_members: BTreeMap<String, Vec<String>>,
     /// Profile rules (including synthesized `MATCH`) grouped by resolved target name.
     pub profile_rules_by_target: BTreeMap<String, Vec<ProfileRuleEntry>>,
+    /// Final static proxy name -> resolved `dialer-proxy` target.
+    pub proxy_dialer_proxies: BTreeMap<String, String>,
+    /// Final `proxy-providers` key -> resolved `override.dialer-proxy` target.
+    pub provider_dialer_proxies: BTreeMap<String, String>,
+    /// Composed group name -> `dialer-proxy` targets referenced by its members/providers/self.
+    pub dialer_proxy_edges: BTreeMap<String, Vec<String>>,
+    /// Non-blocking warnings produced while compiling source-level directives.
+    pub source_diagnostics: Vec<Diagnostic>,
 }
 
 impl ComposedTopology {
@@ -114,6 +143,10 @@ impl ComposedTopology {
             proxy_provider_keys: Vec::new(),
             group_members,
             profile_rules_by_target,
+            proxy_dialer_proxies: BTreeMap::new(),
+            provider_dialer_proxies: BTreeMap::new(),
+            dialer_proxy_edges: BTreeMap::new(),
+            source_diagnostics: Vec::new(),
         }
     }
 }
@@ -176,8 +209,11 @@ pub fn compose_sources(
         });
     }
 
-    // Fast Path: single full source -> verbatim pass-through for 100% single-profile equivalence.
-    if sources.len() == 1 && sources[0].mode == CompositionSourceMode::Full {
+    // Fast Path: single full source without source-level `dialer-proxy` -> verbatim pass-through.
+    if sources.len() == 1
+        && sources[0].mode == CompositionSourceMode::Full
+        && sources[0].dialer_proxy.is_none()
+    {
         let src = &sources[0];
         let root = parse_source_root(src)?;
         let proxy_count = root
@@ -260,6 +296,24 @@ pub fn compose_sources(
                 group_map,
             },
         );
+        let (proxy_dialer_proxies, provider_dialer_proxies, dialer_proxy_edges) = {
+            let empty_map = Mapping::new();
+            let pp_map = root
+                .get(Value::from("proxy-providers"))
+                .and_then(Value::as_mapping)
+                .unwrap_or(&empty_map);
+            let proxies_slice = root
+                .get(Value::from("proxies"))
+                .and_then(Value::as_sequence)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let groups_slice = root
+                .get(Value::from("proxy-groups"))
+                .and_then(Value::as_sequence)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            extract_dialer_proxy_topology(proxies_slice, pp_map, groups_slice)
+        };
         let topology = build_topology(
             sources_map,
             main_group,
@@ -269,6 +323,10 @@ pub fn compose_sources(
             proxy_provider_keys,
             group_members,
             profile_rules_by_target,
+            proxy_dialer_proxies,
+            provider_dialer_proxies,
+            dialer_proxy_edges,
+            Vec::new(),
         );
         return Ok(ComposeOutput {
             yaml: src.raw_yaml.to_string(),
@@ -280,6 +338,7 @@ pub fn compose_sources(
                 renames: Vec::new(),
                 multi_full_warning: false,
                 synthetic_groups: Vec::new(),
+                warnings: Vec::new(),
             },
             rule_origins,
             topology,
@@ -406,6 +465,92 @@ pub fn compose_sources(
         }
     }
 
+    let primary_group_name = if options.primary_group_name.trim().is_empty() {
+        "PROXY".to_string()
+    } else {
+        options.primary_group_name.clone()
+    };
+    let main_group = if let Some(host_idx) = primary_host_idx {
+        resolve_main_group(
+            &parsed_sources[host_idx].root_map,
+            &buckets[host_idx].group_map,
+        )
+    } else {
+        primary_group_name.clone()
+    };
+    let mut source_symbols = HashMap::new();
+    for (idx, bucket) in buckets.iter().enumerate() {
+        let exit_group = if let Some(dedicated) = &bucket.dedicated_group_name {
+            Some(dedicated.clone())
+        } else if Some(idx) == primary_host_idx {
+            Some(main_group.clone())
+        } else if bucket.mode == CompositionSourceMode::Full {
+            Some(resolve_main_group(
+                &parsed_sources[idx].root_map,
+                &bucket.group_map,
+            ))
+        } else {
+            None
+        };
+        source_symbols.insert(
+            bucket.profile_id.clone(),
+            SourceSymbols {
+                profile_id: bucket.profile_id.clone(),
+                label: bucket.label.clone(),
+                mode: bucket.mode,
+                exit_group,
+                proxies: bucket.proxy_names.clone(),
+                proxy_map: bucket.proxy_map.clone(),
+                group_map: bucket.group_map.clone(),
+            },
+        );
+    }
+
+    // Step 2.5: inject source-level `dialer-proxy` after remapping and symbol resolution so
+    // chained relays require zero cloned nodes and never mutate raw profile YAML files.
+    let mut source_diagnostics: Vec<Diagnostic> = Vec::new();
+    for (idx, bucket) in buckets.iter_mut().enumerate() {
+        let Some(target_ref) = parsed_sources[idx].input.dialer_proxy else {
+            continue;
+        };
+        let Some(resolved) = resolve_source_dialer_proxy(
+            target_ref,
+            &source_symbols,
+            &main_group,
+            &options.policy_names,
+        ) else {
+            return Err(t!(
+                "config.composer.sourceDialerProxyMissing",
+                source = bucket.label,
+                target = describe_dialer_proxy_ref(target_ref)
+            ));
+        };
+        let own_exit = source_symbols
+            .get(&bucket.profile_id)
+            .and_then(|s| s.exit_group.as_deref());
+        let is_self_cycle = bucket.dedicated_group_name.as_deref() == Some(resolved.as_str())
+            || own_exit == Some(resolved.as_str());
+        if is_self_cycle {
+            return Err(t!(
+                "config.composer.sourceDialerProxyCycle",
+                cycle = format!("{} -> {}", bucket.label, resolved)
+            ));
+        }
+        let overwritten = inject_source_dialer_proxy(bucket, &resolved);
+        if overwritten > 0 {
+            source_diagnostics.push(diagnostics::warning(
+                diagnostics::SOURCE_DIALER_PROXY_OVERWRITTEN,
+                diagnostics::source_owner(&bucket.profile_id),
+                Some("dialerProxy"),
+                diagnostics::params(&[
+                    ("source", bucket.label.clone()),
+                    ("count", overwritten.to_string()),
+                    ("target", resolved),
+                ]),
+            ));
+        }
+    }
+
     for bucket in &buckets {
         all_proxies.extend(bucket.proxies.iter().cloned());
         for (name, val) in &bucket.proxy_providers {
@@ -449,6 +594,8 @@ pub fn compose_sources(
     }
 
     output_root.insert(Value::from("proxies"), Value::Sequence(all_proxies.clone()));
+    let (proxy_dialer_proxies, provider_dialer_proxies, dialer_proxy_edges) =
+        extract_dialer_proxy_topology(&all_proxies, &all_proxy_providers, &all_groups);
     let proxy_provider_keys: Vec<String> = all_proxy_providers
         .keys()
         .filter_map(Value::as_str)
@@ -480,41 +627,6 @@ pub fn compose_sources(
     let yaml = serde_yaml_ng::to_string(&Value::Mapping(output_root))
         .map_err(|e| t!("config.composer.synthesizeRuntimeFailed", e = e))?;
 
-    let main_group = if let Some(host_idx) = primary_host_idx {
-        resolve_main_group(
-            &parsed_sources[host_idx].root_map,
-            &buckets[host_idx].group_map,
-        )
-    } else {
-        options.primary_group_name.clone()
-    };
-    let mut source_symbols = HashMap::new();
-    for (idx, bucket) in buckets.iter().enumerate() {
-        let exit_group = if let Some(dedicated) = &bucket.dedicated_group_name {
-            Some(dedicated.clone())
-        } else if Some(idx) == primary_host_idx {
-            Some(main_group.clone())
-        } else if bucket.mode == CompositionSourceMode::Full {
-            Some(resolve_main_group(
-                &parsed_sources[idx].root_map,
-                &bucket.group_map,
-            ))
-        } else {
-            None
-        };
-        source_symbols.insert(
-            bucket.profile_id.clone(),
-            SourceSymbols {
-                profile_id: bucket.profile_id.clone(),
-                label: bucket.label.clone(),
-                mode: bucket.mode,
-                exit_group,
-                proxies: bucket.proxy_names.clone(),
-                proxy_map: bucket.proxy_map.clone(),
-                group_map: bucket.group_map.clone(),
-            },
-        );
-    }
     let proxy_names = extract_trimmed_names(&all_proxies);
     let group_names_vec = extract_trimmed_names(&all_groups);
     let mut synthetic_groups = Vec::new();
@@ -538,6 +650,7 @@ pub fn compose_sources(
     }
     let group_members = extract_group_members_map(&all_groups);
     let profile_rules_by_target = extract_profile_rules_by_target(&rule_origins);
+    let localized_warnings = diagnostics::localize_diagnostics(&source_diagnostics);
     let topology = build_topology(
         source_symbols,
         main_group,
@@ -547,6 +660,10 @@ pub fn compose_sources(
         proxy_provider_keys,
         group_members,
         profile_rules_by_target,
+        proxy_dialer_proxies,
+        provider_dialer_proxies,
+        dialer_proxy_edges,
+        source_diagnostics,
     );
 
     Ok(ComposeOutput {
@@ -559,6 +676,7 @@ pub fn compose_sources(
             renames,
             multi_full_warning: full_indices.len() >= 2,
             synthetic_groups,
+            warnings: localized_warnings,
         },
         rule_origins,
         topology,
@@ -674,7 +792,7 @@ fn assemble_synthetic_entry_topology(
                 Value::from(INFO_NODE_EXCLUDE_FILTER),
             );
         }
-        auto_group.insert(Value::from("url"), Value::from(DEFAULT_PROBE_URL));
+        auto_group.insert(Value::from("url"), Value::from(options.probe_url.as_str()));
         auto_group.insert(Value::from("interval"), Value::from(DEFAULT_PROBE_INTERVAL));
         auto_group.insert(
             Value::from("tolerance"),
@@ -1179,6 +1297,10 @@ fn build_topology(
     proxy_provider_keys: Vec<String>,
     group_members: BTreeMap<String, Vec<String>>,
     profile_rules_by_target: BTreeMap<String, Vec<ProfileRuleEntry>>,
+    proxy_dialer_proxies: BTreeMap<String, String>,
+    provider_dialer_proxies: BTreeMap<String, String>,
+    dialer_proxy_edges: BTreeMap<String, Vec<String>>,
+    source_diagnostics: Vec<Diagnostic>,
 ) -> ComposedTopology {
     let static_nodes = dedupe_preserve_order(proxy_names);
     let proxy_provider_keys = dedupe_preserve_order(proxy_provider_keys);
@@ -1198,7 +1320,186 @@ fn build_topology(
         proxy_provider_keys,
         group_members,
         profile_rules_by_target,
+        proxy_dialer_proxies,
+        provider_dialer_proxies,
+        dialer_proxy_edges,
+        source_diagnostics,
     }
+}
+
+fn describe_dialer_proxy_ref(group_ref: &GroupTargetRef) -> String {
+    match group_ref {
+        GroupTargetRef::Policy { id } => id.clone(),
+        GroupTargetRef::MainGroup => "mainGroup".to_string(),
+        GroupTargetRef::ProfileDefault { profile_id } => format!("{profile_id} (default)"),
+        GroupTargetRef::ProfileGroup { profile_id, group } => format!("{profile_id}:{group}"),
+    }
+}
+
+fn resolve_source_dialer_proxy(
+    target_ref: &GroupTargetRef,
+    source_symbols: &HashMap<String, SourceSymbols>,
+    main_group: &str,
+    policy_names: &BTreeMap<String, String>,
+) -> Option<String> {
+    match target_ref {
+        GroupTargetRef::MainGroup => {
+            let trimmed = main_group.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        GroupTargetRef::ProfileDefault { profile_id } => source_symbols
+            .get(profile_id)
+            .and_then(|s| s.exit_group.clone()),
+        GroupTargetRef::ProfileGroup { profile_id, group } => source_symbols
+            .get(profile_id)
+            .filter(|s| s.mode == CompositionSourceMode::Full)
+            .and_then(|s| s.group_map.get(group.trim()).cloned()),
+        GroupTargetRef::Policy { id } => policy_names.get(id).cloned(),
+    }
+}
+
+fn inject_source_dialer_proxy(bucket: &mut SourceBucket, target: &str) -> usize {
+    let mut overwritten = 0usize;
+    let key = Value::from("dialer-proxy");
+    let override_key = Value::from("override");
+    for proxy_val in &mut bucket.proxies {
+        if let Some(map) = proxy_val.as_mapping_mut() {
+            if let Some(existing) = map.get(&key).and_then(Value::as_str).map(str::trim) {
+                if !existing.is_empty() && existing != target {
+                    overwritten += 1;
+                }
+            }
+            map.insert(key.clone(), Value::from(target));
+        }
+    }
+    for (_, provider_val) in &mut bucket.proxy_providers {
+        if let Some(map) = provider_val.as_mapping_mut() {
+            let override_entry = map
+                .entry(override_key.clone())
+                .or_insert_with(|| Value::Mapping(Mapping::new()));
+            if !override_entry.is_mapping() {
+                *override_entry = Value::Mapping(Mapping::new());
+            }
+            if let Some(override_map) = override_entry.as_mapping_mut() {
+                if let Some(existing) = override_map
+                    .get(&key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                {
+                    if !existing.is_empty() && existing != target {
+                        overwritten += 1;
+                    }
+                }
+                override_map.insert(key.clone(), Value::from(target));
+            }
+        }
+    }
+    overwritten
+}
+
+fn extract_dialer_proxy_topology(
+    proxies: &[Value],
+    proxy_providers: &Mapping,
+    groups: &[Value],
+) -> (
+    BTreeMap<String, String>,
+    BTreeMap<String, String>,
+    BTreeMap<String, Vec<String>>,
+) {
+    let mut proxy_dialers: BTreeMap<String, String> = BTreeMap::new();
+    for proxy in proxies {
+        let Some(map) = proxy.as_mapping() else {
+            continue;
+        };
+        let Some(name) = map
+            .get(Value::from("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if let Some(dialer) = map
+            .get(Value::from("dialer-proxy"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            proxy_dialers.insert(name.to_string(), dialer.to_string());
+        }
+    }
+
+    let mut provider_dialers: BTreeMap<String, String> = BTreeMap::new();
+    for (k, v) in proxy_providers {
+        let Some(name) = k.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if let Some(dialer) = v
+            .as_mapping()
+            .and_then(|m| m.get(Value::from("override")))
+            .and_then(Value::as_mapping)
+            .and_then(|o| o.get(Value::from("dialer-proxy")))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            provider_dialers.insert(name.to_string(), dialer.to_string());
+        }
+    }
+
+    let mut edges: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for group in groups {
+        let Some(map) = group.as_mapping() else {
+            continue;
+        };
+        let Some(gname) = map
+            .get(Value::from("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let mut targets: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        if let Some(self_dialer) = map
+            .get(Value::from("dialer-proxy"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if seen.insert(self_dialer.to_string()) {
+                targets.push(self_dialer.to_string());
+            }
+        }
+        if let Some(members) = map.get(Value::from("proxies")).and_then(Value::as_sequence) {
+            for member in members {
+                if let Some(mname) = member.as_str().map(str::trim) {
+                    if let Some(dialer) = proxy_dialers.get(mname) {
+                        if seen.insert(dialer.clone()) {
+                            targets.push(dialer.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(uses) = map.get(Value::from("use")).and_then(Value::as_sequence) {
+            for u in uses {
+                if let Some(pname) = u.as_str().map(str::trim) {
+                    if let Some(dialer) = provider_dialers.get(pname) {
+                        if seen.insert(dialer.clone()) {
+                            targets.push(dialer.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if !targets.is_empty() {
+            edges.insert(gname.to_string(), targets);
+        }
+    }
+
+    (proxy_dialers, provider_dialers, edges)
 }
 
 /// Resolve the effective main egress group of a single full source.
@@ -2019,6 +2320,7 @@ rules:
                 label: "Airport A",
                 mode: CompositionSourceMode::Full,
                 raw_yaml: raw,
+                dialer_proxy: None,
             }],
             &ComposeOptions::default(),
         )
@@ -2049,6 +2351,7 @@ rules:
                 label: "Backup Nodes",
                 mode: CompositionSourceMode::NodesOnly,
                 raw_yaml: raw,
+                dialer_proxy: None,
             }],
             &ComposeOptions::default(),
         )
@@ -2102,12 +2405,14 @@ proxies:
                     label: "主力机场",
                     mode: CompositionSourceMode::Full,
                     raw_yaml: primary,
+                    dialer_proxy: None,
                 },
                 SourceInput {
                     profile_id: "p-bak",
                     label: "备用机场",
                     mode: CompositionSourceMode::NodesOnly,
                     raw_yaml: backup,
+                    dialer_proxy: None,
                 },
             ],
             &ComposeOptions::default(),
@@ -2200,12 +2505,14 @@ rules:
                     label: "SrcA",
                     mode: CompositionSourceMode::Full,
                     raw_yaml: src_a,
+                    dialer_proxy: None,
                 },
                 SourceInput {
                     profile_id: "pb",
                     label: "SrcB",
                     mode: CompositionSourceMode::Full,
                     raw_yaml: src_b,
+                    dialer_proxy: None,
                 },
             ],
             &ComposeOptions::default(),
@@ -2303,12 +2610,14 @@ proxies:
                     label: "A",
                     mode: CompositionSourceMode::Full,
                     raw_yaml: src_a,
+                    dialer_proxy: None,
                 },
                 SourceInput {
                     profile_id: "pb",
                     label: "B",
                     mode: CompositionSourceMode::NodesOnly,
                     raw_yaml: src_b,
+                    dialer_proxy: None,
                 },
             ],
             &ComposeOptions::default(),
@@ -2342,12 +2651,14 @@ rules:
                     label: "CorpSub",
                     mode: CompositionSourceMode::Full,
                     raw_yaml: src_a,
+                    dialer_proxy: None,
                 },
                 SourceInput {
                     profile_id: "pb",
                     label: "Backup",
                     mode: CompositionSourceMode::NodesOnly,
                     raw_yaml: src_b,
+                    dialer_proxy: None,
                 },
             ],
             &ComposeOptions::default(),
@@ -2403,12 +2714,14 @@ proxy-providers:
                     label: "A",
                     mode: CompositionSourceMode::Full,
                     raw_yaml: src_a,
+                    dialer_proxy: None,
                 },
                 SourceInput {
                     profile_id: "pb",
                     label: "B",
                     mode: CompositionSourceMode::NodesOnly,
                     raw_yaml: src_b,
+                    dialer_proxy: None,
                 },
             ],
             &ComposeOptions::default(),
@@ -2457,12 +2770,14 @@ proxy-providers:
                     label: "超长中文源甲",
                     mode: CompositionSourceMode::Full,
                     raw_yaml: &src_a,
+                    dialer_proxy: None,
                 },
                 SourceInput {
                     profile_id: "pb",
                     label: "超长中文源乙",
                     mode: CompositionSourceMode::NodesOnly,
                     raw_yaml: &src_b,
+                    dialer_proxy: None,
                 },
             ],
             &ComposeOptions::default(),
@@ -2528,12 +2843,14 @@ proxies:
                     label: "主机场",
                     mode: CompositionSourceMode::Full,
                     raw_yaml: primary,
+                    dialer_proxy: None,
                 },
                 SourceInput {
                     profile_id: "pb",
                     label: "备用",
                     mode: CompositionSourceMode::NodesOnly,
                     raw_yaml: backup,
+                    dialer_proxy: None,
                 },
             ],
             &ComposeOptions::default(),
@@ -2562,6 +2879,137 @@ proxies:
         );
         assert!(
             string_seq(group_by_name(&root, "节点选择"), "proxies").contains(&"备用".to_string())
+        );
+    }
+
+    #[test]
+    fn injects_source_dialer_proxy_into_proxies_and_providers_without_cloning() {
+        let transit = r#"
+proxies:
+  - { name: "Transit-1", type: ss, server: 1.1.1.1, port: 443 }
+proxy-groups:
+  - name: "Relay"
+    type: select
+    proxies: ["Transit-1"]
+rules:
+  - MATCH,Relay
+"#;
+        let landing = r#"
+proxies:
+  - { name: "Land-1", type: ss, server: 2.2.2.2, port: 443 }
+  - { name: "Land-2", type: ss, server: 2.2.2.3, port: 443, dialer-proxy: "OldRelay" }
+proxy-providers:
+  land_sub:
+    type: http
+    url: https://example.com/land.yaml
+    path: ./land.yaml
+    override:
+      dialer-proxy: "OldProviderRelay"
+"#;
+        let dialer = GroupTargetRef::ProfileGroup {
+            profile_id: "pa".to_string(),
+            group: "Relay".to_string(),
+        };
+        let out = compose_sources(
+            &[
+                SourceInput {
+                    profile_id: "pa",
+                    label: "Transit",
+                    mode: CompositionSourceMode::Full,
+                    raw_yaml: transit,
+                    dialer_proxy: None,
+                },
+                SourceInput {
+                    profile_id: "pb",
+                    label: "Landing",
+                    mode: CompositionSourceMode::NodesOnly,
+                    raw_yaml: landing,
+                    dialer_proxy: Some(&dialer),
+                },
+            ],
+            &ComposeOptions::default(),
+        )
+        .unwrap();
+        let root = parse_yaml(&out.yaml);
+        let proxies = root
+            .get(Value::from("proxies"))
+            .and_then(Value::as_sequence)
+            .unwrap();
+        assert_eq!(proxies.len(), 3, "must not clone nodes");
+        for p in proxies {
+            let map = p.as_mapping().unwrap();
+            let name = map
+                .get(Value::from("name"))
+                .and_then(Value::as_str)
+                .unwrap();
+            if name.starts_with("Land-") {
+                assert_eq!(
+                    map.get(Value::from("dialer-proxy")).and_then(Value::as_str),
+                    Some("Relay")
+                );
+            }
+        }
+        let provider_dialer = root
+            .get(Value::from("proxy-providers"))
+            .and_then(Value::as_mapping)
+            .and_then(|m| m.get(Value::from("land_sub")))
+            .and_then(Value::as_mapping)
+            .and_then(|m| m.get(Value::from("override")))
+            .and_then(Value::as_mapping)
+            .and_then(|m| m.get(Value::from("dialer-proxy")))
+            .and_then(Value::as_str);
+        assert_eq!(provider_dialer, Some("Relay"));
+        assert!(out
+            .topology
+            .source_diagnostics
+            .iter()
+            .any(|d| d.code == diagnostics::SOURCE_DIALER_PROXY_OVERWRITTEN));
+        assert_eq!(out.diagnostics.warnings.len(), 1);
+    }
+
+    #[test]
+    fn missing_source_dialer_proxy_fails_closed() {
+        let transit = r#"
+proxies:
+  - { name: "T1", type: ss, server: 1.1.1.1, port: 443 }
+proxy-groups:
+  - name: "Main"
+    type: select
+    proxies: ["T1"]
+rules:
+  - MATCH,Main
+"#;
+        let landing = r#"
+proxies:
+  - { name: "L1", type: ss, server: 2.2.2.2, port: 443 }
+"#;
+        let missing = GroupTargetRef::ProfileGroup {
+            profile_id: "pa".to_string(),
+            group: "Deleted".to_string(),
+        };
+        let err = compose_sources(
+            &[
+                SourceInput {
+                    profile_id: "pa",
+                    label: "Transit",
+                    mode: CompositionSourceMode::Full,
+                    raw_yaml: transit,
+                    dialer_proxy: None,
+                },
+                SourceInput {
+                    profile_id: "pb",
+                    label: "Landing",
+                    mode: CompositionSourceMode::NodesOnly,
+                    raw_yaml: landing,
+                    dialer_proxy: Some(&missing),
+                },
+            ],
+            &ComposeOptions::default(),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("pa") || err.contains("Deleted") || err.contains("不存在"),
+            "unexpected error: {err}"
         );
     }
 }

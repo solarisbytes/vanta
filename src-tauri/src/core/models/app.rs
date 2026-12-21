@@ -1,7 +1,16 @@
 use crate::core::models::{CompositionSource, CompositionSourceMode, ProfileComposition};
 use crate::t;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use tauri_plugin_global_shortcut::Shortcut;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LanAddress {
+    pub interface: String,
+    pub ip: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +109,285 @@ pub struct AppSettings {
     /// `custom` 策略下的加密 DNS 上游（逗号/换行分隔）。
     #[serde(default = "default_tun_dns_nameservers")]
     pub tun_dns_nameservers: String,
+    /// TUN 网络栈：`mixed`（默认）/ `system` / `gvisor`。
+    #[serde(default = "default_tun_stack")]
+    pub tun_stack: String,
+    /// TUN 严格路由开关（默认开启）。
+    #[serde(default = "default_true")]
+    pub tun_strict_route: bool,
+    /// 绕过代理直连的单一列表，派生到 `route-exclude-address` / `fake-ip-filter` / `Guard` 规则。
+    #[serde(default)]
+    pub bypass_entries: Vec<BypassEntry>,
+    /// 全局测速 URL（单一来源，供 controller、托盘与健康检查共用）。
+    #[serde(default = "default_delay_test_url")]
+    pub delay_test_url: String,
+    /// 托盘菜单固定展示的 Selector 策略组（上限 3 个）。
+    #[serde(default)]
+    pub pinned_tray_groups: Vec<String>,
+    /// 全局快捷键配置（默认全部未绑定）。
+    #[serde(default)]
+    pub global_shortcuts: GlobalShortcutSettings,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalShortcutSettings {
+    #[serde(default)]
+    pub toggle_system_proxy: Option<String>,
+    #[serde(default)]
+    pub toggle_tun: Option<String>,
+    #[serde(default)]
+    pub cycle_mode: Option<String>,
+    #[serde(default)]
+    pub toggle_window: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalShortcutActionStatus {
+    pub action: String,
+    pub shortcut: Option<String>,
+    pub registered: bool,
+    pub error: Option<String>,
+}
+
+const MAX_SHORTCUT_LEN: usize = 64;
+
+fn parse_shortcut_opt(raw: Option<&str>) -> Result<Option<(String, Shortcut)>, String> {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if text.chars().count() > MAX_SHORTCUT_LEN || text.chars().any(char::is_control) {
+        return Err(t!("core.models.app.invalidGlobalShortcut", value = text));
+    }
+    let parsed = text
+        .parse::<Shortcut>()
+        .map_err(|_| t!("core.models.app.invalidGlobalShortcut", value = text))?;
+    Ok(Some((text.to_string(), parsed)))
+}
+
+pub fn normalize_and_validate_global_shortcuts(
+    settings: &GlobalShortcutSettings,
+) -> Result<GlobalShortcutSettings, String> {
+    let mut seen = HashSet::new();
+    let mut normalize = |raw: Option<&str>| -> Result<Option<String>, String> {
+        let Some((text, parsed)) = parse_shortcut_opt(raw)? else {
+            return Ok(None);
+        };
+        if !seen.insert(parsed) {
+            return Err(t!("core.models.app.duplicateGlobalShortcut", value = text));
+        }
+        Ok(Some(text))
+    };
+    Ok(GlobalShortcutSettings {
+        toggle_system_proxy: normalize(settings.toggle_system_proxy.as_deref())?,
+        toggle_tun: normalize(settings.toggle_tun.as_deref())?,
+        cycle_mode: normalize(settings.cycle_mode.as_deref())?,
+        toggle_window: normalize(settings.toggle_window.as_deref())?,
+    })
+}
+
+fn sanitize_global_shortcuts(settings: GlobalShortcutSettings) -> GlobalShortcutSettings {
+    let mut seen = HashSet::new();
+    let mut keep_valid = |raw: Option<&str>| -> Option<String> {
+        let Ok(Some((text, parsed))) = parse_shortcut_opt(raw) else {
+            return None;
+        };
+        seen.insert(parsed).then_some(text)
+    };
+    GlobalShortcutSettings {
+        toggle_system_proxy: keep_valid(settings.toggle_system_proxy.as_deref()),
+        toggle_tun: keep_valid(settings.toggle_tun.as_deref()),
+        cycle_mode: keep_valid(settings.cycle_mode.as_deref()),
+        toggle_window: keep_valid(settings.toggle_window.as_deref()),
+    }
+}
+
+/// Typed bypass entry derived to `tun.route-exclude-address`, `dns.fake-ip-filter`,
+/// and `RuleSource::Guard` DIRECT rules.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum BypassEntry {
+    Cidr(String),
+    DomainSuffix(String),
+}
+
+pub const DEFAULT_TUN_STACK: &str = "mixed";
+pub const DEFAULT_DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+pub const MAX_BYPASS_ENTRIES: usize = 64;
+pub const MAX_PINNED_TRAY_GROUPS: usize = 3;
+
+fn default_tun_stack() -> String {
+    DEFAULT_TUN_STACK.to_string()
+}
+
+fn default_delay_test_url() -> String {
+    DEFAULT_DELAY_TEST_URL.to_string()
+}
+
+pub fn is_supported_tun_stack(stack: &str) -> bool {
+    matches!(stack, "mixed" | "system" | "gvisor")
+}
+
+pub fn is_valid_delay_test_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    url::Url::parse(trimmed)
+        .ok()
+        .is_some_and(|parsed| parsed.scheme() == "https" && parsed.host_str().is_some())
+}
+
+/// Single resolved delay-test URL shared by controller probes, composed `AUTO`
+/// groups, and policy-generated probe groups.
+pub fn effective_delay_test_url(settings: &AppSettings) -> &str {
+    let trimmed = settings.delay_test_url.trim();
+    if is_valid_delay_test_url(trimmed) {
+        trimmed
+    } else {
+        DEFAULT_DELAY_TEST_URL
+    }
+}
+
+/// Effective OS system-proxy bypass list derived from `bypass_list` plus any
+/// validated `bypass_entries`, keeping order and deduplicating case-insensitively.
+pub fn effective_system_proxy_bypass(settings: &AppSettings) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut push_unique = |entry: &str| {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if seen.insert(trimmed.to_ascii_lowercase()) {
+            out.push(trimmed.to_string());
+        }
+    };
+
+    for item in settings.bypass_list.split([',', '\n', '\r', ';']) {
+        push_unique(item);
+    }
+    for entry in &settings.bypass_entries {
+        let Ok(normalized) = normalize_and_validate_bypass_entry(entry) else {
+            continue;
+        };
+        match normalized {
+            BypassEntry::Cidr(cidr) => push_unique(&cidr),
+            BypassEntry::DomainSuffix(suffix) => push_unique(&format!("*.{suffix}")),
+        }
+    }
+    out.join(", ")
+}
+
+pub fn normalize_and_validate_bypass_entry(entry: &BypassEntry) -> Result<BypassEntry, String> {
+    match entry {
+        BypassEntry::Cidr(raw) => {
+            let trimmed = raw.trim();
+            let (addr_str, prefix_str) = trimmed
+                .split_once('/')
+                .ok_or_else(|| t!("core.models.app.invalidBypassCidr", value = trimmed))?;
+            let addr: std::net::IpAddr = addr_str
+                .trim()
+                .parse()
+                .map_err(|_| t!("core.models.app.invalidBypassCidr", value = trimmed))?;
+            let prefix: u8 = prefix_str
+                .trim()
+                .parse()
+                .map_err(|_| t!("core.models.app.invalidBypassCidr", value = trimmed))?;
+            let canonical_addr = match addr {
+                std::net::IpAddr::V4(v4) if (1..=32).contains(&prefix) => {
+                    let mask = u32::MAX << (32 - prefix);
+                    std::net::IpAddr::V4(std::net::Ipv4Addr::from(u32::from(v4) & mask))
+                }
+                std::net::IpAddr::V6(v6) if (1..=128).contains(&prefix) => {
+                    let mask = u128::MAX << (128 - prefix);
+                    std::net::IpAddr::V6(std::net::Ipv6Addr::from(u128::from(v6) & mask))
+                }
+                // Reject `/0` or out-of-range prefixes so a single typo cannot bypass all traffic.
+                _ => return Err(t!("core.models.app.invalidBypassCidr", value = trimmed)),
+            };
+            Ok(BypassEntry::Cidr(format!("{canonical_addr}/{prefix}")))
+        }
+        BypassEntry::DomainSuffix(raw) => {
+            let mut normalized = raw.trim().to_ascii_lowercase();
+            while let Some(rest) = normalized
+                .strip_prefix("+.")
+                .or_else(|| normalized.strip_prefix("*."))
+                .or_else(|| normalized.strip_prefix('.'))
+            {
+                normalized = rest.to_string();
+            }
+            if normalized.is_empty()
+                || normalized.len() > 253
+                || normalized.ends_with('.')
+                || normalized.parse::<std::net::IpAddr>().is_ok()
+                || normalized
+                    .chars()
+                    .any(|c| c.is_whitespace() || c == ',' || c.is_control())
+            {
+                return Err(t!(
+                    "core.models.app.invalidBypassDomain",
+                    value = raw.trim()
+                ));
+            }
+            for label in normalized.split('.') {
+                if label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                {
+                    return Err(t!(
+                        "core.models.app.invalidBypassDomain",
+                        value = raw.trim()
+                    ));
+                }
+            }
+            Ok(BypassEntry::DomainSuffix(normalized))
+        }
+    }
+}
+
+fn sanitize_bypass_entries(entries: Vec<BypassEntry>) -> Vec<BypassEntry> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for entry in entries {
+        let Ok(normalized) = normalize_and_validate_bypass_entry(&entry) else {
+            continue;
+        };
+        let key = match &normalized {
+            BypassEntry::Cidr(v) => format!("cidr:{}", v.to_ascii_lowercase()),
+            BypassEntry::DomainSuffix(v) => format!("domain:{}", v.to_ascii_lowercase()),
+        };
+        if seen.insert(key) {
+            out.push(normalized);
+            if out.len() >= MAX_BYPASS_ENTRIES {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn sanitize_pinned_tray_groups(groups: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for name in groups {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+            if out.len() >= MAX_PINNED_TRAY_GROUPS {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn default_true() -> bool {
@@ -192,6 +480,12 @@ pub struct AppSettingsView {
     pub auto_select_fastest: bool,
     pub tun_dns_policy: String,
     pub tun_dns_nameservers: String,
+    pub tun_stack: String,
+    pub tun_strict_route: bool,
+    pub bypass_entries: Vec<BypassEntry>,
+    pub delay_test_url: String,
+    pub pinned_tray_groups: Vec<String>,
+    pub global_shortcuts: GlobalShortcutSettings,
 }
 
 impl From<&AppSettings> for AppSettingsView {
@@ -229,6 +523,12 @@ impl From<&AppSettings> for AppSettingsView {
             auto_select_fastest: settings.auto_select_fastest,
             tun_dns_policy: settings.tun_dns_policy.clone(),
             tun_dns_nameservers: settings.tun_dns_nameservers.clone(),
+            tun_stack: settings.tun_stack.clone(),
+            tun_strict_route: settings.tun_strict_route,
+            bypass_entries: settings.bypass_entries.clone(),
+            delay_test_url: settings.delay_test_url.clone(),
+            pinned_tray_groups: settings.pinned_tray_groups.clone(),
+            global_shortcuts: settings.global_shortcuts.clone(),
         }
     }
 }
@@ -287,6 +587,12 @@ impl Default for AppSettings {
             auto_select_fastest: false,
             tun_dns_policy: default_tun_dns_policy(),
             tun_dns_nameservers: default_tun_dns_nameservers(),
+            tun_stack: default_tun_stack(),
+            tun_strict_route: true,
+            bypass_entries: Vec::new(),
+            delay_test_url: default_delay_test_url(),
+            pinned_tray_groups: Vec::new(),
+            global_shortcuts: GlobalShortcutSettings::default(),
         }
     }
 }
@@ -322,6 +628,12 @@ pub struct SettingsPatch {
     pub auto_select_fastest: Option<bool>,
     pub tun_dns_policy: Option<String>,
     pub tun_dns_nameservers: Option<String>,
+    pub tun_stack: Option<String>,
+    pub tun_strict_route: Option<bool>,
+    pub bypass_entries: Option<Vec<BypassEntry>>,
+    pub delay_test_url: Option<String>,
+    pub pinned_tray_groups: Option<Vec<String>>,
+    pub global_shortcuts: Option<GlobalShortcutSettings>,
 }
 
 impl SettingsPatch {
@@ -378,6 +690,41 @@ impl SettingsPatch {
                 }
             }
         }
+        if let Some(ref stack) = self.tun_stack {
+            if !is_supported_tun_stack(stack) {
+                return Err(t!("core.models.app.unsupportedTunStack", stack = stack));
+            }
+        }
+        if let Some(ref entries) = self.bypass_entries {
+            if entries.len() > MAX_BYPASS_ENTRIES {
+                return Err(t!(
+                    "core.models.app.bypassEntriesMax",
+                    max = MAX_BYPASS_ENTRIES
+                ));
+            }
+            for entry in entries {
+                normalize_and_validate_bypass_entry(entry)?;
+            }
+        }
+        if let Some(ref url) = self.delay_test_url {
+            if !is_valid_delay_test_url(url) {
+                return Err(t!("core.models.app.invalidDelayTestUrl"));
+            }
+        }
+        if let Some(ref groups) = self.pinned_tray_groups {
+            if groups.len() > MAX_PINNED_TRAY_GROUPS {
+                return Err(t!(
+                    "core.models.app.pinnedTrayGroupsMax",
+                    max = MAX_PINNED_TRAY_GROUPS
+                ));
+            }
+            if groups.iter().any(|name| name.trim().is_empty()) {
+                return Err(t!("core.models.app.invalidPinnedTrayGroup"));
+            }
+        }
+        if let Some(ref shortcuts) = self.global_shortcuts {
+            normalize_and_validate_global_shortcuts(shortcuts)?;
+        }
         Ok(())
     }
 }
@@ -392,6 +739,17 @@ impl AppSettings {
         if !is_supported_find_process_mode(&self.find_process_mode) {
             self.find_process_mode = default_find_process_mode();
         }
+        if !is_supported_tun_stack(&self.tun_stack) {
+            self.tun_stack = default_tun_stack();
+        }
+        self.bypass_entries = sanitize_bypass_entries(self.bypass_entries);
+        if !is_valid_delay_test_url(&self.delay_test_url) {
+            self.delay_test_url = default_delay_test_url();
+        } else {
+            self.delay_test_url = self.delay_test_url.trim().to_string();
+        }
+        self.pinned_tray_groups = sanitize_pinned_tray_groups(self.pinned_tray_groups);
+        self.global_shortcuts = sanitize_global_shortcuts(self.global_shortcuts);
         if self.controller_secret.trim().is_empty() {
             self.controller_secret = Uuid::new_v4().simple().to_string();
         }
@@ -407,6 +765,7 @@ impl AppSettings {
                 self.composition.sources.push(CompositionSource {
                     profile_id: active_id.to_string(),
                     mode: CompositionSourceMode::Full,
+                    dialer_proxy: None,
                 });
             }
         }
@@ -504,6 +863,24 @@ impl AppSettings {
         if let Some(v) = &patch.tun_dns_nameservers {
             self.tun_dns_nameservers = v.clone();
         }
+        if let Some(ref v) = patch.tun_stack {
+            self.tun_stack = v.clone();
+        }
+        if let Some(v) = patch.tun_strict_route {
+            self.tun_strict_route = v;
+        }
+        if let Some(ref v) = patch.bypass_entries {
+            self.bypass_entries = sanitize_bypass_entries(v.clone());
+        }
+        if let Some(ref v) = patch.delay_test_url {
+            self.delay_test_url = v.trim().to_string();
+        }
+        if let Some(ref v) = patch.pinned_tray_groups {
+            self.pinned_tray_groups = sanitize_pinned_tray_groups(v.clone());
+        }
+        if let Some(ref v) = patch.global_shortcuts {
+            self.global_shortcuts = sanitize_global_shortcuts(v.clone());
+        }
     }
 }
 
@@ -537,18 +914,63 @@ mod tests {
                 CompositionSource {
                     profile_id: "p1".into(),
                     mode: CompositionSourceMode::Full,
+                    dialer_proxy: None,
                 },
                 CompositionSource {
                     profile_id: "p1".into(),
                     mode: CompositionSourceMode::NodesOnly,
+                    dialer_proxy: None,
                 },
                 CompositionSource {
                     profile_id: "p2".into(),
                     mode: CompositionSourceMode::NodesOnly,
+                    dialer_proxy: None,
                 },
             ],
         });
         assert_eq!(settings.composition.sources.len(), 2);
         assert_eq!(settings.active_profile_id.as_deref(), Some("p1"));
+    }
+
+    #[test]
+    fn global_shortcut_sanitize_keeps_valid_fields_and_first_duplicate() {
+        let settings = AppSettings {
+            global_shortcuts: GlobalShortcutSettings {
+                toggle_system_proxy: Some("Command+Shift+K".into()),
+                toggle_tun: Some("not-a-hotkey".into()),
+                cycle_mode: Some("Command+Shift+K".into()),
+                toggle_window: Some("F8".into()),
+            },
+            ..AppSettings::default()
+        }
+        .sanitized();
+        assert_eq!(
+            settings.global_shortcuts.toggle_system_proxy.as_deref(),
+            Some("Command+Shift+K")
+        );
+        assert_eq!(settings.global_shortcuts.toggle_tun, None);
+        assert_eq!(settings.global_shortcuts.cycle_mode, None);
+        assert_eq!(
+            settings.global_shortcuts.toggle_window.as_deref(),
+            Some("F8")
+        );
+
+        assert!(
+            normalize_and_validate_global_shortcuts(&GlobalShortcutSettings {
+                toggle_system_proxy: Some("cmd+k".into()),
+                toggle_tun: Some("Command+K".into()),
+                ..GlobalShortcutSettings::default()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn composition_source_deserializes_without_dialer_proxy() {
+        let src: CompositionSource =
+            serde_json::from_str(r#"{"profileId":"p1","mode":"nodes-only"}"#).unwrap();
+        assert_eq!(src.profile_id, "p1");
+        assert_eq!(src.mode, CompositionSourceMode::NodesOnly);
+        assert_eq!(src.dialer_proxy, None);
     }
 }

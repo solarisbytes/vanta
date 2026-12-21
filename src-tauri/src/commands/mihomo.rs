@@ -1,7 +1,8 @@
 use super::SharedCore;
 use crate::core::controller;
 use crate::core::models::{
-    MihomoProxiesView, OverrideFileV2, Rule, RuleItemView, RuleProviderSummaryView,
+    DiagnosticEgressIpStage, DnsQueryResponseView, MihomoProxiesView, NetworkDiagnosticsReport,
+    OverrideFileV2, ProxyProviderSummaryView, Rule, RuleItemView, RuleProviderSummaryView,
     RuleVerifyReport, TargetRef,
 };
 use crate::core::policy;
@@ -27,12 +28,96 @@ pub async fn get_mihomo_rule_providers(
 }
 
 #[tauri::command]
+pub async fn get_mihomo_proxy_providers(
+    core: State<'_, SharedCore>,
+) -> Result<Vec<ProxyProviderSummaryView>, String> {
+    controller::fetch_proxy_providers(core.inner()).await
+}
+
+#[tauri::command]
+pub async fn update_mihomo_proxy_provider(
+    core: State<'_, SharedCore>,
+    name: String,
+) -> Result<(), String> {
+    controller::update_proxy_provider(core.inner(), &name).await
+}
+
+#[tauri::command]
+pub async fn healthcheck_mihomo_proxy_provider(
+    core: State<'_, SharedCore>,
+    name: String,
+) -> Result<(), String> {
+    controller::healthcheck_proxy_provider(core.inner(), &name).await
+}
+
+#[tauri::command]
+pub async fn update_mihomo_rule_provider(
+    core: State<'_, SharedCore>,
+    name: String,
+) -> Result<(), String> {
+    controller::update_rule_provider(core.inner(), &name).await
+}
+
+#[tauri::command]
+pub async fn unfix_mihomo_proxy_group(
+    app: tauri::AppHandle,
+    core: State<'_, SharedCore>,
+    group_name: String,
+) -> Result<(), String> {
+    controller::unfix_proxy_group(core.inner(), &group_name).await?;
+    crate::core::tray::spawn_refresh_tray_proxy_groups(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn flush_mihomo_fakeip_cache(core: State<'_, SharedCore>) -> Result<(), String> {
+    controller::flush_fakeip_cache(core.inner()).await
+}
+
+#[tauri::command]
+pub async fn query_mihomo_dns(
+    core: State<'_, SharedCore>,
+    name: String,
+    record_type: Option<String>,
+) -> Result<DnsQueryResponseView, String> {
+    controller::query_dns(core.inner(), &name, record_type.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn run_network_diagnostics(
+    core: State<'_, SharedCore>,
+    target: String,
+    probe_node: Option<String>,
+    skip_dns: Option<bool>,
+    skip_rules: Option<bool>,
+) -> Result<NetworkDiagnosticsReport, String> {
+    crate::core::diagnostics::run_network_diagnostics(
+        core.inner(),
+        &target,
+        probe_node.as_deref(),
+        skip_dns.unwrap_or(false),
+        skip_rules.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn run_egress_diagnostics(
+    core: State<'_, SharedCore>,
+) -> Result<DiagnosticEgressIpStage, String> {
+    crate::core::diagnostics::run_egress_diagnostics(core.inner()).await
+}
+
+#[tauri::command]
 pub async fn select_mihomo_proxy(
+    app: tauri::AppHandle,
     core: State<'_, SharedCore>,
     group_name: String,
     node_name: String,
 ) -> Result<(), String> {
-    controller::select_proxy(core.inner(), &group_name, &node_name).await
+    controller::select_proxy(core.inner(), &group_name, &node_name).await?;
+    crate::core::tray::spawn_refresh_tray_proxy_groups(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -75,7 +160,7 @@ pub async fn verify_rule_effect(
 ) -> Result<RuleVerifyReport, String> {
     let settings = core.settings.lock().await.clone();
     let current = core.overrides.lock().await.clone();
-    let composed = core.compose_current(&settings)?;
+    let composed = core.compose_current_with_overrides(&settings, &current, false)?;
     let draft = OverrideFileV2 {
         version: current.version,
         policies: current.policies.clone(),

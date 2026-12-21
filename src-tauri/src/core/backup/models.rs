@@ -35,6 +35,12 @@ pub struct BackupConfigView {
     pub platform_hints: PlatformHints,
     /// Whether this build has a built-in Google Drive OAuth client baked in.
     pub gdrive_builtin_client: bool,
+    #[serde(default)]
+    pub encryption_enabled: bool,
+    #[serde(default)]
+    pub allow_plaintext_restore: bool,
+    #[serde(default)]
+    pub has_encryption_passphrase: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +51,8 @@ pub struct RemoteSnapshotInfo {
     pub created_at: i64,
     pub revision: String,
     pub is_current_device: bool,
+    #[serde(default)]
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

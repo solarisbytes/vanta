@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -22,6 +22,12 @@ beforeEach(() => {
     controllerAddr: "127.0.0.1:9097",
     coreRunning: false,
     coreVersion: "",
+    globalShortcuts: {
+      toggleSystemProxy: null,
+      toggleTun: null,
+      cycleMode: null,
+      toggleWindow: null,
+    },
     toasts: [],
   });
 });
@@ -38,5 +44,40 @@ describe("GeneralSection", () => {
 
     await waitFor(() => expect(saveSettings).toHaveBeenCalledWith({ findProcessMode: "always" }));
     expect(useAppStore.getState().findProcessMode).toBe("always");
+  });
+
+  it("records Control and Command distinctly on macOS and allows bare function keys", async () => {
+    const originalPlatform = navigator.platform;
+    Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
+    try {
+      render(<GeneralSection />);
+      const input = screen.getByLabelText("切换系统代理");
+
+      fireEvent.keyDown(input, { key: "K", ctrlKey: true, shiftKey: true });
+      await waitFor(() =>
+        expect(saveSettings).toHaveBeenCalledWith({
+          globalShortcuts: expect.objectContaining({ toggleSystemProxy: "Control+Shift+K" }),
+        })
+      );
+
+      fireEvent.keyDown(input, { key: "K", metaKey: true });
+      await waitFor(() =>
+        expect(saveSettings).toHaveBeenCalledWith({
+          globalShortcuts: expect.objectContaining({ toggleSystemProxy: "Command+K" }),
+        })
+      );
+
+      fireEvent.keyDown(input, { key: "F8" });
+      await waitFor(() =>
+        expect(saveSettings).toHaveBeenCalledWith({
+          globalShortcuts: expect.objectContaining({ toggleSystemProxy: "F8" }),
+        })
+      );
+    } finally {
+      Object.defineProperty(navigator, "platform", {
+        value: originalPlatform,
+        configurable: true,
+      });
+    }
   });
 });

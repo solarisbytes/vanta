@@ -5,17 +5,20 @@
 
 use crate::core::manager::CoreManager;
 use crate::core::models::{
-    MihomoProxiesView, ProxyGroupView, ProxyNodeView, RuleHitExtraView, RuleItemView,
-    RuleProviderSummaryView,
+    is_valid_delay_test_url, DnsQueryAnswerView, DnsQueryResponseView, MihomoProxiesView,
+    ProxyGroupView, ProxyNodeView, ProxyProviderSubscriptionInfoView, ProxyProviderSummaryView,
+    RuleHitExtraView, RuleItemView, RuleProviderSummaryView, DEFAULT_DELAY_TEST_URL,
 };
+use crate::core::runtime_dns::RuntimeDnsConfig;
 use crate::t;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::net::IpAddr;
 use std::time::Duration;
 use url::Url;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const DEFAULT_DELAY_URL: &str = "https://www.gstatic.com/generate_204";
+const PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_DELAY_TIMEOUT_MS: &str = "5000";
 const GROUP_TYPES: [&str; 6] = [
     "Selector",
@@ -29,13 +32,20 @@ const GROUP_TYPES: [&str; 6] = [
 struct Endpoint {
     base: String,
     secret: String,
+    delay_test_url: String,
 }
 
 async fn endpoint(core: &CoreManager) -> Endpoint {
     let settings = core.settings.lock().await;
+    let delay_test_url = if is_valid_delay_test_url(&settings.delay_test_url) {
+        settings.delay_test_url.trim().to_string()
+    } else {
+        DEFAULT_DELAY_TEST_URL.to_string()
+    };
     Endpoint {
         base: format!("http://127.0.0.1:{}", settings.controller_port),
         secret: settings.controller_secret.clone(),
+        delay_test_url,
     }
 }
 
@@ -65,9 +75,9 @@ fn apply_auth(request: reqwest::RequestBuilder, secret: &str) -> reqwest::Reques
     }
 }
 
-fn delay_query(url: &mut Url) {
+fn delay_query(url: &mut Url, test_url: &str) {
     url.query_pairs_mut()
-        .append_pair("url", DEFAULT_DELAY_URL)
+        .append_pair("url", test_url)
         .append_pair("timeout", DEFAULT_DELAY_TIMEOUT_MS);
 }
 
@@ -97,16 +107,24 @@ fn send_error(err: reqwest::Error) -> String {
     t!("core.controller.apiRequestFailed", e = err)
 }
 
-async fn send_checked(
+async fn send_checked_with_timeout(
     request: reqwest::RequestBuilder,
     secret: &str,
+    timeout: Duration,
 ) -> Result<reqwest::Response, String> {
     let response = apply_auth(request, secret)
-        .timeout(REQUEST_TIMEOUT)
+        .timeout(timeout)
         .send()
         .await
         .map_err(send_error)?;
     ensure_success(response).await
+}
+
+async fn send_checked(
+    request: reqwest::RequestBuilder,
+    secret: &str,
+) -> Result<reqwest::Response, String> {
+    send_checked_with_timeout(request, secret, REQUEST_TIMEOUT).await
 }
 
 // ---------- Raw controller payloads ----------
@@ -227,6 +245,62 @@ struct RawRuleProvider {
 struct DelayResponse {
     #[serde(default)]
     delay: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawProxyProvidersResponse {
+    #[serde(default)]
+    providers: BTreeMap<String, RawProxyProvider>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawProxyProviderSubscriptionInfo {
+    #[serde(default, alias = "Upload")]
+    upload: u64,
+    #[serde(default, alias = "Download")]
+    download: u64,
+    #[serde(default, alias = "Total")]
+    total: u64,
+    #[serde(default, alias = "Expire")]
+    expire: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawProxyProvider {
+    #[serde(default)]
+    name: String,
+    #[serde(rename = "type", default)]
+    provider_type: String,
+    #[serde(default)]
+    vehicle_type: String,
+    #[serde(default)]
+    proxies: Vec<serde_json::Value>,
+    #[serde(default)]
+    updated_at: Option<String>,
+    #[serde(default)]
+    subscription_info: Option<RawProxyProviderSubscriptionInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDnsQueryResponse {
+    #[serde(rename = "Status", default)]
+    status: u32,
+    #[serde(rename = "Answer", default)]
+    answer: Option<Vec<RawDnsAnswer>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDnsAnswer {
+    #[serde(default)]
+    name: String,
+    #[serde(rename = "type", default)]
+    record_type: u32,
+    #[serde(rename = "TTL", default)]
+    ttl: u32,
+    #[serde(default)]
+    data: String,
 }
 
 // ---------- Pure transformations ----------
@@ -362,6 +436,91 @@ fn build_rule_providers_view(raw: RawRuleProvidersResponse) -> Vec<RuleProviderS
         .collect()
 }
 
+fn parse_rfc3339_millis(raw: Option<&str>) -> Option<i64> {
+    raw.and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .map(|parsed| parsed.timestamp_millis())
+        .filter(|millis| *millis > 0)
+}
+
+fn build_proxy_providers_view(raw: RawProxyProvidersResponse) -> Vec<ProxyProviderSummaryView> {
+    raw.providers
+        .into_iter()
+        .filter(|(_, provider)| !provider.vehicle_type.eq_ignore_ascii_case("Compatible"))
+        .map(|(key, provider)| {
+            let subscription_info =
+                provider
+                    .subscription_info
+                    .map(|info| ProxyProviderSubscriptionInfoView {
+                        upload: info.upload,
+                        download: info.download,
+                        total: info.total,
+                        expire: info
+                            .expire
+                            .filter(|secs| *secs > 0)
+                            .map(|secs| secs.saturating_mul(1000)),
+                    });
+            ProxyProviderSummaryView {
+                name: if provider.name.is_empty() {
+                    key
+                } else {
+                    provider.name
+                },
+                provider_type: if provider.provider_type.is_empty() {
+                    "—".to_string()
+                } else {
+                    provider.provider_type
+                },
+                vehicle_type: if provider.vehicle_type.is_empty() {
+                    "—".to_string()
+                } else {
+                    provider.vehicle_type
+                },
+                proxy_count: provider.proxies.len(),
+                updated_at: parse_rfc3339_millis(provider.updated_at.as_deref()),
+                subscription_info,
+            }
+        })
+        .collect()
+}
+
+fn ip_in_cidr(ip: IpAddr, cidr: &str) -> bool {
+    let Some((net_str, prefix_str)) = cidr.trim().split_once('/') else {
+        return false;
+    };
+    let (Ok(net), Ok(prefix)) = (
+        net_str.trim().parse::<IpAddr>(),
+        prefix_str.trim().parse::<u8>(),
+    ) else {
+        return false;
+    };
+    match (ip, net) {
+        (IpAddr::V4(ip_v4), IpAddr::V4(net_v4)) if prefix <= 32 => {
+            let mask = if prefix == 0 {
+                0u32
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            (u32::from(ip_v4) & mask) == (u32::from(net_v4) & mask)
+        }
+        (IpAddr::V6(ip_v6), IpAddr::V6(net_v6)) if prefix <= 128 => {
+            let mask = if prefix == 0 {
+                0u128
+            } else {
+                u128::MAX << (128 - prefix)
+            };
+            (u128::from(ip_v6) & mask) == (u128::from(net_v6) & mask)
+        }
+        _ => false,
+    }
+}
+
+fn is_valid_dns_record_type(record_type: &str) -> bool {
+    matches!(
+        record_type,
+        "A" | "AAAA" | "CNAME" | "TXT" | "MX" | "NS" | "HTTPS" | "SRV"
+    )
+}
+
 // ---------- Controller operations ----------
 
 pub async fn fetch_proxies(core: &CoreManager) -> Result<MihomoProxiesView, String> {
@@ -404,13 +563,48 @@ pub async fn select_proxy(
     send_checked(request, &endpoint.secret).await.map(|_| ())
 }
 
+fn node_delay_url(
+    base: &str,
+    node_name: &str,
+    test_url: &str,
+    timeout_ms: u64,
+) -> Result<Url, String> {
+    let mut url = path_url(base, "/proxies", node_name, &["delay"])?;
+    url.query_pairs_mut()
+        .append_pair("url", test_url)
+        .append_pair("timeout", &timeout_ms.to_string());
+    Ok(url)
+}
+
+/// Delay probe for a single node against an explicit target URL; returns the
+/// measured RTT in milliseconds or a localized error string.
+pub async fn test_node_delay_with_url(
+    core: &CoreManager,
+    node_name: &str,
+    target_url: &str,
+    timeout_ms: u64,
+) -> Result<i64, String> {
+    let endpoint = endpoint(core).await;
+    let url = node_delay_url(&endpoint.base, node_name, target_url, timeout_ms)?;
+    let http_timeout = Duration::from_millis(timeout_ms.saturating_add(2_000));
+    let response =
+        send_checked_with_timeout(core.http_client.get(url), &endpoint.secret, http_timeout)
+            .await?;
+    let payload: DelayResponse = parse_json(response).await?;
+    if payload.delay > 0 {
+        Ok(payload.delay)
+    } else {
+        Err(t!("core.diagnostics.probeTimeout"))
+    }
+}
+
 /// Delay probe for a single node; failures resolve to `0` like a timeout.
 pub async fn test_node_delay(core: &CoreManager, node_name: &str) -> i64 {
     let endpoint = endpoint(core).await;
     let Ok(mut url) = path_url(&endpoint.base, "/proxies", node_name, &["delay"]) else {
         return 0;
     };
-    delay_query(&mut url);
+    delay_query(&mut url, &endpoint.delay_test_url);
     let Ok(response) = apply_auth(core.http_client.get(url), &endpoint.secret)
         .timeout(REQUEST_TIMEOUT)
         .send()
@@ -433,13 +627,150 @@ pub async fn test_group_delay(
 ) -> Result<HashMap<String, i64>, String> {
     let endpoint = endpoint(core).await;
     let mut url = path_url(&endpoint.base, "/group", group_name, &["delay"])?;
-    delay_query(&mut url);
+    delay_query(&mut url, &endpoint.delay_test_url);
     let response = send_checked(core.http_client.get(url), &endpoint.secret).await?;
     let raw: HashMap<String, serde_json::Value> = parse_json(response).await?;
     Ok(raw
         .into_iter()
         .map(|(name, delay)| (name, delay.as_i64().unwrap_or(0)))
         .collect())
+}
+
+pub async fn fetch_proxy_providers(
+    core: &CoreManager,
+) -> Result<Vec<ProxyProviderSummaryView>, String> {
+    let endpoint = endpoint(core).await;
+    let url = controller_url(&endpoint.base, "/providers/proxies")?;
+    let response = send_checked(core.http_client.get(url), &endpoint.secret).await?;
+    let raw: RawProxyProvidersResponse = parse_json(response).await?;
+    Ok(build_proxy_providers_view(raw))
+}
+
+pub async fn update_proxy_provider(core: &CoreManager, name: &str) -> Result<(), String> {
+    let endpoint = endpoint(core).await;
+    let url = path_url(&endpoint.base, "/providers/proxies", name, &[])?;
+    send_checked_with_timeout(
+        core.http_client.put(url),
+        &endpoint.secret,
+        PROVIDER_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+}
+
+pub async fn healthcheck_proxy_provider(core: &CoreManager, name: &str) -> Result<(), String> {
+    let endpoint = endpoint(core).await;
+    let mut url = path_url(&endpoint.base, "/providers/proxies", name, &["healthcheck"])?;
+    delay_query(&mut url, &endpoint.delay_test_url);
+    send_checked_with_timeout(
+        core.http_client.get(url),
+        &endpoint.secret,
+        PROVIDER_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+}
+
+pub async fn update_rule_provider(core: &CoreManager, name: &str) -> Result<(), String> {
+    let endpoint = endpoint(core).await;
+    let url = path_url(&endpoint.base, "/providers/rules", name, &[])?;
+    send_checked_with_timeout(
+        core.http_client.put(url),
+        &endpoint.secret,
+        PROVIDER_TIMEOUT,
+    )
+    .await
+    .map(|_| ())
+}
+
+pub async fn unfix_proxy_group(core: &CoreManager, group_name: &str) -> Result<(), String> {
+    let endpoint = endpoint(core).await;
+    let url = path_url(&endpoint.base, "/proxies", group_name, &[])?;
+    send_checked(core.http_client.delete(url), &endpoint.secret)
+        .await
+        .map(|_| ())
+}
+
+pub async fn flush_fakeip_cache(core: &CoreManager) -> Result<(), String> {
+    if !core.status().await.core_running {
+        return Err(t!("core.controller.coreNotRunning"));
+    }
+    let endpoint = endpoint(core).await;
+    let url = controller_url(&endpoint.base, "/cache/fakeip/flush")?;
+    send_checked(core.http_client.post(url), &endpoint.secret)
+        .await
+        .map(|_| ())
+}
+
+fn is_fake_ip_answer(runtime: &RuntimeDnsConfig, answers: &[DnsQueryAnswerView]) -> bool {
+    if runtime.enhanced_mode.as_deref() != Some("fake-ip") {
+        return false;
+    }
+    answers.iter().any(|ans| {
+        ans.data.trim().parse::<IpAddr>().ok().is_some_and(|ip| {
+            ip_in_cidr(ip, &runtime.fake_ip_range) || ip_in_cidr(ip, &runtime.fake_ip_range6)
+        })
+    })
+}
+
+pub async fn query_dns(
+    core: &CoreManager,
+    name: &str,
+    record_type: Option<&str>,
+) -> Result<DnsQueryResponseView, String> {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty()
+        || trimmed_name.len() > 253
+        || trimmed_name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(t!("core.controller.invalidDnsQueryName"));
+    }
+    let rtype = record_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("A")
+        .to_ascii_uppercase();
+    if !is_valid_dns_record_type(&rtype) {
+        return Err(t!("core.controller.invalidDnsRecordType", kind = rtype));
+    }
+    if !core.status().await.core_running {
+        return Err(t!("core.controller.coreNotRunning"));
+    }
+
+    let endpoint = endpoint(core).await;
+    let mut url = controller_url(&endpoint.base, "/dns/query")?;
+    url.query_pairs_mut()
+        .append_pair("name", trimmed_name)
+        .append_pair("type", &rtype);
+    let response = send_checked(core.http_client.get(url), &endpoint.secret).await?;
+    let raw: RawDnsQueryResponse = parse_json(response).await?;
+
+    let runtime_dns = tokio::fs::read_to_string(&core.paths.runtime_yaml)
+        .await
+        .map(|yaml| RuntimeDnsConfig::parse(&yaml))
+        .unwrap_or_default();
+    let answers: Vec<DnsQueryAnswerView> = raw
+        .answer
+        .unwrap_or_default()
+        .into_iter()
+        .map(|ans| DnsQueryAnswerView {
+            name: ans.name,
+            record_type: ans.record_type,
+            ttl: ans.ttl,
+            data: ans.data,
+        })
+        .collect();
+    let is_fake_ip = is_fake_ip_answer(&runtime_dns, &answers);
+
+    Ok(DnsQueryResponseView {
+        name: trimmed_name.to_string(),
+        record_type: rtype,
+        status: raw.status,
+        is_fake_ip,
+        answers,
+    })
 }
 
 pub async fn close_connection(core: &CoreManager, id: &str) -> Result<(), String> {
@@ -502,11 +833,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(url.path(), "/proxies/HK%2001%2Fedge%23frag/delay");
-        delay_query(&mut url);
+        delay_query(&mut url, DEFAULT_DELAY_TEST_URL);
         let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
         assert_eq!(
             query.get("url").map(String::as_str),
-            Some(DEFAULT_DELAY_URL)
+            Some(DEFAULT_DELAY_TEST_URL)
         );
         assert_eq!(
             query.get("timeout").map(String::as_str),
@@ -558,5 +889,241 @@ mod tests {
         let inline = providers.iter().find(|p| p.name == "inline").unwrap();
         assert_eq!(inline.behavior, "—");
         assert_eq!(inline.updated_at, None);
+    }
+
+    #[test]
+    fn builds_proxy_providers_view_and_filters_compatible() {
+        let raw: RawProxyProvidersResponse = serde_json::from_str(
+            r#"{
+                "providers": {
+                    "default": { "name": "default", "type": "Proxy", "vehicleType": "Compatible", "proxies": [{}] },
+                    "airport": {
+                        "name": "airport",
+                        "type": "Proxy",
+                        "vehicleType": "HTTP",
+                        "proxies": [{}, {}],
+                        "updatedAt": "2026-01-02T03:04:05Z",
+                        "subscriptionInfo": { "Upload": 100, "Download": 200, "Total": 1000, "Expire": 1790000000 }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let view = build_proxy_providers_view(raw);
+        assert_eq!(view.len(), 1);
+        assert_eq!(view[0].name, "airport");
+        assert_eq!(view[0].vehicle_type, "HTTP");
+        assert_eq!(view[0].proxy_count, 2);
+        assert_eq!(view[0].updated_at, Some(1_767_323_045_000));
+        let info = view[0].subscription_info.as_ref().unwrap();
+        assert_eq!(info.upload, 100);
+        assert_eq!(info.download, 200);
+        assert_eq!(info.total, 1000);
+        assert_eq!(info.expire, Some(1_790_000_000_000));
+    }
+
+    #[test]
+    fn detects_fake_ip_cidr_membership() {
+        assert!(ip_in_cidr("198.18.0.42".parse().unwrap(), "198.18.0.1/16"));
+        assert!(!ip_in_cidr("1.1.1.1".parse().unwrap(), "198.18.0.1/16"));
+        assert!(ip_in_cidr(
+            "fd7a:115c:a1e0::1".parse().unwrap(),
+            "fd7a:115c:a1e0::/48"
+        ));
+        assert!(!ip_in_cidr(
+            "2001:4860:4860::8888".parse().unwrap(),
+            "fd7a:115c:a1e0::/48"
+        ));
+
+        let fake_ip_cfg = RuntimeDnsConfig::parse(
+            "dns:\n  enable: true\n  enhanced-mode: fake-ip\n  fake-ip-range6: fc00::/18\n",
+        );
+        let redir_cfg = RuntimeDnsConfig::parse(
+            "dns:\n  enable: true\n  enhanced-mode: redir-host\n  fake-ip-range6: fc00::/18\n",
+        );
+        let v6_ans = vec![DnsQueryAnswerView {
+            name: "example.com.".into(),
+            record_type: 28,
+            ttl: 1,
+            data: "fc00::42".into(),
+        }];
+        assert!(is_fake_ip_answer(&fake_ip_cfg, &v6_ans));
+        assert!(!is_fake_ip_answer(&redir_cfg, &v6_ans));
+    }
+
+    #[tokio::test]
+    async fn delete_proxy_unfixes_url_test_group_on_bundled_mihomo() {
+        use std::path::PathBuf;
+        use std::process::{Command, Stdio};
+
+        let bin = crate::core::paths::discover_mihomo_binary(None).or_else(|| {
+            let candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("binaries")
+                .join(format!(
+                    "mihomo-{}-{}",
+                    std::env::consts::ARCH.replace("arm64", "aarch64"),
+                    match std::env::consts::OS {
+                        "macos" => "apple-darwin",
+                        "linux" => "unknown-linux-gnu",
+                        "windows" => "pc-windows-msvc.exe",
+                        other => other,
+                    }
+                ));
+            candidate.is_file().then_some(candidate)
+        });
+        let Some(bin) = bin else {
+            if std::env::var_os("REQUIRE_MIHOMO_TESTS").is_some() {
+                panic!("REQUIRE_MIHOMO_TESTS is set but no mihomo binary was found");
+            }
+            return;
+        };
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ctrl_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mixed_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mixed_port = mixed_listener.local_addr().unwrap().port();
+        drop(mixed_listener);
+
+        let dir = std::env::temp_dir().join(format!(
+            "vanta-unfix-contract-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.yaml");
+        let secret = "test-secret";
+        std::fs::write(
+            &cfg,
+            format!(
+                r#"mixed-port: {mixed_port}
+external-controller: 127.0.0.1:{ctrl_port}
+secret: {secret}
+mode: rule
+proxies: []
+proxy-groups:
+  - name: AUTO
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 600
+    proxies:
+      - DIRECT
+      - REJECT
+rules:
+  - MATCH,AUTO
+"#
+            ),
+        )
+        .unwrap();
+
+        let mut child = Command::new(&bin)
+            .arg("-d")
+            .arg(&dir)
+            .arg("-f")
+            .arg(&cfg)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let base = format!("http://127.0.0.1:{ctrl_port}");
+        let mut ready = false;
+        for _ in 0..30 {
+            if let Ok(Some(status)) = child.try_wait() {
+                let output = child.wait_with_output().unwrap();
+                panic!(
+                    "mihomo exited early ({status}): stdout={} stderr={}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            if client
+                .get(format!("{base}/proxies"))
+                .bearer_auth(secret)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(ready, "mihomo controller did not become ready");
+
+        let fix_resp = client
+            .put(format!("{base}/proxies/AUTO"))
+            .bearer_auth(secret)
+            .json(&serde_json::json!({ "name": "REJECT" }))
+            .send()
+            .await
+            .unwrap();
+        assert!(fix_resp.status().is_success());
+
+        let before: serde_json::Value = client
+            .get(format!("{base}/proxies/AUTO"))
+            .bearer_auth(secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(before.get("fixed").and_then(|v| v.as_str()), Some("REJECT"));
+
+        let unfix_resp = client
+            .delete(format!("{base}/proxies/AUTO"))
+            .bearer_auth(secret)
+            .send()
+            .await
+            .unwrap();
+        assert!(unfix_resp.status().is_success());
+
+        let after: serde_json::Value = client
+            .get(format!("{base}/proxies/AUTO"))
+            .bearer_auth(secret)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            after
+                .get("fixed")
+                .and_then(|v| v.as_str())
+                .is_none_or(str::is_empty),
+            "expected fixed to be cleared after DELETE /proxies/AUTO, got {after}"
+        );
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn node_delay_url_encodes_node_name_and_target_url() {
+        let url = node_delay_url(
+            "http://127.0.0.1:9090",
+            "🇭🇰 HK / 01",
+            "https://example.com/path?a=1&b=2",
+            5000,
+        )
+        .unwrap();
+        let as_str = url.as_str();
+        assert!(as_str.contains("/proxies/"));
+        assert!(as_str.contains("/delay?"));
+        let pairs: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            pairs.get("url").map(String::as_str),
+            Some("https://example.com/path?a=1&b=2")
+        );
+        assert_eq!(pairs.get("timeout").map(String::as_str), Some("5000"));
+        assert!(url.path().ends_with("/delay"));
+        assert!(url.path().contains("%2F"));
     }
 }

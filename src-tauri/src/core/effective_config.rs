@@ -7,7 +7,7 @@
 
 use crate::core::composer::ComposeOutput;
 use crate::core::config_engine::{build_rule_plan_from_composed, merge_config_yaml};
-use crate::core::models::{AppSettings, OverrideFileV2, RuleSource};
+use crate::core::models::{AppSettings, BypassEntry, OverrideFileV2, RuleSource};
 use crate::core::runtime_dns::{resolve_tun_dns_policy, RuntimeDnsConfig, TUN_DNS_POLICY_PROFILE};
 use crate::t;
 use serde::{Deserialize, Serialize};
@@ -144,6 +144,7 @@ pub struct EffectiveTunConfig {
     pub auto_route: bool,
     pub auto_detect_interface: bool,
     pub strict_route: bool,
+    pub route_exclude_address: Vec<String>,
     pub dns_mode: Option<String>,
     pub dns_hijack: Vec<String>,
 }
@@ -368,11 +369,62 @@ pub fn preview_full(
         "profile"
     };
 
+    let profile_or_builtin = |path: &[&str]| {
+        if get_path(profile_root.as_ref(), path).is_some() {
+            "profile"
+        } else {
+            "app_setting"
+        }
+    };
+    let has_bypass_cidr = settings.tun_enabled
+        && settings
+            .bypass_entries
+            .iter()
+            .any(|entry| matches!(entry, BypassEntry::Cidr(_)));
+    let has_bypass_domain = settings
+        .bypass_entries
+        .iter()
+        .any(|entry| matches!(entry, BypassEntry::DomainSuffix(_)));
+    let route_exclude_source = if has_bypass_cidr {
+        "app_setting"
+    } else {
+        "profile"
+    };
+    let fake_ip_filter_source = if has_bypass_domain {
+        "app_setting"
+    } else {
+        "profile"
+    };
+
     let specs: Vec<(&str, Vec<&str>, &str, bool)> = vec![
         ("mixed-port", vec!["mixed-port"], "app_setting", false),
         ("allow-lan", vec!["allow-lan"], "app_setting", false),
         ("mode", vec!["mode"], "app_setting", false),
         ("ipv6", vec!["ipv6"], "app_setting", false),
+        (
+            "tcp-concurrent",
+            vec!["tcp-concurrent"],
+            profile_or_builtin(&["tcp-concurrent"]),
+            false,
+        ),
+        (
+            "unified-delay",
+            vec!["unified-delay"],
+            profile_or_builtin(&["unified-delay"]),
+            false,
+        ),
+        (
+            "profile.store-selected",
+            vec!["profile", "store-selected"],
+            profile_or_builtin(&["profile", "store-selected"]),
+            false,
+        ),
+        (
+            "profile.store-fake-ip",
+            vec!["profile", "store-fake-ip"],
+            profile_or_builtin(&["profile", "store-fake-ip"]),
+            false,
+        ),
         ("log-level", vec!["log-level"], "app_setting", false),
         (
             "find-process-mode",
@@ -412,6 +464,12 @@ pub fn preview_full(
             tun_source,
             false,
         ),
+        (
+            "tun.route-exclude-address",
+            vec!["tun", "route-exclude-address"],
+            route_exclude_source,
+            false,
+        ),
         ("tun.dns-mode", vec!["tun", "dns-mode"], tun_source, false),
         (
             "tun.dns-hijack",
@@ -437,6 +495,12 @@ pub fn preview_full(
             "dns.nameserver",
             vec!["dns", "nameserver"],
             dns_source,
+            false,
+        ),
+        (
+            "dns.fake-ip-filter",
+            vec!["dns", "fake-ip-filter"],
+            fake_ip_filter_source,
             false,
         ),
     ];
@@ -488,6 +552,17 @@ pub fn preview_full(
         strict_route: get_path(Some(&runtime_root), &["tun", "strict-route"])
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        route_exclude_address: tun_map
+            .and_then(|tun| tun.get(Value::from("route-exclude-address")))
+            .and_then(Value::as_sequence)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
         dns_mode: get_path(Some(&runtime_root), &["tun", "dns-mode"])
             .and_then(Value::as_str)
             .map(str::to_string),
@@ -563,6 +638,7 @@ mod tests {
                     label: "P",
                     mode: CompositionSourceMode::Full,
                     raw_yaml: raw,
+                    dialer_proxy: None,
                 }],
                 &ComposeOptions::default(),
             )
@@ -780,5 +856,44 @@ rules:
         assert_eq!(preview.dns_policy, "profile");
         assert!(!preview.policy_overridden);
         assert_eq!(preview.nameservers, vec!["192.168.1.1"]);
+    }
+
+    #[test]
+    fn full_preview_attributes_builtin_and_bypass_sources_accurately() {
+        let settings = AppSettings {
+            tun_enabled: true,
+            bypass_entries: vec![BypassEntry::Cidr("100.64.0.0/10".into())],
+            ..AppSettings::default()
+        };
+        let raw = r#"
+tcp-concurrent: false
+profile:
+  store-selected: false
+dns:
+  enable: true
+  fake-ip-filter:
+    - "+.lan"
+rules:
+  - MATCH,DIRECT
+"#;
+        let preview = preview_full(
+            raw_composed(Some(raw)).as_ref(),
+            &settings,
+            &OverrideFileV2::default(),
+        )
+        .unwrap();
+        let source_of = |key: &str| {
+            preview
+                .fields
+                .iter()
+                .find(|field| field.key == key)
+                .map(|field| field.source.as_str())
+        };
+        assert_eq!(source_of("tcp-concurrent"), Some("profile"));
+        assert_eq!(source_of("unified-delay"), Some("app_setting"));
+        assert_eq!(source_of("profile.store-selected"), Some("profile"));
+        assert_eq!(source_of("profile.store-fake-ip"), Some("app_setting"));
+        assert_eq!(source_of("tun.route-exclude-address"), Some("app_setting"));
+        assert_eq!(source_of("dns.fake-ip-filter"), Some("profile"));
     }
 }

@@ -1,8 +1,20 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { ListGroup, ListRow, SectionLabel, SegmentedControl, Switch } from "@/components/ui";
+import { ProxyToolkitDrawer } from "@/components/network/ProxyToolkitDrawer";
+import {
+  Button,
+  Icon,
+  ListGroup,
+  ListRow,
+  SectionLabel,
+  SegmentedControl,
+  Switch,
+} from "@/components/ui";
 import { SystemProxySwitch } from "@/components/systemProxy/SystemProxySwitch";
+import { buildProxyEnvSnippet } from "@/lib/proxyEnvTemplates";
 import { PROXY_MODE_OPTIONS } from "@/lib/proxyModes";
+import { showErrorToast } from "@/lib/toast";
 import { useAppStore } from "@/stores/useAppStore";
 import { MihomoCoreControl } from "./MihomoCoreControl";
 import { ServiceModeControl } from "./ServiceModeControl";
@@ -41,6 +53,18 @@ export function DashboardControls() {
   const toggleTun = useAppStore((s) => s.toggleTun);
   const serviceBusy = useAppStore((s) => s.serviceBusy);
   const serviceInstalled = useAppStore((s) => s.serviceInstalled);
+  const mixedPort = useAppStore((s) => s.mixedPort);
+  const pushToast = useAppStore((s) => s.pushToast);
+  const [toolkitOpen, setToolkitOpen] = useState(false);
+
+  const handleQuickCopyEnv = async () => {
+    try {
+      await navigator.clipboard.writeText(buildProxyEnvSnippet("sh", "127.0.0.1", mixedPort));
+      pushToast({ title: t("toolkit.copied"), variant: "success" });
+    } catch (err) {
+      showErrorToast(pushToast, t("toolkit.copyFailed"), err);
+    }
+  };
   const proxyModeOptions = PROXY_MODE_OPTIONS.map((option) => ({
     ...option,
     label: t(PROXY_MODE_LABEL_KEYS[option.id]),
@@ -85,7 +109,18 @@ export function DashboardControls() {
         <ServiceModeControl />
 
         <MihomoCoreControl />
+
+        <ControlRow label={t("toolkit.dashboardRow.label")}>
+          <Button size="sm" variant="ghost" onClick={() => void handleQuickCopyEnv()}>
+            <Icon icon={Copy} />
+            {t("toolkit.dashboardRow.quickCopy")}
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => setToolkitOpen(true)}>
+            {t("toolkit.dashboardRow.open")}
+          </Button>
+        </ControlRow>
       </ListGroup>
+      <ProxyToolkitDrawer open={toolkitOpen} onClose={() => setToolkitOpen(false)} />
     </section>
   );
 }

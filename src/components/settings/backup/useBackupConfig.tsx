@@ -305,6 +305,7 @@ export function useBackupConfig(t: TFunction) {
     changeAutoBackup,
     changeIntervalHours,
     changeKeepSnapshots,
+    persistGlobal,
     handleBackupNow,
     backupChannel,
     applyLatestConfig,

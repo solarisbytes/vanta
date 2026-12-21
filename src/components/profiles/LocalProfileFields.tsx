@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { FileUp } from "lucide-react";
 import { FileButton, FormField, Icon, Input, Textarea } from "@/components/ui";
+import { MAX_PROFILE_BYTES } from "@/lib/defaults";
 
 export function LocalProfileFields({
   name,
@@ -22,6 +23,10 @@ export function LocalProfileFields({
   const { t } = useTranslation();
   const handleFileChange = async (file: File | undefined) => {
     if (!file) return;
+    if (file.size > MAX_PROFILE_BYTES) {
+      onError(t("profiles.errors.fileTooLarge"));
+      return;
+    }
     try {
       const text = await file.text();
       onYamlChange(text);

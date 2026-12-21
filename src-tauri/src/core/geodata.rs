@@ -23,6 +23,136 @@ pub const DEFAULT_GEODATA_BASE_URL: &str =
 
 /// Reject truncated payloads / HTML error pages before they overwrite a working database.
 const MIN_DATABASE_BYTES: u64 = 512 * 1024;
+/// Upper bound for offline local GeoData imports.
+pub const MAX_LOCAL_GEODATA_BYTES: u64 = 128 * 1024 * 1024;
+
+pub struct LocalGeodataSwap {
+    target: PathBuf,
+    prev: PathBuf,
+    had_prev: bool,
+}
+
+impl LocalGeodataSwap {
+    pub fn commit(self) {
+        let _ = fs::remove_file(&self.prev);
+    }
+
+    pub fn rollback(self) {
+        if self.had_prev && self.prev.exists() {
+            // Remove the replacement first: `rename` cannot overwrite an existing
+            // destination on Windows, which would leave the new DB active after a
+            // failed validation/reload while reporting an error to the user.
+            let _ = fs::remove_file(&self.target);
+            let _ = fs::rename(&self.prev, &self.target);
+        } else {
+            let _ = fs::remove_file(&self.target);
+        }
+    }
+}
+
+/// Validate and atomically swap a user-selected local Geo database into `dest_dir`,
+/// keeping the previous file as `<name>.prev` so callers can roll back on reload failure.
+pub fn stage_local_geodata(
+    dest_dir: &Path,
+    file_name: &str,
+    source_path: &Path,
+) -> Result<LocalGeodataSwap, String> {
+    let Some(canonical_name) = GEODATA_FILES
+        .iter()
+        .copied()
+        .find(|name| *name == file_name)
+    else {
+        return Err(t!("geodata.invalidLocalFileName", name = file_name));
+    };
+    let meta = fs::symlink_metadata(source_path).map_err(|e| {
+        t!(
+            "geodata.readLocalSourceFailed",
+            name = canonical_name,
+            e = e
+        )
+    })?;
+    if !meta.is_file() {
+        return Err(t!(
+            "geodata.localSourceNotRegularFile",
+            name = canonical_name
+        ));
+    }
+    if meta.len() == 0 {
+        return Err(t!("geodata.localSourceEmpty", name = canonical_name));
+    }
+    if meta.len() > MAX_LOCAL_GEODATA_BYTES {
+        return Err(t!("geodata.fileTooLarge", name = canonical_name));
+    }
+
+    fs::create_dir_all(dest_dir).map_err(|e| t!("geodata.createDataDirFailed", e = e))?;
+    let target = dest_dir.join(canonical_name);
+    let prev = dest_dir.join(format!("{canonical_name}.prev"));
+    let temp = dest_dir.join(format!(
+        ".{canonical_name}.local.{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+
+    let copy_res = (|| -> Result<(), String> {
+        use std::io::Read;
+        let mut src = fs::File::open(source_path).map_err(|e| {
+            t!(
+                "geodata.readLocalSourceFailed",
+                name = canonical_name,
+                e = e
+            )
+        })?;
+        let mut dst = fs::File::create(&temp)
+            .map_err(|e| t!("geodata.writeFileFailed", name = canonical_name, e = e))?;
+        let copied = std::io::copy(
+            &mut src.by_ref().take(MAX_LOCAL_GEODATA_BYTES + 1),
+            &mut dst,
+        )
+        .map_err(|e| t!("geodata.writeFileFailed", name = canonical_name, e = e))?;
+        if copied == 0 {
+            return Err(t!("geodata.localSourceEmpty", name = canonical_name));
+        }
+        if copied > MAX_LOCAL_GEODATA_BYTES {
+            return Err(t!("geodata.fileTooLarge", name = canonical_name));
+        }
+        dst.sync_all()
+            .map_err(|e| t!("geodata.writeFileFailed", name = canonical_name, e = e))?;
+        Ok(())
+    })();
+    if let Err(err) = copy_res {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+
+    let had_prev = target.exists();
+    if had_prev {
+        let _ = fs::remove_file(&prev);
+        if let Err(err) = fs::rename(&target, &prev) {
+            let _ = fs::remove_file(&temp);
+            return Err(t!(
+                "geodata.replaceFileFailed",
+                name = canonical_name,
+                e = err
+            ));
+        }
+    }
+    if let Err(err) = fs::rename(&temp, &target) {
+        let _ = fs::remove_file(&temp);
+        if had_prev && prev.exists() {
+            let _ = fs::rename(&prev, &target);
+        }
+        return Err(t!(
+            "geodata.replaceFileFailed",
+            name = canonical_name,
+            e = err
+        ));
+    }
+
+    Ok(LocalGeodataSwap {
+        target,
+        prev,
+        had_prev,
+    })
+}
 
 fn rule_has(rule: &str, prefixes: &[&str], tokens: &[&str]) -> bool {
     let normalized = rule
@@ -548,6 +678,52 @@ mod tests {
     }
 
     #[test]
+    fn stage_local_geodata_validates_swaps_and_rolls_back() {
+        let dest = temp_dir("local-dest");
+        let src_dir = temp_dir("local-src");
+
+        // Reject unknown filename
+        let unknown = src_dir.join("evil.dat");
+        write(&unknown, "data");
+        assert!(stage_local_geodata(&dest, "evil.dat", &unknown).is_err());
+
+        // Reject empty file
+        let empty = src_dir.join("empty.dat");
+        write(&empty, "");
+        assert!(stage_local_geodata(&dest, GEOSITE_FILE, &empty).is_err());
+
+        // Reject directory
+        assert!(stage_local_geodata(&dest, GEOSITE_FILE, &src_dir).is_err());
+
+        // Reject symlink
+        #[cfg(unix)]
+        {
+            let link = src_dir.join("link.dat");
+            std::os::unix::fs::symlink(&unknown, &link).unwrap();
+            assert!(stage_local_geodata(&dest, GEOSITE_FILE, &link).is_err());
+        }
+
+        // Swap + rollback restores original bytes
+        let existing = dest.join(GEOSITE_FILE);
+        write(&existing, "old-content");
+        let replacement = src_dir.join("new-geosite.dat");
+        write(&replacement, "new-content");
+        let swap = stage_local_geodata(&dest, GEOSITE_FILE, &replacement).unwrap();
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "new-content");
+        swap.rollback();
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "old-content");
+
+        // Swap + commit removes .prev
+        let swap = stage_local_geodata(&dest, GEOSITE_FILE, &replacement).unwrap();
+        swap.commit();
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "new-content");
+        assert!(!dest.join(format!("{GEOSITE_FILE}.prev")).exists());
+
+        let _ = fs::remove_dir_all(&dest);
+        let _ = fs::remove_dir_all(&src_dir);
+    }
+
+    #[test]
     fn detects_asn_rules_and_requirements() {
         let asn_yaml = "rules:\n  - IP-ASN,4134,DIRECT\n  - MATCH,PROXY\n";
         assert!(references_asn(asn_yaml));
@@ -697,6 +873,29 @@ rules:
                 .is_none(),
             "empty nameserver-policy must be removed, got:\n{stripped}"
         );
+    }
+
+    #[test]
+    fn strips_geosite_fake_ip_filter_while_keeping_bypass_suffixes() {
+        let yaml = r#"
+dns:
+  enable: true
+  fake-ip-filter:
+    - "geosite:cn"
+    - "+.ts.net"
+rules:
+  - MATCH,DIRECT
+"#;
+        let stripped =
+            strip_missing_geodata_references(yaml, &[GEOSITE_FILE]).expect("strip succeeds");
+        let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&stripped).unwrap();
+        let filters: Vec<&str> = parsed["dns"]["fake-ip-filter"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(serde_yaml_ng::Value::as_str)
+            .collect();
+        assert_eq!(filters, vec!["+.ts.net"]);
     }
 
     #[test]

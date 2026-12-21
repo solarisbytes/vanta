@@ -62,6 +62,9 @@ function useEffectiveConfigPreview() {
   const leakProtectionStrict = useAppStore((s) => s.leakProtectionStrict);
   const tunDnsPolicy = useAppStore((s) => s.tunDnsPolicy);
   const tunDnsNameservers = useAppStore((s) => s.tunDnsNameservers);
+  const tunStack = useAppStore((s) => s.tunStack);
+  const tunStrictRoute = useAppStore((s) => s.tunStrictRoute);
+  const bypassEntries = useAppStore((s) => s.bypassEntries);
   const controllerPort = useAppStore((s) => s.controllerPort);
   const activeProfileId = useAppStore((s) => s.activeProfileId);
   const composition = useAppStore((s) => s.composition);
@@ -106,6 +109,9 @@ function useEffectiveConfigPreview() {
     leakProtectionStrict,
     tunDnsPolicy,
     tunDnsNameservers,
+    tunStack,
+    tunStrictRoute,
+    bypassEntries,
     controllerPort,
     activeProfileId,
     composition,
@@ -203,7 +209,12 @@ export function EffectiveConfigSection() {
 
 // Only these fields are rendered as lists by the Rust side; other values may
 // legitimately contain ", " and must stay on a single line.
-const LIST_FIELD_KEYS = new Set(["dns.nameserver", "tun.dns-hijack"]);
+const LIST_FIELD_KEYS = new Set([
+  "dns.nameserver",
+  "dns.fake-ip-filter",
+  "tun.dns-hijack",
+  "tun.route-exclude-address",
+]);
 
 /**
  * Renders a config field value. List values (joined by ", " from the Rust

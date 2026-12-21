@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Search } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
@@ -10,7 +10,7 @@ import {
   RightDrawer,
   Table,
 } from "@/components/ui";
-import { parseKeyValuePairs, parseLogDetails } from "@/lib/logDetail";
+import { parseKeyValuePairs, parseLogDetails, type LogDetails } from "@/lib/logDetail";
 import { showErrorToast } from "@/lib/toast";
 import { useAppStore } from "@/stores/useAppStore";
 import type { LogEntry } from "@/types/vanta";
@@ -24,6 +24,12 @@ function DetailField({ label, children }: { label: string; children: ReactNode }
   );
 }
 
+function diagnosticTargetFor(parsed: LogDetails | null): string {
+  if (!parsed) return "";
+  if (parsed.kind === "dns") return parsed.domain;
+  return parsed.destination.replace(/:\d+$/, "");
+}
+
 export function LogDetailDrawer({
   entry,
   onClose,
@@ -33,6 +39,7 @@ export function LogDetailDrawer({
 }) {
   const { t } = useTranslation();
   const pushToast = useAppStore((s) => s.pushToast);
+  const openTargetDiagnostics = useAppStore((s) => s.openTargetDiagnostics);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -58,6 +65,7 @@ export function LogDetailDrawer({
 
   const parsed = entry ? parseLogDetails(entry.payload) : null;
   const pairs = entry ? parseKeyValuePairs(entry.payload) : [];
+  const diagnosticTarget = diagnosticTargetFor(parsed);
 
   return (
     <RightDrawer
@@ -69,10 +77,22 @@ export function LogDetailDrawer({
       className="max-w-md"
       footer={
         entry ? (
-          <Button size="sm" variant="secondary" onClick={() => void handleCopy()}>
-            <Icon icon={copied ? Check : Copy} />
-            {copied ? t("logs.detail.copied") : t("logs.detail.copy")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="secondary" onClick={() => void handleCopy()}>
+              <Icon icon={copied ? Check : Copy} />
+              {copied ? t("logs.detail.copied") : t("logs.detail.copy")}
+            </Button>
+            {diagnosticTarget && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => openTargetDiagnostics(diagnosticTarget, null)}
+              >
+                <Icon icon={Search} />
+                {t("targetDiagnostics.diagnoseTarget")}
+              </Button>
+            )}
+          </div>
         ) : undefined
       }
     >

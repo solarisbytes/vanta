@@ -1,6 +1,6 @@
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 use crate::t;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -8,17 +8,45 @@ use std::path::Path;
 /// Keep in sync with `SERVICE_VERSION` in `src/bin/vanta-service.rs`.
 pub const SERVICE_PROTOCOL_VERSION: &str = "0.5.3";
 
+/// True when privileged TUN service mode is supported on this platform and the
+/// required OS facilities are actually available at runtime.
+pub fn is_supported() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::OnceLock;
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        *SUPPORTED.get_or_init(linux::probe_tun_support)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        false
+    }
+}
+
 /// Root-owned copy of the Mihomo core used by the privileged service.
 /// The service never executes binaries from user-writable directories.
 #[cfg(target_os = "macos")]
 pub const INSTALLED_CORE_DIR: &str = "/Library/Application Support/Vanta/bin";
+#[cfg(target_os = "macos")]
+pub const INSTALLED_CORE_PATH: &str = "/Library/Application Support/Vanta/bin/mihomo";
+
+#[cfg(target_os = "linux")]
+pub const INSTALLED_CORE_DIR: &str = "/var/lib/vanta/bin";
+#[cfg(target_os = "linux")]
+pub const INSTALLED_CORE_PATH: &str = "/var/lib/vanta/bin/mihomo";
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub const INSTALLED_CORE_PATH: &str = "/Library/Application Support/Vanta/bin/mihomo";
 
 pub fn installed_core_path() -> std::path::PathBuf {
     std::path::PathBuf::from(INSTALLED_CORE_PATH)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServiceResponse {
@@ -572,7 +600,11 @@ pub fn is_service_installed() -> bool {
     {
         macos::is_service_installed()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::is_service_installed()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         false
     }
@@ -583,7 +615,11 @@ pub fn probe() -> (bool, bool, Option<String>) {
     {
         macos::probe()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::probe()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         (false, false, None)
     }
@@ -604,7 +640,11 @@ pub fn service_start_mihomo(
     {
         macos::service_start_mihomo(bin_path, config_dir, config_path, log_retention_days)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::service_start_mihomo(bin_path, config_dir, config_path, log_retention_days)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (bin_path, config_dir, config_path, log_retention_days);
         Err(t!("service.host.serviceModeNotImplemented"))
@@ -616,7 +656,11 @@ pub fn service_stop_mihomo() -> Result<(), String> {
     {
         macos::service_stop_mihomo()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::service_stop_mihomo()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Ok(())
     }
@@ -627,7 +671,11 @@ pub fn replace_installed_core(src_core: &Path, expected_sha: &str) -> Result<(),
     {
         macos::replace_installed_core(src_core, expected_sha)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::replace_installed_core(src_core, expected_sha)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (src_core, expected_sha);
         Err(t!("service.host.serviceModeNotImplemented"))
@@ -639,7 +687,11 @@ pub fn rollback_installed_core() -> Result<(), String> {
     {
         macos::rollback_installed_core()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::rollback_installed_core()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Ok(())
     }
@@ -653,7 +705,11 @@ pub fn install_service(
     {
         macos::install_service(app_data_dir, trusted_binary_sha)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::install_service(app_data_dir, trusted_binary_sha)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         let _ = (app_data_dir, trusted_binary_sha);
         Err(t!("service.host.serviceModeInstallUnsupported"))
@@ -665,9 +721,495 @@ pub fn uninstall_service() -> Result<(), String> {
     {
         macos::uninstall_service()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::uninstall_service()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Err(t!("service.host.serviceModeUninstallUnsupported"))
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+mod linux_helpers {
+    use crate::t;
+    use std::path::Path;
+
+    pub const INSTALL_DIR: &str = "/var/lib/vanta";
+    pub const INSTALLED_CORE_DIR: &str = "/var/lib/vanta/bin";
+    pub const INSTALLED_CORE_PATH: &str = "/var/lib/vanta/bin/mihomo";
+    pub const INSTALL_BIN_PATH: &str = "/var/lib/vanta/vanta-service";
+    pub const SOCKET_PATH: &str = "/var/lib/vanta/service.sock";
+    pub const POLICY_PATH: &str = "/var/lib/vanta/service-policy.json";
+    pub const UNIT_NAME: &str = "vanta-service.service";
+    pub const UNIT_PATH: &str = "/etc/systemd/system/vanta-service.service";
+
+    pub fn shell_quote(value: &str) -> String {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+
+    fn is_executable_file(path: &Path) -> bool {
+        if !path.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(path)
+                .map(|meta| meta.permissions().mode() & 0o111 != 0)
+                .unwrap_or(false)
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    }
+
+    fn command_in_path(name: &str, path_var: Option<&std::ffi::OsStr>) -> bool {
+        let Some(path_var) = path_var else {
+            return false;
+        };
+        std::env::split_paths(path_var).any(|dir| is_executable_file(&dir.join(name)))
+    }
+
+    /// Runtime capability probe for Linux TUN service mode: kernel TUN device,
+    /// booted systemd, and the privileged/system service tooling must exist.
+    pub fn tun_environment_ready(
+        tun_device: &Path,
+        systemd_marker: &Path,
+        path_var: Option<&std::ffi::OsStr>,
+    ) -> bool {
+        tun_device.exists()
+            && systemd_marker.exists()
+            && command_in_path("systemctl", path_var)
+            && command_in_path("pkexec", path_var)
+    }
+
+    pub fn hash_guard(dest: &str, expected: &str, label: &str) -> String {
+        let failure = shell_quote(&t!("service.daemon.integrityCheckFailed", label = label));
+        format!(
+            "{{ [ \"$(sha256sum '{dest}' | awk '{{print $1}}')\" = '{expected}' ] || \
+             {{ rm -f '{dest}'; echo {failure} >&2; exit 1; }}; }}"
+        )
+    }
+
+    pub fn render_systemd_unit(service_bin: &str) -> String {
+        format!(
+            "[Unit]\n\
+Description=Vanta Privileged Mihomo Service\n\
+After=network.target\n\
+\n\
+[Service]\n\
+Type=simple\n\
+ExecStart={service_bin}\n\
+Restart=on-failure\n\
+RestartSec=2\n\
+\n\
+[Install]\n\
+WantedBy=multi-user.target\n"
+        )
+    }
+
+    pub fn build_linux_install_script(
+        src_bin: &Path,
+        bin_hash: &str,
+        src_core: &Path,
+        core_hash: &str,
+        policy_json: &str,
+    ) -> String {
+        let src_q = shell_quote(&src_bin.to_string_lossy());
+        let core_q = shell_quote(&src_core.to_string_lossy());
+        let policy_q = shell_quote(policy_json);
+        let unit_q = shell_quote(&render_systemd_unit(INSTALL_BIN_PATH));
+        let bin_guard = hash_guard(INSTALL_BIN_PATH, bin_hash, "vanta-service");
+        let core_guard = hash_guard(
+            INSTALLED_CORE_PATH,
+            core_hash,
+            &t!("service.host.coreLabel"),
+        );
+        format!(
+            "(systemctl stop {UNIT_NAME} 2>/dev/null || true) && \
+             install -d -m 0755 -o root -g root '{INSTALL_DIR}' '{INSTALLED_CORE_DIR}' && \
+             rm -f '{INSTALL_BIN_PATH}' '{SOCKET_PATH}' '{POLICY_PATH}' && \
+             install -m 0755 -o root -g root {src_q} '{INSTALL_BIN_PATH}' && {bin_guard} && \
+             install -m 0755 -o root -g root {core_q} '{INSTALLED_CORE_PATH}' && {core_guard} && \
+             printf '%s' {policy_q} > '{POLICY_PATH}' && \
+             chown root:root '{POLICY_PATH}' && chmod 644 '{POLICY_PATH}' && \
+             printf '%s' {unit_q} > '{UNIT_PATH}' && \
+             chown root:root '{UNIT_PATH}' && chmod 644 '{UNIT_PATH}' && \
+             systemctl daemon-reload && \
+             systemctl enable --now {UNIT_NAME}"
+        )
+    }
+
+    pub fn build_linux_uninstall_script() -> String {
+        format!(
+            "(systemctl disable --now {UNIT_NAME} 2>/dev/null || true) && \
+             rm -f '{UNIT_PATH}' && \
+             systemctl daemon-reload && \
+             rm -rf '{INSTALL_DIR}'"
+        )
+    }
+
+    pub fn build_linux_replace_core_script(src_core: &Path, expected_sha: &str) -> String {
+        let src_q = shell_quote(&src_core.to_string_lossy());
+        let tmp = format!("{INSTALLED_CORE_PATH}.new");
+        let tmp_q = shell_quote(&tmp);
+        let core_guard = hash_guard(&tmp, expected_sha, &t!("service.host.coreLabel"));
+        format!(
+            "install -d -m 0755 -o root -g root '{INSTALLED_CORE_DIR}' && \
+             rm -f {tmp_q} && cp {src_q} {tmp_q} && {core_guard} && \
+             chown root:root {tmp_q} && chmod 755 {tmp_q} && \
+             (cp -p '{INSTALLED_CORE_PATH}' '{INSTALLED_CORE_PATH}.prev' 2>/dev/null || true) && \
+             mv -f {tmp_q} '{INSTALLED_CORE_PATH}'"
+        )
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub fn build_linux_rollback_core_script() -> String {
+        format!(
+            "mv -f '{INSTALLED_CORE_PATH}.prev' '{INSTALLED_CORE_PATH}' && \
+             chown root:root '{INSTALLED_CORE_PATH}' && \
+             chmod 755 '{INSTALLED_CORE_PATH}'"
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::fs;
+
+        #[test]
+        fn runtime_probe_requires_tun_systemd_and_privileged_tools() {
+            let dir = std::env::temp_dir().join(format!(
+                "vanta-service-probe-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            let bin_dir = dir.join("bin");
+            fs::create_dir_all(&bin_dir).unwrap();
+            let tun = dir.join("tun");
+            let systemd = dir.join("systemd");
+            fs::write(&tun, b"").unwrap();
+            fs::write(&systemd, b"").unwrap();
+            for tool in ["systemctl", "pkexec"] {
+                let path = bin_dir.join(tool);
+                fs::write(&path, b"#!/bin/sh\n").unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+                }
+            }
+            let path_var = std::ffi::OsString::from(bin_dir.as_os_str());
+            assert!(tun_environment_ready(&tun, &systemd, Some(&path_var)));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(bin_dir.join("pkexec"), fs::Permissions::from_mode(0o644))
+                    .unwrap();
+                assert!(!tun_environment_ready(&tun, &systemd, Some(&path_var)));
+            }
+            assert!(!tun_environment_ready(
+                &dir.join("missing-tun"),
+                &systemd,
+                Some(&path_var)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn renders_systemd_unit_with_restart_policy() {
+            let unit = render_systemd_unit(INSTALL_BIN_PATH);
+            assert!(unit.contains("[Unit]"));
+            assert!(unit.contains("[Service]"));
+            assert!(unit.contains(&format!("ExecStart={INSTALL_BIN_PATH}")));
+            assert!(unit.contains("Restart=on-failure"));
+            assert!(unit.contains("WantedBy=multi-user.target"));
+        }
+
+        #[test]
+        fn linux_install_script_verifies_hashes_and_uses_root_ownership() {
+            let script = build_linux_install_script(
+                Path::new("/tmp/it's vanta-service"),
+                "aaa111",
+                Path::new("/tmp/mihomo"),
+                "bbb222",
+                r#"{"ownerUid":1000}"#,
+            );
+            assert!(script.contains("'/tmp/it'\\''s vanta-service'"));
+            assert!(script.contains("sha256sum"));
+            assert!(script.contains("aaa111"));
+            assert!(script.contains("bbb222"));
+            assert!(script.contains("-o root -g root"));
+            assert!(script.contains("systemctl enable --now vanta-service.service"));
+            assert!(!script.contains("setcap"));
+        }
+
+        #[test]
+        fn linux_replace_and_uninstall_scripts_are_atomic_and_clean() {
+            let replace = build_linux_replace_core_script(Path::new("/tmp/new-mihomo"), "ccc333");
+            assert!(replace.contains(&format!("{INSTALLED_CORE_PATH}.new")));
+            assert!(replace.contains(&format!("{INSTALLED_CORE_PATH}.prev")));
+            assert!(replace.contains("ccc333"));
+            assert!(replace.contains(&format!(
+                "mv -f '{INSTALLED_CORE_PATH}.new' '{INSTALLED_CORE_PATH}'"
+            )));
+            assert!(!replace.contains("systemctl"));
+
+            let uninstall = build_linux_uninstall_script();
+            assert!(uninstall.contains("systemctl disable --now vanta-service.service"));
+            assert!(uninstall.contains(&format!("rm -f '{UNIT_PATH}'")));
+            assert!(uninstall.contains(&format!("rm -rf '{INSTALL_DIR}'")));
+
+            let rollback = build_linux_rollback_core_script();
+            assert!(rollback.contains(&format!(
+                "mv -f '{INSTALLED_CORE_PATH}.prev' '{INSTALLED_CORE_PATH}'"
+            )));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::linux_helpers::{
+        build_linux_install_script, build_linux_replace_core_script,
+        build_linux_rollback_core_script, build_linux_uninstall_script, INSTALLED_CORE_DIR,
+        INSTALLED_CORE_PATH, INSTALL_BIN_PATH, POLICY_PATH, SOCKET_PATH, UNIT_PATH,
+    };
+    use super::ServiceResponse;
+    use crate::t;
+    use std::fs;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixStream;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    pub fn probe_tun_support() -> bool {
+        super::linux_helpers::tun_environment_ready(
+            Path::new("/dev/net/tun"),
+            Path::new("/run/systemd/system"),
+            std::env::var_os("PATH").as_deref(),
+        )
+    }
+
+    pub fn is_service_installed() -> bool {
+        Path::new(UNIT_PATH).is_file()
+            && Path::new(INSTALL_BIN_PATH).is_file()
+            && Path::new(POLICY_PATH).is_file()
+    }
+
+    pub fn send_request(payload: &serde_json::Value) -> Result<ServiceResponse, String> {
+        let mut payload = payload.clone();
+        if let Some(object) = payload.as_object_mut() {
+            object.insert(
+                "language".to_string(),
+                serde_json::Value::String(crate::core::i18n::language().code().to_string()),
+            );
+        }
+        let mut stream = UnixStream::connect(SOCKET_PATH)
+            .map_err(|e| t!("service.host.connectServiceFailed", e = e))?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        let body = serde_json::to_string(&payload)
+            .map_err(|e| t!("service.host.serializeServiceRequestFailed", e = e))?;
+        writeln!(stream, "{body}")
+            .map_err(|e| t!("service.host.sendServiceRequestFailed", e = e))?;
+        stream
+            .flush()
+            .map_err(|e| t!("service.host.flushServiceRequestFailed", e = e))?;
+        let mut line = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut line)
+            .map_err(|e| t!("service.host.readServiceResponseFailed", e = e))?;
+        serde_json::from_str::<ServiceResponse>(line.trim())
+            .map_err(|e| t!("service.host.parseServiceResponseFailed", e = e))
+    }
+
+    pub fn probe() -> (bool, bool, Option<String>) {
+        match send_request(&serde_json::json!({ "cmd": "status" })) {
+            Ok(resp) => (
+                resp.ok,
+                resp.ok && resp.running,
+                resp.ok.then_some(resp.version),
+            ),
+            Err(_) => (false, false, None),
+        }
+    }
+
+    pub fn service_start_mihomo(
+        bin_path: &Path,
+        config_dir: &Path,
+        config_path: &Path,
+        log_retention_days: u32,
+    ) -> Result<u32, String> {
+        let response = send_request(&serde_json::json!({
+            "cmd": "start",
+            "binPath": bin_path.to_string_lossy(),
+            "configDir": config_dir.to_string_lossy(),
+            "configPath": config_path.to_string_lossy(),
+            "logRetentionDays": log_retention_days,
+        }))?;
+        if response.ok {
+            Ok(response.pid.unwrap_or(0))
+        } else {
+            Err(response
+                .error
+                .unwrap_or_else(|| t!("service.host.serviceStartMihomoFailed")))
+        }
+    }
+
+    pub fn service_stop_mihomo() -> Result<(), String> {
+        if !Path::new(SOCKET_PATH).exists() {
+            return Ok(());
+        }
+        let response = send_request(&serde_json::json!({ "cmd": "stop" }))?;
+        if response.ok {
+            Ok(())
+        } else {
+            Err(response
+                .error
+                .unwrap_or_else(|| t!("service.host.serviceStopMihomoFailed")))
+        }
+    }
+
+    fn run_pkexec_shell(script: &str) -> Result<(), String> {
+        let output = Command::new("pkexec")
+            .args(["/bin/sh", "-c", script])
+            .output()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    t!("service.host.pkexecMissing")
+                } else {
+                    t!("service.host.linuxAuthPromptFailed", e = e)
+                }
+            })?;
+        if output.status.success() {
+            return Ok(());
+        }
+        // polkit exits 126 when the user dismisses/cancels authentication.
+        if output.status.code() == Some(126) {
+            return Err(t!("service.host.adminAuthorizationCancelled"));
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(if stderr.is_empty() {
+            t!("service.host.adminAuthorizationFailed")
+        } else {
+            stderr
+        })
+    }
+
+    fn ensure_not_group_world_writable(path: &Path) -> Result<(), String> {
+        let meta =
+            fs::metadata(path).map_err(|e| t!("service.host.readCoreMetadataFailed", e = e))?;
+        if meta.permissions().mode() & 0o022 != 0 {
+            return Err(t!("service.host.refuseWritableCore"));
+        }
+        Ok(())
+    }
+
+    fn discover_service_binary() -> Result<PathBuf, String> {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let sibling = dir.join("vanta-service");
+                if sibling.is_file() {
+                    return Ok(sibling);
+                }
+            }
+        }
+        #[cfg(debug_assertions)]
+        {
+            let fallback =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/vanta-service");
+            if fallback.is_file() {
+                return Ok(fallback);
+            }
+        }
+        Err(t!("service.host.vantaServiceBinaryMissing"))
+    }
+
+    fn resolve_verified_service_core(
+        app_data_dir: &Path,
+        trusted_binary_sha: Option<&str>,
+    ) -> Result<(PathBuf, String), String> {
+        let managed = app_data_dir
+            .join("bin")
+            .join(crate::core::paths::sidecar_binary_name());
+        if managed.is_file() {
+            if let Some(expected) = trusted_binary_sha {
+                let actual = crate::core::core_updater::sha256_file_hex(&managed)?;
+                if !actual.eq_ignore_ascii_case(expected) {
+                    return Err(t!("service.host.serviceCoreNotSigned"));
+                }
+                ensure_not_group_world_writable(&managed)?;
+                return Ok((managed, actual));
+            }
+        }
+        let bundled = crate::core::paths::discover_bundled_mihomo_binary()
+            .ok_or_else(|| t!("service.host.noTrustedCoreForService"))?;
+        ensure_not_group_world_writable(&bundled)?;
+        let hash = crate::core::core_updater::sha256_file_hex(&bundled)?;
+        Ok((bundled, hash))
+    }
+
+    pub fn replace_installed_core(src_core: &Path, expected_sha: &str) -> Result<(), String> {
+        ensure_not_group_world_writable(src_core)?;
+        let script = build_linux_replace_core_script(src_core, expected_sha);
+        run_pkexec_shell(&script)
+    }
+
+    pub fn rollback_installed_core() -> Result<(), String> {
+        let prev = format!("{INSTALLED_CORE_PATH}.prev");
+        if !Path::new(&prev).exists() {
+            return Ok(());
+        }
+        run_pkexec_shell(&build_linux_rollback_core_script())
+    }
+
+    pub fn install_service(
+        app_data_dir: &Path,
+        trusted_binary_sha: Option<&str>,
+    ) -> Result<(), String> {
+        let src_bin = discover_service_binary()?;
+        let (src_core, core_hash) =
+            resolve_verified_service_core(app_data_dir, trusted_binary_sha)?;
+        let bin_hash = crate::core::core_updater::sha256_file_hex(&src_bin)?;
+        let app_root = fs::canonicalize(app_data_dir)
+            .map_err(|e| t!("service.host.resolveAppDataDirFailed", e = e))?;
+        let owner_uid = unsafe { libc::geteuid() };
+        let policy_json = serde_json::to_string(&serde_json::json!({
+            "ownerUid": owner_uid,
+            "allowedBinRoots": [INSTALLED_CORE_DIR],
+            "enforceRootOwner": true,
+            "configDir": app_root.to_string_lossy(),
+            "configPath": app_root.join("runtime.yaml").to_string_lossy(),
+        }))
+        .map_err(|e| t!("service.host.serializeServicePolicyFailed", e = e))?;
+
+        let script =
+            build_linux_install_script(&src_bin, &bin_hash, &src_core, &core_hash, &policy_json);
+        run_pkexec_shell(&script)?;
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if send_request(&serde_json::json!({ "cmd": "ping" }))
+                .map(|r| r.ok)
+                .unwrap_or(false)
+            {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        Err(t!(
+            "service.host.serviceNotResponding",
+            LOG_PATH = "journalctl -u vanta-service"
+        ))
+    }
+
+    pub fn uninstall_service() -> Result<(), String> {
+        run_pkexec_shell(&build_linux_uninstall_script())
     }
 }
 

@@ -29,7 +29,7 @@ import { useAppStore } from "@/stores/useAppStore";
 import type { TrafficDay, TrafficQuarter } from "@/types/vanta";
 
 type RangeId = "7" | "30";
-type DimensionId = "host" | "egress";
+type DimensionId = "host" | "egress" | "rule" | "process";
 
 const RANGE_OPTIONS: Array<{
   id: RangeId;
@@ -41,10 +41,16 @@ const RANGE_OPTIONS: Array<{
 
 const DIMENSION_OPTIONS: Array<{
   id: DimensionId;
-  labelKey: "traffic.dimension.host" | "traffic.dimension.egress";
+  labelKey:
+    | "traffic.dimension.host"
+    | "traffic.dimension.egress"
+    | "traffic.dimension.rule"
+    | "traffic.dimension.process";
 }> = [
   { id: "host", labelKey: "traffic.dimension.host" },
   { id: "egress", labelKey: "traffic.dimension.egress" },
+  { id: "rule", labelKey: "traffic.dimension.rule" },
+  { id: "process", labelKey: "traffic.dimension.process" },
 ];
 
 const QUARTER_TICKS = new Set([0, 4 * 60, 8 * 60, 12 * 60, 16 * 60, 20 * 60]);
@@ -368,7 +374,12 @@ export function TrafficPage() {
 
         <section aria-label={t("traffic.breakdown.title")} className="border-t border-line pt-5">
           <Toolbar className="mb-3">
-            <SectionLabel>{t("traffic.breakdown.title")}</SectionLabel>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <SectionLabel>{t("traffic.breakdown.title")}</SectionLabel>
+              <span className="text-caption text-fg-muted">
+                {t("traffic.breakdown.samplingScope")}
+              </span>
+            </div>
             <SegmentedControl
               value={dimension}
               options={DIMENSION_OPTIONS.map((option) => ({
@@ -381,10 +392,17 @@ export function TrafficPage() {
           </Toolbar>
           {stats ? (
             <TrafficBreakdown
-              rows={dimension === "host" ? stats.host : stats.egress}
-              label={t(
-                dimension === "host" ? "traffic.dimension.host" : "traffic.dimension.egress"
-              )}
+              rows={
+                dimension === "host"
+                  ? stats.host
+                  : dimension === "egress"
+                    ? stats.egress
+                    : dimension === "rule"
+                      ? (stats.rule ?? [])
+                      : (stats.process ?? [])
+              }
+              label={t(`traffic.dimension.${dimension}`)}
+              rangeTotal={rangeTotal}
               emptyText={
                 rangeTotal > 0
                   ? t("traffic.breakdown.emptyAttributed")

@@ -1,23 +1,32 @@
 import { useTranslation } from "react-i18next";
-import { FormField, Input, Textarea } from "@/components/ui";
+import { FormField, Input, SegmentedControl, Textarea } from "@/components/ui";
+import type { ProfileFetchMode } from "@/types/vanta";
 
 export function RemoteProfileFields({
   url,
   name,
+  userAgent,
+  fetchMode = "auto",
   headersText,
   disabled,
   onUrlChange,
   onNameChange,
+  onUserAgentChange,
+  onFetchModeChange,
   onHeadersChange,
   onError,
   onSubmit,
 }: {
   url: string;
   name: string;
+  userAgent?: string;
+  fetchMode?: ProfileFetchMode;
   headersText?: string;
   disabled: boolean;
   onUrlChange: (value: string) => void;
   onNameChange: (value: string) => void;
+  onUserAgentChange?: (value: string) => void;
+  onFetchModeChange?: (value: ProfileFetchMode) => void;
   onHeadersChange?: (value: string) => void;
   onError: (message: string | null) => void;
   onSubmit: () => void;
@@ -59,6 +68,38 @@ export function RemoteProfileFields({
           size="lg"
         />
       </FormField>
+      {onFetchModeChange && (
+        <FormField label={t("profiles.fields.fetchMode")}>
+          <SegmentedControl<ProfileFetchMode>
+            value={fetchMode}
+            disabled={disabled}
+            ariaLabel={t("profiles.fields.fetchModeAria")}
+            options={[
+              { id: "auto", label: t("profiles.fields.fetchModes.auto") },
+              { id: "proxy", label: t("profiles.fields.fetchModes.proxy") },
+              { id: "direct", label: t("profiles.fields.fetchModes.direct") },
+            ]}
+            onChange={onFetchModeChange}
+          />
+        </FormField>
+      )}
+      {onUserAgentChange && (
+        <FormField label={t("profiles.fields.userAgent")} htmlFor="profile-remote-ua">
+          <Input
+            id="profile-remote-ua"
+            value={userAgent ?? ""}
+            disabled={disabled}
+            onChange={(e) => {
+              onUserAgentChange(e.target.value);
+              onError(null);
+            }}
+            onKeyDown={(e) => e.key === "Enter" && onSubmit()}
+            placeholder={t("profiles.fields.userAgentPlaceholder")}
+            size="lg"
+            mono
+          />
+        </FormField>
+      )}
       {onHeadersChange && (
         <FormField label={t("profiles.fields.headers")} htmlFor="profile-remote-headers">
           <Textarea

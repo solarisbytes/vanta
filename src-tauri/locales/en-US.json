@@ -58,7 +58,8 @@
       "waitValidationProcessFailed": "Failed to wait for the validation process: {{err}}",
       "geoDataNeedsConnectedProxy": "Start and connect the proxy before downloading Geo data",
       "readProfileFailed": "Failed to read profile \"{{arg0}}\": {{e}}",
-      "corruptFileBackedUp": " (corrupt file backed up as {{n}})"
+      "corruptFileBackedUp": " (corrupt file backed up as {{n}})",
+      "coreValidationUnavailable": "Mihomo core is unavailable to validate the config"
     },
     "mihomoStream": {
       "streamHandshakeFailed": "Mihomo stream handshake failed: {{status}}",
@@ -71,9 +72,45 @@
       "invalidResponse": "Failed to parse Mihomo response: {{e}}",
       "invalidApiUrl": "Invalid Mihomo API URL",
       "apiRequestFailed": "Mihomo API request failed: {{e}}",
-      "apiReturnedError": "Mihomo API returned an error ({{status}}): {{body}}"
+      "apiReturnedError": "Mihomo API returned an error ({{status}}): {{body}}",
+      "coreNotRunning": "Mihomo core is not running",
+      "invalidDnsQueryName": "Enter a valid domain name",
+      "invalidDnsRecordType": "Unsupported DNS record type: {{kind}}"
+    },
+    "diagnostics": {
+      "invalidTarget": "Enter a valid domain, IP address, or http(s) URL",
+      "probeTimeout": "Target probe timed out or was unreachable",
+      "egressFetchFailed": "Failed to fetch egress IP: {{e}}",
+      "egressInvalidIp": "Egress IP response was not a valid address"
+    },
+    "import": {
+      "invalidDeepLink": "Invalid clash:// deep link",
+      "unsupportedDeepLinkAction": "Unsupported clash:// action",
+      "deepLinkMissingUrl": "clash:// link is missing the url parameter",
+      "emptyInput": "Import input cannot be empty",
+      "unrecognizedInput": "Unrecognized import format; enter a profile URL or Clash YAML",
+      "readFileFailed": "Failed to read import file: {{e}}",
+      "notRegularFile": "Only regular files can be imported",
+      "unsupportedFileType": "Only .yaml, .yml, and .txt files can be imported",
+      "pendingNodeImportExpired": "The node import preview expired; paste or select the file again"
+    },
+    "nodeParser": {
+      "invalidUri": "Invalid {{scheme}} node URI",
+      "invalidAddress": "Invalid node server address or port",
+      "missingCredentials": "{{scheme}} node is missing credentials",
+      "unsupportedScheme": "Unsupported node protocol",
+      "inputTooLarge": "Node import payload exceeds the 1 MB limit",
+      "tooManyNodes": "Cannot import more than {{max}} nodes at once",
+      "noValidNodes": "No valid nodes could be parsed",
+      "serializeFailed": "Failed to generate profile YAML: {{e}}",
+      "lineInvalid": "Failed to parse node on line {{line}}: {{error}}",
+      "unsupportedTransport": "Unsupported transport: {{network}}",
+      "unsupportedParameter": "{{scheme}} node parameter {{param}} has unsupported value: {{value}}",
+      "coreValidationUnavailable": "Mihomo core is unavailable to validate the node config"
     },
     "profile": {
+      "proxyFetchCoreNotRunning": "Proxy-only fetch requires a running core",
+      "changedDuringRefresh": "The profile changed while it was being refreshed; please try again",
       "invalidYaml": "Invalid YAML: {{e}}",
       "localCopyName": "{{arg0}} (local copy)",
       "unsupportedProfileScheme": "Unsupported profile URL scheme: {{other}}",
@@ -85,6 +122,7 @@
       "sourceProfileNotFound": "Source profile not found",
       "localProfile": "Local profile",
       "localProfileNoRemoteUpdate": "Local profiles cannot be updated remotely",
+      "noPreviousBackup": "No previous backup version is available to restore",
       "customHeadersMax": "At most 20 custom request headers are allowed",
       "invalidProfileUrl": "Invalid profile URL: {{e}}",
       "profileTooLarge": "Profile content exceeds size limit ({{max}} MB)",
@@ -95,7 +133,9 @@
       "redirectMissingLocation": "Profile redirect is missing a Location header",
       "invalidHeaderValue": "Invalid request header value: {{name}}",
       "invalidHeaderName": "Invalid request header name: {{name}}",
+      "duplicateHeaderName": "Duplicate request header name (case-insensitive): {{name}}",
       "readProfileYamlFailed": "Failed to read the profile YAML: {{e}}",
+      "writeProfileYamlFailed": "Failed to write the profile backup metadata: {{e}}",
       "readProfileContentFailed": "Failed to read the profile content: {{e}}",
       "remoteProfile": "Remote profile",
       "remoteProfileUrlEmpty": "The remote profile URL cannot be empty",
@@ -112,8 +152,28 @@
         "logRetentionRange": "Log retention must be between 1 and 365 days",
         "dnsUpstreamEmpty": "Custom DNS upstream cannot be empty",
         "dnsUpstreamMustBeEncrypted": "Custom DNS upstreams must use encrypted transport (https:// / tls:// / quic:// / h3://): {{server}}",
-        "dnsUpstreamMax": "At most 8 custom DNS upstreams are allowed"
+        "dnsUpstreamMax": "At most 8 custom DNS upstreams are allowed",
+        "unsupportedTunStack": "Unsupported TUN stack: {{stack}}",
+        "invalidBypassCidr": "Invalid bypass CIDR: {{value}}",
+        "invalidBypassDomain": "Invalid bypass domain suffix: {{value}}",
+        "bypassEntriesMax": "At most {{max}} bypass entries are allowed",
+        "invalidDelayTestUrl": "Delay test URL must be a valid https:// URL",
+        "pinnedTrayGroupsMax": "At most {{max}} pinned tray groups are allowed",
+        "invalidPinnedTrayGroup": "Pinned tray group name cannot be empty",
+        "invalidGlobalShortcut": "Invalid global shortcut: {{value}}",
+        "duplicateGlobalShortcut": "Duplicate global shortcut: {{value}}"
       }
+    },
+    "alerts": {
+      "usageTitle": "Profile quota nearly exhausted · {{name}}",
+      "usageBody": "{{percent}}% of quota used",
+      "expiryTitle": "Profile expiring soon · {{name}}",
+      "expirySoonBody": "Expires within {{days}} day(s)",
+      "expiredBody": "This profile has expired"
+    },
+    "shortcuts": {
+      "invalidShortcut": "Invalid shortcut format: {{e}}",
+      "registerFailed": "Failed to register shortcut (may conflict with another app): {{e}}"
     },
     "snapshot": {
       "unsupportedBackupVersion": "Unsupported backup format version: {{arg0}}",
@@ -164,6 +224,7 @@
       "commitTrafficClearFailed": "Failed to commit clearing traffic stats: {{e}}",
       "invalid15mStatsKey": "Invalid 15-minute stats key: {{key}}",
       "unknown": "Unknown",
+      "other": "Other",
       "invalidTrafficDate": "Invalid traffic trend date format; expected YYYY-MM-DD",
       "clear15mTrafficFailed": "Failed to clear 15-minute traffic: {{e}}",
       "clearDailyTrafficFailed": "Failed to clear daily traffic: {{e}}",
@@ -191,7 +252,23 @@
     }
   },
   "backup": {
+    "crypto": {
+      "passphraseTooShort": "Encryption passphrase must be at least {{min}} characters",
+      "passphraseTooLong": "Encryption passphrase cannot exceed {{max}} characters",
+      "passphraseRequired": "An encryption passphrase is required",
+      "kdfFailed": "Failed to derive encryption key: {{e}}",
+      "compressFailed": "Failed to compress backup data: {{e}}",
+      "encryptFailed": "Failed to encrypt backup data",
+      "invalidEnvelope": "Invalid or corrupted encrypted backup file",
+      "unsupportedVersion": "Unsupported encrypted backup format version: {{version}}",
+      "decryptFailed": "Decryption failed: wrong passphrase or tampered backup",
+      "decompressFailed": "Failed to decompress backup data: {{e}}",
+      "decompressedTooLarge": "Decompressed backup exceeds the size limit",
+      "taskFailed": "Encryption task failed: {{e}}"
+    },
     "config": {
+      "savePassphraseKeyringFailed": "Failed to store encryption passphrase in OS Keychain: {{e}}",
+      "encryptionRequiresPassphrase": "Set a passphrase before enabling end-to-end encryption",
       "autoBackupNeedsGdriveAuth": "Connect a Google account before enabling auto backup",
       "gdriveInvalidFolderId": "Invalid Google Drive folder ID",
       "gdriveInvalidClientId": "Invalid Google OAuth Client ID format",
@@ -358,7 +435,9 @@
       "backupChannelIncomplete": "This backup channel is not fully configured",
       "addBackupChannelFirst": "Add and save a backup channel first",
       "rollbackFilesFailedSuffix": "; failed to roll back files: {{rollback_err}}",
-      "reloadPreviousConfigFailedSuffix": "; failed to reload the previous config: {{reload_err}}"
+      "reloadPreviousConfigFailedSuffix": "; failed to reload the previous config: {{reload_err}}",
+      "encryptionPassphraseMissing": "End-to-end encryption is enabled, but no passphrase was found in Keychain; backup aborted (never downgraded to plaintext)",
+      "plaintextRestoreBlocked": "Plaintext backup restore is blocked while encryption is enabled; enable legacy plaintext restore in settings to continue"
     }
   },
   "policy": {
@@ -395,7 +474,10 @@
       "ruleTargetUnresolved": "Rule \"{{condition}}\"'s original target \"{{target}}\" could not be resolved; disabled and kept in note",
       "invalidRuleCondition": "Invalid or unsupported rule condition: {{condition}}",
       "ruleTargetUnavailable": "Rule target is unavailable: {{target}}",
-      "invalidSchedulerParams": "Invalid scheduler parameters: {{reason}}"
+      "invalidSchedulerParams": "Invalid scheduler parameters: {{reason}}",
+      "sourceDialerProxyMissing": "Relay target \"{{target}}\" for source \"{{source}}\" is missing; skipped dialer-proxy injection",
+      "sourceDialerProxyOverwritten": "Source \"{{source}}\" overrode existing dialer-proxy on {{count}} node(s)/provider(s) with \"{{target}}\"",
+      "sourceDialerProxyCycle": "Dialer-proxy cycle detected: {{cycle}}"
     }
   },
   "service": {
@@ -466,16 +548,20 @@
       "resolveAppDataDirFailed": "Failed to resolve the app data directory: {{e}}",
       "parseServiceResponseFailed": "Failed to parse the service response: {{e}}",
       "readServiceResponseFailed": "Failed to read the service response: {{e}}",
-      "macosAuthPromptFailed": "Failed to show the macOS authorization prompt: {{e}}"
+      "macosAuthPromptFailed": "Failed to show the macOS authorization prompt: {{e}}",
+      "linuxAuthPromptFailed": "Failed to invoke Linux privileged authorization: {{e}}",
+      "pkexecMissing": "pkexec was not found; install polkit before enabling service mode"
     }
   },
   "commands": {
+    "listLanAddressesFailed": "Failed to list LAN addresses: {{e}}",
     "yamlSyntaxError": "YAML syntax error: {{e}}",
     "restoreSettingsFailed": "{{error}}; failed to restore previous settings: {{rollback_err}}",
     "listSeparator": ", ",
     "unsupportedProxyMode": "Unsupported proxy mode: {{mode}}",
     "proxyPortEqualsController": "Proxy port ({{arg0}}) cannot be the same as the controller port",
     "profileStillReferenced": "The following rules or custom groups still reference this profile; edit or remove them first: {{owners}}",
+    "profileReferencedByDialer": "The following profile sources use this profile as their relay target: {{owners}}",
     "savePreviousSettingsFailed": "Failed to save previous settings: {{error}}",
     "switchProxyModeHttpError": "Failed to switch proxy mode: Mihomo returned HTTP {{arg0}}",
     "switchProxyModeFailed": "Failed to switch proxy mode: {{err}}",
@@ -593,6 +679,8 @@
       "configKeyNotObject": "{{key}} in the config must be an object"
     },
     "composer": {
+      "sourceDialerProxyMissing": "Cannot apply relay chain: relay target \"{{target}}\" for source \"{{source}}\" does not exist",
+      "sourceDialerProxyCycle": "Cannot apply relay chain: cycle detected ({{cycle}})",
       "synthesizeRuntimeFailed": "Failed to synthesize the runtime YAML: {{e}}",
       "profileYamlRootNotMappingLabel": "Profile \"{{label}}\" YAML root must be a mapping object",
       "parseYamlForProfileFailed": "Failed to parse YAML for profile \"{{label}}\": {{e}}",
@@ -618,6 +706,10 @@
     "createTempDownloadDirFailed": "Failed to create the temporary download directory: {{e}}",
     "createDataDirFailed": "Failed to create the data directory: {{e}}",
     "replaceFileFailed": "Failed to replace {{name}}: {{e}}",
+    "invalidLocalFileName": "Unsupported GeoData file name: {{name}}",
+    "readLocalSourceFailed": "Failed to read local {{name}} file: {{e}}",
+    "localSourceNotRegularFile": "Local {{name}} must be a regular file",
+    "localSourceEmpty": "Local {{name}} file is empty",
     "stripTempGeoRulesFailed": "Failed to strip temporary Geo rules: {{e}}",
     "missingGeoDatabases": "Missing Geo databases ({{arg0}}). Check your network and try again, or update manually in Settings → Geo data.",
     "readResponseFailed": "Failed to read the {{name}} response: {{e}}",
@@ -649,7 +741,14 @@
     "modeGlobal": "Global Mode",
     "modeDirect": "Direct Mode",
     "systemProxy": "System Proxy",
+    "systemProxyMismatch": "System Proxy (Changed, Click to Restore)",
     "copyProxyEnv": "Copy Terminal Proxy Command",
+    "copyProxyEnvSh": "zsh / bash",
+    "copyProxyEnvFish": "fish",
+    "copyProxyEnvPowerShell": "PowerShell",
+    "copyProxyEnvGit": "git",
+    "copyProxyEnvNpm": "npm / pnpm",
+    "copyProxyEnvCurl": "curl",
     "testDelay": "Test Node Latency",
     "refreshProfile": "Update Active Profile",
     "restartCore": "Restart Mihomo Core",
@@ -664,9 +763,7 @@
     "allLocalProfiles": "All active profiles are local; no remote refresh needed",
     "coreNotRunning": "Mihomo core is not running",
     "selectedNodeMissing": "No selected node found",
-    "readProxiesFailed": "Failed to read proxy nodes: {{e}}",
-    "parseProxiesFailed": "Failed to parse proxy nodes: {{e}}",
-    "delayTestRequestFailed": "Delay test request failed: {{e}}"
+    "readProxiesFailed": "Failed to read proxy nodes: {{e}}"
   },
   "common": {
     "tunInterface": "TUN Virtual Interface"

@@ -19,6 +19,7 @@ fn full_source<'a>(id: &'a str, label: &'a str, raw: &'a str) -> SourceInput<'a>
         label,
         mode: CompositionSourceMode::Full,
         raw_yaml: raw,
+        dialer_proxy: None,
     }
 }
 
@@ -1351,4 +1352,53 @@ fn policy_priority_grouping_keeps_trailing_match_last() {
         .diagnostics
         .iter()
         .any(|d| d.code == diagnostics::RULE_MATCH_NOT_LAST));
+}
+
+#[test]
+fn detects_cycle_through_source_dialer_proxy_edge() {
+    let raw_a = r#"
+proxies:
+  - { name: "A1", type: ss, server: 1.1.1.1, port: 443 }
+proxy-groups:
+  - name: "Relay"
+    type: select
+    proxies: ["A1"]
+rules:
+  - MATCH,Relay
+"#;
+    let raw_b = r#"
+proxies:
+  - { name: "B1", type: ss, server: 2.2.2.2, port: 443 }
+"#;
+    let dialer = GroupTargetRef::MainGroup;
+    let composed = compose_sources(
+        &[
+            full_source("pa", "Main", raw_a),
+            SourceInput {
+                profile_id: "pb",
+                label: "Landing",
+                mode: CompositionSourceMode::NodesOnly,
+                raw_yaml: raw_b,
+                dialer_proxy: Some(&dialer),
+            },
+        ],
+        &ComposeOptions::default(),
+    )
+    .unwrap();
+    // Primary-preserving attaches `Landing` inside `Relay`, while `Landing`'s nodes dial `Relay`.
+    let plan = compile(Some(&composed.topology), &OverrideFileV2::default());
+    let cycle = plan
+        .diagnostics
+        .iter()
+        .find(|d| d.code == diagnostics::SOURCE_DIALER_PROXY_CYCLE)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected dialer-proxy cycle diagnostic, got {:?}",
+                plan.diagnostics
+            )
+        });
+    assert_eq!(
+        cycle.severity,
+        crate::core::models::DiagnosticSeverity::Error
+    );
 }

@@ -1,13 +1,16 @@
 use crate::commands;
+use crate::core::controller;
 use crate::core::i18n::{self, with_language, Language};
 use crate::core::manager::CoreManager;
-use crate::core::models::RuntimeStatus;
+use crate::core::models::{MihomoProxiesView, RuntimeStatus, MAX_PINNED_TRAY_GROUPS};
 use crate::core::profile_store;
 use crate::t;
 #[cfg(target_os = "macos")]
 use objc2::{DefinedClass, MainThreadOnly};
+use std::collections::VecDeque;
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 #[cfg(target_os = "macos")]
@@ -15,12 +18,21 @@ use std::time::Instant;
 #[cfg(target_os = "macos")]
 use tauri::image::Image;
 #[cfg(not(target_os = "macos"))]
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 #[cfg(not(target_os = "macos"))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{tray::TrayIconBuilder, AppHandle, Emitter, Manager, Wry};
 
 const TRAY_ID: &str = "main-tray";
+const MAX_APPLIED_TRAY_GENERATIONS: usize = 4;
+static TRAY_PROXY_REFRESH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static TRAY_PROXY_REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
+static NEXT_TRAY_MENU_GENERATION: AtomicU64 = AtomicU64::new(1);
+/// Generation-tagged proxy group snapshots retained briefly so a click event
+/// arriving after `menuDidEndTracking:` rebuilt the menu still resolves against
+/// the exact menu generation the user clicked.
+static APPLIED_TRAY_GROUPS: Mutex<VecDeque<(u64, Vec<TrayGroupSnapshot>)>> =
+    Mutex::new(VecDeque::new());
 
 /// Language currently applied to the tray. Kept in Tauri-managed state so the
 /// synchronous menu rebuilds triggered by status changes always use the latest
@@ -39,11 +51,190 @@ struct TrayTrafficData {
     download: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TrayGroupNodeSnapshot {
+    name: String,
+    delay: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TrayGroupSnapshot {
+    name: String,
+    now: String,
+    nodes: Vec<TrayGroupNodeSnapshot>,
+}
+
+fn select_tray_proxy_groups(view: &MihomoProxiesView, pinned: &[String]) -> Vec<TrayGroupSnapshot> {
+    let mut selected_names: Vec<String> = Vec::new();
+    if let Some(primary) = view
+        .groups
+        .iter()
+        .find(|group| group.group_type == "Selector")
+    {
+        selected_names.push(primary.name.clone());
+    }
+    let mut pinned_added = 0usize;
+    for candidate in pinned {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() || pinned_added >= MAX_PINNED_TRAY_GROUPS {
+            continue;
+        }
+        if view
+            .groups
+            .iter()
+            .any(|group| group.name == trimmed && group.group_type == "Selector")
+        {
+            if !selected_names.iter().any(|existing| existing == trimmed) {
+                selected_names.push(trimmed.to_string());
+                pinned_added += 1;
+            }
+        }
+    }
+
+    selected_names
+        .into_iter()
+        .filter_map(|group_name| {
+            let group = view.groups.iter().find(|item| item.name == group_name)?;
+            let nodes = group
+                .all
+                .iter()
+                .map(|member| TrayGroupNodeSnapshot {
+                    name: member.clone(),
+                    delay: view.nodes.get(member).and_then(|node| node.delay),
+                })
+                .collect();
+            Some(TrayGroupSnapshot {
+                name: group.name.clone(),
+                now: group.now.clone(),
+                nodes,
+            })
+        })
+        .collect()
+}
+
+fn next_tray_menu_generation() -> u64 {
+    NEXT_TRAY_MENU_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
+fn store_applied_tray_groups_in(
+    ring: &mut VecDeque<(u64, Vec<TrayGroupSnapshot>)>,
+    generation: u64,
+    groups: &[TrayGroupSnapshot],
+) {
+    if let Some((_, existing)) = ring.iter_mut().find(|(gen, _)| *gen == generation) {
+        *existing = groups.to_vec();
+        return;
+    }
+    ring.push_back((generation, groups.to_vec()));
+    while ring.len() > MAX_APPLIED_TRAY_GENERATIONS {
+        ring.pop_front();
+    }
+}
+
+fn lookup_applied_tray_node_in(
+    ring: &VecDeque<(u64, Vec<TrayGroupSnapshot>)>,
+    generation: u64,
+    group_index: usize,
+    node_index: usize,
+) -> Option<(String, String)> {
+    ring.iter()
+        .find(|(gen, _)| *gen == generation)
+        .and_then(|(_, groups)| groups.get(group_index))
+        .and_then(|group| {
+            group
+                .nodes
+                .get(node_index)
+                .map(|node| (group.name.clone(), node.name.clone()))
+        })
+}
+
+fn store_applied_tray_groups(generation: u64, groups: &[TrayGroupSnapshot]) {
+    let mut guard = APPLIED_TRAY_GROUPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    store_applied_tray_groups_in(&mut guard, generation, groups);
+}
+
+fn lookup_applied_tray_node(
+    generation: u64,
+    group_index: usize,
+    node_index: usize,
+) -> Option<(String, String)> {
+    let guard = APPLIED_TRAY_GROUPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    lookup_applied_tray_node_in(&guard, generation, group_index, node_index)
+}
+
+fn tray_group_node_id(generation: u64, group_index: usize, node_index: usize) -> String {
+    format!("tray-g{generation}-group-{group_index}-node-{node_index}")
+}
+
+fn parse_tray_group_node_id(id: &str) -> Option<(u64, usize, usize)> {
+    let rest = id.strip_prefix("tray-g")?;
+    let (gen_str, after_gen) = rest.split_once("-group-")?;
+    let (group_str, node_str) = after_gen.split_once("-node-")?;
+    Some((
+        gen_str.parse().ok()?,
+        group_str.parse().ok()?,
+        node_str.parse().ok()?,
+    ))
+}
+
+fn format_tray_group_title(language: Language, group: &TrayGroupSnapshot) -> String {
+    with_language(language, || {
+        if group.now.trim().is_empty() {
+            return group.name.clone();
+        }
+        let delay = group
+            .nodes
+            .iter()
+            .find(|node| node.name == group.now)
+            .and_then(|node| node.delay);
+        match delay {
+            Some(ms) if ms > 0 => format!("{} · {} {ms}ms", group.name, group.now),
+            Some(0) => format!("{} · {} {}", group.name, group.now, t!("tray.delayTimeout")),
+            _ => format!("{} · {}", group.name, group.now),
+        }
+    })
+}
+
+fn format_tray_node_label(language: Language, node: &TrayGroupNodeSnapshot) -> String {
+    with_language(language, || match node.delay {
+        Some(ms) if ms > 0 => format!("{} · {ms}ms", node.name),
+        Some(0) => format!("{} · {}", node.name, t!("tray.delayTimeout")),
+        _ => node.name.clone(),
+    })
+}
+
+fn tray_snapshot_menu_changed(
+    previous: Option<&TrayMenuSnapshot>,
+    next: &TrayMenuSnapshot,
+) -> bool {
+    let Some(prev) = previous else {
+        return true;
+    };
+    prev.language != next.language
+        || prev.mode != next.mode
+        || prev.running != next.running
+        || prev.system_proxy != next.system_proxy
+        || prev.system_proxy_mismatch != next.system_proxy_mismatch
+        || prev.tun != next.tun
+        || prev.status_text != next.status_text
+        || prev.summary_text != next.summary_text
+        || prev.proxy_groups != next.proxy_groups
+}
+
 #[derive(Default)]
 struct TrayViewData {
     status: Option<RuntimeStatus>,
     summary: TrayProxySummary,
     traffic: TrayTrafficData,
+    proxy_groups: Vec<TrayGroupSnapshot>,
+    /// Incremented whenever `sync_tray_menu` writes a fresh status, so an
+    /// in-flight proxy refresh cannot overwrite it with a pre-fetch snapshot.
+    status_generation: u64,
+    last_applied_snapshot: Option<TrayMenuSnapshot>,
     tray_speed_enabled: bool,
     /// Last speed row text pushed to the menu, used to skip redundant updates.
     applied_speed_text: Option<String>,
@@ -62,6 +253,7 @@ struct MacosNativeTrayMenu {
     // handles lets us mutate text/checked/enabled state in-place without
     // replacing NSMenu (which would cancel tracking if the menu is open).
     _menu: muda::Menu,
+    generation: u64,
     status_item: muda::MenuItem,
     summary_item: muda::MenuItem,
     speed_item: muda::MenuItem,
@@ -73,7 +265,10 @@ struct MacosNativeTrayMenu {
     toggle_tun: muda::CheckMenuItem,
     test_delay: muda::MenuItem,
     refresh_profile: muda::MenuItem,
-    copy_env: muda::MenuItem,
+    group_submenus: Vec<(muda::Submenu, Vec<muda::CheckMenuItem>)>,
+    group_shape: Vec<usize>,
+    copy_env: muda::Submenu,
+    copy_env_items: [muda::MenuItem; 6],
     restart_core: muda::MenuItem,
     quit_item: muda::MenuItem,
 }
@@ -83,6 +278,15 @@ impl MacosNativeTrayMenu {
     fn ns_menu_ptr(&self) -> *mut objc2_app_kit::NSMenu {
         use muda::ContextMenu as _;
         self._menu.ns_menu().cast::<objc2_app_kit::NSMenu>()
+    }
+
+    fn matches_shape(&self, snapshot: &TrayMenuSnapshot) -> bool {
+        self.group_shape.len() == snapshot.proxy_groups.len()
+            && self
+                .group_shape
+                .iter()
+                .zip(snapshot.proxy_groups.iter())
+                .all(|(len, group)| *len == group.nodes.len())
     }
 
     fn apply_snapshot(&self, snapshot: &TrayMenuSnapshot) {
@@ -97,14 +301,37 @@ impl MacosNativeTrayMenu {
             self.mode_global.set_checked(snapshot.mode == "global");
             self.mode_direct.set_text(&t!("tray.modeDirect"));
             self.mode_direct.set_checked(snapshot.mode == "direct");
-            self.toggle_system_proxy.set_text(&t!("tray.systemProxy"));
+            let sysproxy_label = if snapshot.system_proxy_mismatch {
+                t!("tray.systemProxyMismatch")
+            } else {
+                t!("tray.systemProxy")
+            };
+            self.toggle_system_proxy.set_text(&sysproxy_label);
             self.toggle_system_proxy.set_checked(snapshot.system_proxy);
             self.toggle_tun.set_text(&t!("common.tunInterface"));
             self.toggle_tun.set_checked(snapshot.tun);
             self.test_delay.set_text(&t!("tray.testDelay"));
             self.test_delay.set_enabled(snapshot.running);
             self.refresh_profile.set_text(&t!("tray.refreshProfile"));
+            for ((submenu, items), group) in
+                self.group_submenus.iter().zip(snapshot.proxy_groups.iter())
+            {
+                submenu.set_text(&format_tray_group_title(snapshot.language, group));
+                submenu.set_enabled(snapshot.running);
+                for (item, node) in items.iter().zip(group.nodes.iter()) {
+                    item.set_text(&format_tray_node_label(snapshot.language, node));
+                    item.set_checked(group.now == node.name);
+                    item.set_enabled(snapshot.running);
+                }
+            }
             self.copy_env.set_text(&t!("tray.copyProxyEnv"));
+            for (item, key) in self
+                .copy_env_items
+                .iter()
+                .zip(PROXY_ENV_TEMPLATE_LABEL_KEYS)
+            {
+                item.set_text(&t!(key));
+            }
             self.restart_core.set_text(&t!("tray.restartCore"));
             self.quit_item.set_text(&t!("tray.quit"));
         });
@@ -114,6 +341,8 @@ impl MacosNativeTrayMenu {
 #[cfg(target_os = "macos")]
 thread_local! {
     static MACOS_NATIVE_TRAY_MENU: std::cell::RefCell<Option<MacosNativeTrayMenu>> =
+        const { std::cell::RefCell::new(None) };
+    static MACOS_PENDING_TRAY_SNAPSHOT: std::cell::RefCell<Option<TrayMenuSnapshot>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -248,15 +477,18 @@ fn take_title_change(applied: &mut Option<String>, next: Option<String>) -> Opti
     Some(next)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct TrayMenuSnapshot {
     language: Language,
     mode: String,
     running: bool,
     system_proxy: bool,
+    system_proxy_mismatch: bool,
     tun: bool,
     status_text: String,
     summary_text: String,
     traffic_text: String,
+    proxy_groups: Vec<TrayGroupSnapshot>,
 }
 
 impl TrayMenuSnapshot {
@@ -265,12 +497,16 @@ impl TrayMenuSnapshot {
         language: Language,
         summary: &TrayProxySummary,
         traffic: &TrayTrafficData,
+        proxy_groups: &[TrayGroupSnapshot],
     ) -> Self {
         let mode = status
             .map(|s| s.observed_mode.clone())
             .unwrap_or_else(|| "rule".to_string());
         let running = status.map(|s| s.core_running).unwrap_or(false);
         let system_proxy = status.map(|s| s.system_proxy).unwrap_or(false);
+        let system_proxy_mismatch = status
+            .map(|s| s.core_running && s.desired_system_proxy && !s.system_proxy)
+            .unwrap_or(false);
         let tun = status.map(|s| s.tun_enabled).unwrap_or(false);
         let status_text = format_status_text(language, running, &mode);
         let summary_text = format_proxy_summary(language, running, summary);
@@ -281,10 +517,12 @@ impl TrayMenuSnapshot {
             mode,
             running,
             system_proxy,
+            system_proxy_mismatch,
             tun,
             status_text,
             summary_text,
             traffic_text,
+            proxy_groups: proxy_groups.to_vec(),
         }
     }
 }
@@ -326,9 +564,14 @@ fn build_macos_native_menu(
         );
 
         let sep2 = muda::PredefinedMenuItem::separator();
+        let sysproxy_label = if snapshot.system_proxy_mismatch {
+            t!("tray.systemProxyMismatch")
+        } else {
+            t!("tray.systemProxy")
+        };
         let toggle_system_proxy = muda::CheckMenuItem::with_id(
             "toggle_system_proxy",
-            &t!("tray.systemProxy"),
+            &sysproxy_label,
             true,
             snapshot.system_proxy,
             None,
@@ -345,16 +588,87 @@ fn build_macos_native_menu(
         let refresh_profile =
             muda::MenuItem::with_id("refresh_profile", &t!("tray.refreshProfile"), true, None);
 
+        let generation = next_tray_menu_generation();
+        let mut group_submenus = Vec::with_capacity(snapshot.proxy_groups.len());
+        let mut group_shape = Vec::with_capacity(snapshot.proxy_groups.len());
+        for (group_index, group) in snapshot.proxy_groups.iter().enumerate() {
+            let mut node_items = Vec::with_capacity(group.nodes.len());
+            for (node_index, node) in group.nodes.iter().enumerate() {
+                let item = muda::CheckMenuItem::with_id(
+                    tray_group_node_id(generation, group_index, node_index),
+                    &format_tray_node_label(snapshot.language, node),
+                    snapshot.running,
+                    group.now == node.name,
+                    None,
+                );
+                node_items.push(item);
+            }
+            let item_refs: Vec<&dyn muda::IsMenuItem> = node_items
+                .iter()
+                .map(|item| item as &dyn muda::IsMenuItem)
+                .collect();
+            let submenu = muda::Submenu::with_id_and_items(
+                format!("tray-group-{group_index}"),
+                &format_tray_group_title(snapshot.language, group),
+                snapshot.running,
+                &item_refs,
+            )?;
+            group_shape.push(group.nodes.len());
+            group_submenus.push((submenu, node_items));
+        }
+
+        let sep_groups = muda::PredefinedMenuItem::separator();
         let sep3 = muda::PredefinedMenuItem::separator();
-        let copy_env =
-            muda::MenuItem::with_id("copy_proxy_env", &t!("tray.copyProxyEnv"), true, None);
+        let copy_env_items: [muda::MenuItem; 6] = [
+            muda::MenuItem::with_id("copy_proxy_env_sh", &t!("tray.copyProxyEnvSh"), true, None),
+            muda::MenuItem::with_id(
+                "copy_proxy_env_fish",
+                &t!("tray.copyProxyEnvFish"),
+                true,
+                None,
+            ),
+            muda::MenuItem::with_id(
+                "copy_proxy_env_powershell",
+                &t!("tray.copyProxyEnvPowerShell"),
+                true,
+                None,
+            ),
+            muda::MenuItem::with_id(
+                "copy_proxy_env_git",
+                &t!("tray.copyProxyEnvGit"),
+                true,
+                None,
+            ),
+            muda::MenuItem::with_id(
+                "copy_proxy_env_npm",
+                &t!("tray.copyProxyEnvNpm"),
+                true,
+                None,
+            ),
+            muda::MenuItem::with_id(
+                "copy_proxy_env_curl",
+                &t!("tray.copyProxyEnvCurl"),
+                true,
+                None,
+            ),
+        ];
+        let copy_env_refs: Vec<&dyn muda::IsMenuItem> = copy_env_items
+            .iter()
+            .map(|item| item as &dyn muda::IsMenuItem)
+            .collect();
+        let copy_env = muda::Submenu::with_id_and_items(
+            "copy_proxy_env",
+            &t!("tray.copyProxyEnv"),
+            true,
+            &copy_env_refs,
+        )?;
         let restart_core =
             muda::MenuItem::with_id("restart_core", &t!("tray.restartCore"), true, None);
 
         let sep4 = muda::PredefinedMenuItem::separator();
         let quit_item = muda::MenuItem::with_id("quit", &t!("tray.quit"), true, None);
 
-        let menu = muda::Menu::with_items(&[
+        let mut items: Vec<&dyn muda::IsMenuItem> = vec![
             &status_item,
             &summary_item,
             &speed_item,
@@ -368,14 +682,25 @@ fn build_macos_native_menu(
             &toggle_tun,
             &test_delay,
             &refresh_profile,
-            &sep3,
+        ];
+        if !group_submenus.is_empty() {
+            items.push(&sep_groups);
+            for (submenu, _) in &group_submenus {
+                items.push(submenu);
+            }
+        }
+        items.extend([
+            &sep3 as &dyn muda::IsMenuItem,
             &copy_env,
             &restart_core,
             &sep4,
             &quit_item,
-        ])?;
+        ]);
+
+        let menu = muda::Menu::with_items(&items)?;
         Ok(MacosNativeTrayMenu {
             _menu: menu,
+            generation,
             status_item,
             summary_item,
             speed_item,
@@ -387,7 +712,10 @@ fn build_macos_native_menu(
             toggle_tun,
             test_delay,
             refresh_profile,
+            group_submenus,
+            group_shape,
             copy_env,
+            copy_env_items,
             restart_core,
             quit_item,
         })
@@ -479,6 +807,7 @@ objc2::define_class!(
             detach_macos_tray_menu(&self.ivars().status_item);
             MACOS_TRAY_MENU_TRACKING.with(|tracking| tracking.set(false));
             invalidate_macos_tray_menu_timer();
+            flush_pending_macos_tray_snapshot();
         }
     }
 );
@@ -528,6 +857,22 @@ fn invalidate_macos_tray_menu_timer() {
 fn detach_macos_tray_menu(status_item: &objc2_app_kit::NSStatusItem) {
     status_item.setMenu(None);
     MACOS_TRAY_MENU_OPEN.with(|open| open.set(false));
+}
+
+#[cfg(target_os = "macos")]
+fn flush_pending_macos_tray_snapshot() {
+    let pending = MACOS_PENDING_TRAY_SNAPSHOT.with(|slot| slot.borrow_mut().take());
+    let Some(snapshot) = pending else {
+        return;
+    };
+    if let Ok(native) = build_macos_native_menu(&snapshot) {
+        // Store under the fresh generation so an in-flight MenuEvent from the
+        // menu that just closed still resolves against its own generation.
+        store_applied_tray_groups(native.generation, &snapshot.proxy_groups);
+        MACOS_NATIVE_TRAY_MENU.with(|slot| {
+            *slot.borrow_mut() = Some(native);
+        });
+    }
 }
 
 /// Whether `event` targets this process's status bar item or one of its
@@ -633,6 +978,7 @@ fn attach_macos_tray_menu_for_click(
                 && !MACOS_TRAY_MENU_TRACKING.with(|tracking| tracking.get())
             {
                 detach_macos_tray_menu(&status_item_for_timeout);
+                flush_pending_macos_tray_snapshot();
             }
             MACOS_TRAY_MENU_TIMER.with(|slot| {
                 slot.borrow_mut().take();
@@ -782,6 +1128,7 @@ fn attach_macos_native_menu(
         }
         status_item.setMenu(None);
 
+        store_applied_tray_groups(native.generation, &snapshot.proxy_groups);
         MACOS_NATIVE_TRAY_MENU.with(|slot| {
             *slot.borrow_mut() = Some(native);
         });
@@ -791,8 +1138,10 @@ fn attach_macos_native_menu(
     result.map_err(|msg| tauri::Error::Io(std::io::Error::other(msg)))
 }
 
-/// Update the existing macOS native `NSMenu` items in-place so background status
-/// or summary refreshes never close an open tray menu.
+/// Update the existing macOS native `NSMenu` items in-place whenever the
+/// submenu shape is unchanged. Any update arriving while the menu is open or
+/// tracking is deferred so neither menu items nor generation snapshots shift
+/// mid-click.
 #[cfg(target_os = "macos")]
 fn update_macos_native_menu(
     app: &AppHandle,
@@ -801,18 +1150,35 @@ fn update_macos_native_menu(
 ) {
     let tray_fallback = tray.clone();
     let _ = app.run_on_main_thread(move || {
-        let updated = MACOS_NATIVE_TRAY_MENU.with(|slot| {
+        if MACOS_TRAY_MENU_OPEN.with(|open| open.get())
+            || MACOS_TRAY_MENU_TRACKING.with(|tracking| tracking.get())
+        {
+            MACOS_PENDING_TRAY_SNAPSHOT.with(|slot| {
+                *slot.borrow_mut() = Some(snapshot);
+            });
+            return;
+        }
+        let updated_generation = MACOS_NATIVE_TRAY_MENU.with(|slot| {
             if let Some(native) = slot.borrow().as_ref() {
-                native.apply_snapshot(&snapshot);
-                true
+                if native.matches_shape(&snapshot) {
+                    native.apply_snapshot(&snapshot);
+                    Some(native.generation)
+                } else {
+                    None
+                }
             } else {
-                false
+                None
             }
         });
-        if !updated {
-            if let Err(err) = attach_macos_native_menu(&tray_fallback, snapshot) {
-                eprintln!("[vanta] failed to attach macOS native tray menu: {err}");
-            }
+        if let Some(generation) = updated_generation {
+            store_applied_tray_groups(generation, &snapshot.proxy_groups);
+            MACOS_PENDING_TRAY_SNAPSHOT.with(|slot| {
+                slot.borrow_mut().take();
+            });
+            return;
+        }
+        if let Err(err) = attach_macos_native_menu(&tray_fallback, snapshot) {
+            eprintln!("[vanta] failed to attach macOS native tray menu: {err}");
         }
     });
 }
@@ -821,7 +1187,7 @@ fn update_macos_native_menu(
 fn build_tray_menu(
     app: &AppHandle,
     snapshot: &TrayMenuSnapshot,
-) -> tauri::Result<(Menu<Wry>, MenuItem<Wry>)> {
+) -> tauri::Result<(Menu<Wry>, MenuItem<Wry>, u64)> {
     with_language(snapshot.language, || {
         let status_item = MenuItem::with_id(
             app,
@@ -873,10 +1239,15 @@ fn build_tray_menu(
         )?;
 
         let sep2 = PredefinedMenuItem::separator(app)?;
+        let sysproxy_label = if snapshot.system_proxy_mismatch {
+            t!("tray.systemProxyMismatch")
+        } else {
+            t!("tray.systemProxy")
+        };
         let toggle_system_proxy = CheckMenuItem::with_id(
             app,
             "toggle_system_proxy",
-            &t!("tray.systemProxy"),
+            &sysproxy_label,
             true,
             snapshot.system_proxy,
             None::<&str>,
@@ -904,13 +1275,92 @@ fn build_tray_menu(
             None::<&str>,
         )?;
 
+        let generation = next_tray_menu_generation();
+        let mut group_submenus = Vec::with_capacity(snapshot.proxy_groups.len());
+        for (group_index, group) in snapshot.proxy_groups.iter().enumerate() {
+            let mut node_items = Vec::with_capacity(group.nodes.len());
+            for (node_index, node) in group.nodes.iter().enumerate() {
+                node_items.push(CheckMenuItem::with_id(
+                    app,
+                    tray_group_node_id(generation, group_index, node_index),
+                    &format_tray_node_label(snapshot.language, node),
+                    snapshot.running,
+                    group.now == node.name,
+                    None::<&str>,
+                )?);
+            }
+            let item_refs: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = node_items
+                .iter()
+                .map(|item| item as &dyn tauri::menu::IsMenuItem<Wry>)
+                .collect();
+            let submenu = Submenu::with_id_and_items(
+                app,
+                format!("tray-group-{group_index}"),
+                &format_tray_group_title(snapshot.language, group),
+                snapshot.running,
+                &item_refs,
+            )?;
+            group_submenus.push(submenu);
+        }
+
+        let sep_groups = PredefinedMenuItem::separator(app)?;
         let sep3 = PredefinedMenuItem::separator(app)?;
-        let copy_env = MenuItem::with_id(
+        let copy_env_sh = MenuItem::with_id(
+            app,
+            "copy_proxy_env_sh",
+            &t!("tray.copyProxyEnvSh"),
+            true,
+            None::<&str>,
+        )?;
+        let copy_env_fish = MenuItem::with_id(
+            app,
+            "copy_proxy_env_fish",
+            &t!("tray.copyProxyEnvFish"),
+            true,
+            None::<&str>,
+        )?;
+        let copy_env_ps = MenuItem::with_id(
+            app,
+            "copy_proxy_env_powershell",
+            &t!("tray.copyProxyEnvPowerShell"),
+            true,
+            None::<&str>,
+        )?;
+        let copy_env_git = MenuItem::with_id(
+            app,
+            "copy_proxy_env_git",
+            &t!("tray.copyProxyEnvGit"),
+            true,
+            None::<&str>,
+        )?;
+        let copy_env_npm = MenuItem::with_id(
+            app,
+            "copy_proxy_env_npm",
+            &t!("tray.copyProxyEnvNpm"),
+            true,
+            None::<&str>,
+        )?;
+        let copy_env_curl = MenuItem::with_id(
+            app,
+            "copy_proxy_env_curl",
+            &t!("tray.copyProxyEnvCurl"),
+            true,
+            None::<&str>,
+        )?;
+        let copy_env_refs: [&dyn tauri::menu::IsMenuItem<Wry>; 6] = [
+            &copy_env_sh,
+            &copy_env_fish,
+            &copy_env_ps,
+            &copy_env_git,
+            &copy_env_npm,
+            &copy_env_curl,
+        ];
+        let copy_env = Submenu::with_id_and_items(
             app,
             "copy_proxy_env",
             &t!("tray.copyProxyEnv"),
             true,
-            None::<&str>,
+            &copy_env_refs,
         )?;
         let restart_core = MenuItem::with_id(
             app,
@@ -923,30 +1373,37 @@ fn build_tray_menu(
         let sep4 = PredefinedMenuItem::separator(app)?;
         let quit_item = MenuItem::with_id(app, "quit", &t!("tray.quit"), true, None::<&str>)?;
 
-        let menu = Menu::with_items(
-            app,
-            &[
-                &status_item,
-                &summary_item,
-                &traffic_item,
-                &show_item,
-                &sep1,
-                &mode_rule,
-                &mode_global,
-                &mode_direct,
-                &sep2,
-                &toggle_system_proxy,
-                &toggle_tun,
-                &test_delay,
-                &refresh_profile,
-                &sep3,
-                &copy_env,
-                &restart_core,
-                &sep4,
-                &quit_item,
-            ],
-        )?;
-        Ok((menu, traffic_item))
+        let mut items: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = vec![
+            &status_item,
+            &summary_item,
+            &traffic_item,
+            &show_item,
+            &sep1,
+            &mode_rule,
+            &mode_global,
+            &mode_direct,
+            &sep2,
+            &toggle_system_proxy,
+            &toggle_tun,
+            &test_delay,
+            &refresh_profile,
+        ];
+        if !group_submenus.is_empty() {
+            items.push(&sep_groups);
+            for submenu in &group_submenus {
+                items.push(submenu);
+            }
+        }
+        items.extend([
+            &sep3 as &dyn tauri::menu::IsMenuItem<Wry>,
+            &copy_env,
+            &restart_core,
+            &sep4,
+            &quit_item,
+        ]);
+
+        let menu = Menu::with_items(app, &items)?;
+        Ok((menu, traffic_item, generation))
     })
 }
 
@@ -1016,6 +1473,7 @@ pub fn setup_tray(
         language,
         &TrayProxySummary::default(),
         &initial_traffic,
+        &[],
     );
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
@@ -1024,23 +1482,45 @@ pub fn setup_tray(
         // main window while right clicks keep opening the tray menu.
         .show_menu_on_left_click(cfg!(target_os = "linux"))
         .tooltip("Vanta")
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => show_main_window_after_event(app),
-            "mode_rule" => spawn_mode_action(app, "rule"),
-            "mode_global" => spawn_mode_action(app, "global"),
-            "mode_direct" => spawn_mode_action(app, "direct"),
-            "toggle_system_proxy" => spawn_toggle_system_proxy(app),
-            "toggle_tun" => spawn_toggle_tun(app),
-            "test_delay" => spawn_delay_test(app),
-            "refresh_profile" => spawn_refresh_profile(app),
-            "copy_proxy_env" => {
-                copy_proxy_env_to_clipboard(app);
+        .on_menu_event(|app, event| {
+            let id = event.id.as_ref();
+            if let Some((generation, group_index, node_index)) = parse_tray_group_node_id(id) {
+                spawn_select_tray_node(app, generation, group_index, node_index);
+                return;
             }
-            "restart_core" => spawn_restart_core(app),
-            "quit" => {
-                app.exit(0);
+            match id {
+                "show" => show_main_window_after_event(app),
+                "mode_rule" => spawn_mode_action(app, "rule"),
+                "mode_global" => spawn_mode_action(app, "global"),
+                "mode_direct" => spawn_mode_action(app, "direct"),
+                "toggle_system_proxy" => spawn_toggle_system_proxy(app),
+                "toggle_tun" => spawn_toggle_tun(app),
+                "test_delay" => spawn_delay_test(app),
+                "refresh_profile" => spawn_refresh_profile(app),
+                "copy_proxy_env" | "copy_proxy_env_sh" => {
+                    copy_proxy_env_to_clipboard(app, "sh");
+                }
+                "copy_proxy_env_fish" => {
+                    copy_proxy_env_to_clipboard(app, "fish");
+                }
+                "copy_proxy_env_powershell" => {
+                    copy_proxy_env_to_clipboard(app, "powershell");
+                }
+                "copy_proxy_env_git" => {
+                    copy_proxy_env_to_clipboard(app, "git");
+                }
+                "copy_proxy_env_npm" => {
+                    copy_proxy_env_to_clipboard(app, "npm");
+                }
+                "copy_proxy_env_curl" => {
+                    copy_proxy_env_to_clipboard(app, "curl");
+                }
+                "restart_core" => spawn_restart_core(app),
+                "quit" => {
+                    app.exit(0);
+                }
+                _ => {}
             }
-            _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             // Reached on Windows with `show_menu_on_left_click` off. macOS uses
@@ -1060,7 +1540,8 @@ pub fn setup_tray(
 
     #[cfg(not(target_os = "macos"))]
     {
-        let (menu, traffic_item) = build_tray_menu(app, &initial_snapshot)?;
+        let (menu, traffic_item, generation) = build_tray_menu(app, &initial_snapshot)?;
+        store_applied_tray_groups(generation, &initial_snapshot.proxy_groups);
         if let Some(state) = app.try_state::<TrayViewState>() {
             let mut data = state
                 .0
@@ -1118,8 +1599,9 @@ fn apply_tray_menu_snapshot(
     update_macos_native_menu(app, tray, snapshot);
 
     #[cfg(not(target_os = "macos"))]
-    if let Ok((menu, traffic_item)) = build_tray_menu(app, &snapshot) {
+    if let Ok((menu, traffic_item, generation)) = build_tray_menu(app, &snapshot) {
         let _ = tray.set_menu(Some(menu));
+        store_applied_tray_groups(generation, &snapshot.proxy_groups);
         if let Some(state) = app.try_state::<TrayViewState>() {
             let mut data = state
                 .0
@@ -1135,20 +1617,51 @@ pub fn sync_tray_menu(app: &AppHandle, status: &RuntimeStatus) {
         return;
     };
     let language = current_language(app);
-    let (summary, traffic) = match app.try_state::<TrayViewState>() {
+    let (snapshot, proxy_groups_empty) = match app.try_state::<TrayViewState>() {
         Some(state) => {
             let mut data = state
                 .0
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             data.status = Some(status.clone());
-            (data.summary.clone(), data.traffic.clone())
+            data.status_generation = data.status_generation.wrapping_add(1);
+            if !status.core_running {
+                data.proxy_groups.clear();
+            }
+            let empty = data.proxy_groups.is_empty();
+            let next = TrayMenuSnapshot::from_state(
+                Some(status),
+                language,
+                &data.summary,
+                &data.traffic,
+                &data.proxy_groups,
+            );
+            if !tray_snapshot_menu_changed(data.last_applied_snapshot.as_ref(), &next) {
+                (None, empty)
+            } else {
+                data.last_applied_snapshot = Some(next.clone());
+                (Some(next), empty)
+            }
         }
-        None => (TrayProxySummary::default(), TrayTrafficData::default()),
+        None => (
+            Some(TrayMenuSnapshot::from_state(
+                Some(status),
+                language,
+                &TrayProxySummary::default(),
+                &TrayTrafficData::default(),
+                &[],
+            )),
+            true,
+        ),
     };
-    let snapshot = TrayMenuSnapshot::from_state(Some(status), language, &summary, &traffic);
-    apply_tray_menu_snapshot(app, &tray, snapshot);
+    let menu_changed = snapshot.is_some();
+    if let Some(snapshot) = snapshot {
+        apply_tray_menu_snapshot(app, &tray, snapshot);
+    }
     let _ = tray.set_tooltip(Some(format_tooltip(status, language)));
+    if status.core_running && (menu_changed || proxy_groups_empty) {
+        spawn_refresh_tray_proxy_groups(app);
+    }
 }
 
 /// Update the selected node/latency row without waiting for a runtime-status
@@ -1160,30 +1673,135 @@ pub fn set_tray_summary(app: &AppHandle, node_name: Option<String>, delay_ms: Op
     let Some(state) = app.try_state::<TrayViewState>() else {
         return;
     };
-    let (status, summary, traffic) = {
+    let language = current_language(app);
+    let (snapshot, core_running) = {
         let mut data = state
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let next = TrayProxySummary {
+        let next_summary = TrayProxySummary {
             node_name: node_name
                 .map(|name| name.trim().to_string())
                 .filter(|name| !name.is_empty()),
             delay_ms,
         };
-        if data.summary == next {
+        if data.summary == next_summary {
             return;
         }
-        data.summary = next;
-        (
-            data.status.clone(),
-            data.summary.clone(),
-            data.traffic.clone(),
-        )
+        data.summary = next_summary;
+        let running = data.status.as_ref().is_some_and(|s| s.core_running);
+        let next = TrayMenuSnapshot::from_state(
+            data.status.as_ref(),
+            language,
+            &data.summary,
+            &data.traffic,
+            &data.proxy_groups,
+        );
+        data.last_applied_snapshot = Some(next.clone());
+        (next, running)
     };
-    let language = current_language(app);
-    let snapshot = TrayMenuSnapshot::from_state(status.as_ref(), language, &summary, &traffic);
     apply_tray_menu_snapshot(app, &tray, snapshot);
+    if core_running {
+        spawn_refresh_tray_proxy_groups(app);
+    }
+}
+
+fn try_claim_tray_refresh() -> bool {
+    TRAY_PROXY_REFRESH_IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+}
+
+/// Trigger a coalesced refresh of the tray's quick-switch proxy groups.
+///
+/// A trigger arriving while a refresh is running sets a pending bit and the
+/// active task loops once more, so the latest state is never dropped.
+pub fn spawn_refresh_tray_proxy_groups(app: &AppHandle) {
+    TRAY_PROXY_REFRESH_PENDING.store(true, Ordering::Release);
+    if !try_claim_tray_refresh() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            TRAY_PROXY_REFRESH_PENDING.store(false, Ordering::Release);
+            if let Some(core) = core_state(&app) {
+                refresh_tray_proxy_groups(&app, &core).await;
+            }
+            TRAY_PROXY_REFRESH_IN_FLIGHT.store(false, Ordering::Release);
+            if !TRAY_PROXY_REFRESH_PENDING.load(Ordering::Acquire) || !try_claim_tray_refresh() {
+                return;
+            }
+        }
+    });
+}
+
+async fn refresh_tray_proxy_groups(app: &AppHandle, core: &Arc<CoreManager>) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let Some(state) = app.try_state::<TrayViewState>() else {
+        return;
+    };
+    let status_generation = state
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .status_generation;
+    let status = core.status().await;
+    let fetched_groups = if status.core_running {
+        let Ok(view) = controller::fetch_proxies(core).await else {
+            return;
+        };
+        let pinned = core.settings.lock().await.pinned_tray_groups.clone();
+        select_tray_proxy_groups(&view, &pinned)
+    } else {
+        Vec::new()
+    };
+
+    let language = current_language(app);
+    let snapshot = {
+        let mut data = state
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Preserve a fresher status published by `sync_tray_menu` during the
+        // proxy fetch; only write our snapshot when no newer status arrived.
+        if data.status_generation == status_generation {
+            data.status = Some(status);
+        }
+        let running = data.status.as_ref().is_some_and(|s| s.core_running);
+        data.proxy_groups = if running { fetched_groups } else { Vec::new() };
+        let next = TrayMenuSnapshot::from_state(
+            data.status.as_ref(),
+            language,
+            &data.summary,
+            &data.traffic,
+            &data.proxy_groups,
+        );
+        if !tray_snapshot_menu_changed(data.last_applied_snapshot.as_ref(), &next) {
+            return;
+        }
+        data.last_applied_snapshot = Some(next.clone());
+        next
+    };
+    apply_tray_menu_snapshot(app, &tray, snapshot);
+}
+
+fn spawn_select_tray_node(app: &AppHandle, generation: u64, group_index: usize, node_index: usize) {
+    // Resolve positional IDs against the exact menu generation that was
+    // clicked, never a newer snapshot flushed while the event was in flight.
+    let Some((group_name, node_name)) =
+        lookup_applied_tray_node(generation, group_index, node_index)
+    else {
+        return;
+    };
+    spawn_tray_task(app, move |app, core| async move {
+        controller::select_proxy(&core, &group_name, &node_name).await?;
+        let _ = app.emit("tray-action", "proxy-selected");
+        spawn_refresh_tray_proxy_groups(&app);
+        Ok(())
+    });
 }
 
 /// Configures the macOS status item so the live rate title never changes the
@@ -1454,7 +2072,7 @@ where
     });
 }
 
-fn spawn_mode_action(app: &AppHandle, mode: &'static str) {
+pub(crate) fn spawn_mode_action(app: &AppHandle, mode: &'static str) {
     spawn_tray_task(app, move |app, core| async move {
         commands::set_proxy_mode_inner(&app, &core, mode)
             .await
@@ -1462,7 +2080,7 @@ fn spawn_mode_action(app: &AppHandle, mode: &'static str) {
     });
 }
 
-fn spawn_toggle_system_proxy(app: &AppHandle) {
+pub(crate) fn spawn_toggle_system_proxy(app: &AppHandle) {
     spawn_tray_task(app, |app, core| async move {
         let status = core.status().await;
         let enabled = !status.system_proxy;
@@ -1472,7 +2090,7 @@ fn spawn_toggle_system_proxy(app: &AppHandle) {
     });
 }
 
-fn spawn_toggle_tun(app: &AppHandle) {
+pub(crate) fn spawn_toggle_tun(app: &AppHandle) {
     spawn_tray_task(app, |app, core| async move {
         let status = core.status().await;
         let enabled = !status.tun_enabled;
@@ -1492,7 +2110,6 @@ fn spawn_restart_core(app: &AppHandle) {
 
 fn spawn_refresh_profile(app: &AppHandle) {
     spawn_tray_task(app, |app, core| async move {
-        let _state = core.state_lock.lock().await;
         let composition = { core.settings.lock().await.composition.clone() };
         if composition.is_empty() {
             return Err(t!("tray.noActiveProfile"));
@@ -1515,7 +2132,7 @@ fn spawn_refresh_profile(app: &AppHandle) {
         let mut last_err: Option<String> = None;
         for (id, name) in &remote_ids {
             match core
-                .refresh_remote_profile_validated(&app, id, name, Some(&composition))
+                .refresh_remote_profile_validated(&app, id, name, false)
                 .await
             {
                 Ok(_) => refreshed_any = true,
@@ -1524,6 +2141,7 @@ fn spawn_refresh_profile(app: &AppHandle) {
         }
         if refreshed_any {
             let _ = app.emit("profiles-updated", ());
+            let _state = core.state_lock.lock().await;
             core.reload_or_start(&app).await?;
         }
         if let Some(err) = last_err {
@@ -1546,12 +2164,6 @@ async fn test_tray_node_delay(app: &AppHandle, core: &Arc<CoreManager>) -> Resul
     if !status.core_running {
         return Err(t!("tray.coreNotRunning"));
     }
-    let addr = status.controller_addr.clone();
-    let secret = status.controller_secret.clone();
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|e| t!("core.profile.createHttpClientFailed", e = e))?;
 
     let summary_node = app.try_state::<TrayViewState>().and_then(|state| {
         state
@@ -1563,51 +2175,20 @@ async fn test_tray_node_delay(app: &AppHandle, core: &Arc<CoreManager>) -> Resul
     let node = match summary_node.flatten() {
         Some(node) => node,
         None => {
-            let response = client
-                .get(format!("http://{addr}/proxies"))
-                .bearer_auth(&secret)
-                .send()
+            let view = controller::fetch_proxies(core)
                 .await
                 .map_err(|e| t!("tray.readProxiesFailed", e = e))?;
-            let payload: serde_json::Value = response
-                .json()
-                .await
-                .map_err(|e| t!("tray.parseProxiesFailed", e = e))?;
-            payload
-                .get("proxies")
-                .and_then(|value| value.as_object())
-                .and_then(|map| {
-                    map.values().find_map(|item| {
-                        item.get("now")
-                            .and_then(|now| now.as_str())
-                            .map(str::to_string)
-                    })
-                })
+            view.groups
+                .iter()
+                .find(|group| !group.now.is_empty())
+                .map(|group| group.now.clone())
                 .ok_or_else(|| t!("tray.selectedNodeMissing"))?
         }
     };
 
-    let encoded: String = url::form_urlencoded::byte_serialize(node.as_bytes()).collect();
-    let response = client
-        .get(format!(
-            "http://{addr}/proxies/{encoded}/delay?url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204&timeout=5000"
-        ))
-        .bearer_auth(&secret)
-        .send()
-        .await
-        .map_err(|e| t!("tray.delayTestRequestFailed", e = e))?;
-    let delay = if response.status().is_success() {
-        response
-            .json::<serde_json::Value>()
-            .await
-            .ok()
-            .and_then(|value| value.get("delay").and_then(|d| d.as_u64()))
-            .map(|d| d as u32)
-            .unwrap_or(0)
-    } else {
-        0
-    };
+    let delay = controller::test_node_delay(core, &node).await.max(0) as u32;
     set_tray_summary(app, Some(node), Some(delay));
+    spawn_refresh_tray_proxy_groups(app);
     Ok(())
 }
 
@@ -1648,15 +2229,43 @@ fn write_clipboard(text: &str) -> bool {
     false
 }
 
-fn copy_proxy_env_to_clipboard(app: &AppHandle) {
+const PROXY_ENV_TEMPLATE_LABEL_KEYS: [&str; 6] = [
+    "tray.copyProxyEnvSh",
+    "tray.copyProxyEnvFish",
+    "tray.copyProxyEnvPowerShell",
+    "tray.copyProxyEnvGit",
+    "tray.copyProxyEnvNpm",
+    "tray.copyProxyEnvCurl",
+];
+
+fn format_proxy_env_snippet(shell: &str, host: &str, port: u16) -> String {
+    match shell {
+        "fish" => format!(
+            "set -gx https_proxy http://{host}:{port}; set -gx http_proxy http://{host}:{port}; set -gx all_proxy socks5://{host}:{port}"
+        ),
+        "powershell" => format!(
+            "$env:HTTPS_PROXY=\"http://{host}:{port}\"; $env:HTTP_PROXY=\"http://{host}:{port}\"; $env:ALL_PROXY=\"socks5://{host}:{port}\""
+        ),
+        "git" => format!(
+            "git config --global http.proxy http://{host}:{port} && git config --global https.proxy http://{host}:{port}"
+        ),
+        "npm" => format!(
+            "npm config set proxy http://{host}:{port} && npm config set https-proxy http://{host}:{port}"
+        ),
+        "curl" => format!("curl -x http://{host}:{port} https://api.ipify.org"),
+        _ => format!(
+            "export https_proxy=http://{host}:{port} http_proxy=http://{host}:{port} all_proxy=socks5://{host}:{port}"
+        ),
+    }
+}
+
+fn copy_proxy_env_to_clipboard(app: &AppHandle, shell: &str) {
     let port = app
         .try_state::<Arc<CoreManager>>()
         .and_then(|core| core.settings.try_lock().ok().map(|s| s.mixed_port))
         .unwrap_or(7897);
 
-    let snippet = format!(
-        "export https_proxy=http://127.0.0.1:{port} http_proxy=http://127.0.0.1:{port} all_proxy=socks5://127.0.0.1:{port}"
-    );
+    let snippet = format_proxy_env_snippet(shell, "127.0.0.1", port);
     if write_clipboard(&snippet) {
         let _ = app.emit("tray-action", "copied:env");
     }
@@ -2047,10 +2656,12 @@ mod tests {
             Language::ZhCn,
             &TrayProxySummary::default(),
             &TrayTrafficData::default(),
+            &[],
         );
         assert_eq!(default_snapshot.mode, "rule");
         assert!(!default_snapshot.running);
         assert!(!default_snapshot.system_proxy);
+        assert!(!default_snapshot.system_proxy_mismatch);
         assert!(!default_snapshot.tun);
         assert_eq!(default_snapshot.status_text, "Vanta · 内核已停止");
         assert_eq!(default_snapshot.summary_text, "未选择节点");
@@ -2065,6 +2676,7 @@ mod tests {
             observed_mode: "global".to_string(),
             desired_mode: "global".to_string(),
             system_proxy: true,
+            desired_system_proxy: true,
             tun_enabled: true,
             leak_protection_enabled: false,
             service_installed: true,
@@ -2089,14 +2701,162 @@ mod tests {
         };
 
         let active_snapshot =
-            TrayMenuSnapshot::from_state(Some(&status), Language::EnUs, &summary, &traffic);
+            TrayMenuSnapshot::from_state(Some(&status), Language::EnUs, &summary, &traffic, &[]);
         assert_eq!(active_snapshot.mode, "global");
         assert!(active_snapshot.running);
         assert!(active_snapshot.system_proxy);
+        assert!(!active_snapshot.system_proxy_mismatch);
         assert!(active_snapshot.tun);
         assert_eq!(active_snapshot.status_text, "Vanta · Running (GLOBAL)");
         assert_eq!(active_snapshot.summary_text, "Tokyo 01 · 38 ms");
         assert_eq!(active_snapshot.traffic_text, "↓ 4.0 KB/s · ↑ 2.0 KB/s");
+
+        let mut mismatch_status = status.clone();
+        mismatch_status.system_proxy = false;
+        let mismatch = TrayMenuSnapshot::from_state(
+            Some(&mismatch_status),
+            Language::EnUs,
+            &summary,
+            &traffic,
+            &[],
+        );
+        assert!(mismatch.system_proxy_mismatch);
+        assert!(super::tray_snapshot_menu_changed(
+            Some(&active_snapshot),
+            &mismatch
+        ));
+        assert!(!super::tray_snapshot_menu_changed(
+            Some(&active_snapshot),
+            &active_snapshot
+        ));
+    }
+
+    #[test]
+    fn selects_primary_and_up_to_three_pinned_selector_groups() {
+        use crate::core::models::{MihomoProxiesView, ProxyGroupView, ProxyNodeView};
+        use std::collections::BTreeMap;
+
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "HK-01".into(),
+            ProxyNodeView {
+                name: "HK-01".into(),
+                node_type: "Shadowsocks".into(),
+                udp: true,
+                delay: Some(42),
+            },
+        );
+        let view = MihomoProxiesView {
+            groups: vec![
+                ProxyGroupView {
+                    name: "AUTO".into(),
+                    group_type: "URLTest".into(),
+                    now: "HK-01".into(),
+                    all: vec!["HK-01".into()],
+                    icon: None,
+                    fixed: None,
+                },
+                ProxyGroupView {
+                    name: "PROXY".into(),
+                    group_type: "Selector".into(),
+                    now: "HK-01".into(),
+                    all: vec!["HK-01".into()],
+                    icon: None,
+                    fixed: None,
+                },
+                ProxyGroupView {
+                    name: "G1".into(),
+                    group_type: "Selector".into(),
+                    now: "HK-01".into(),
+                    all: vec!["HK-01".into()],
+                    icon: None,
+                    fixed: None,
+                },
+                ProxyGroupView {
+                    name: "G2".into(),
+                    group_type: "Selector".into(),
+                    now: "HK-01".into(),
+                    all: vec!["HK-01".into()],
+                    icon: None,
+                    fixed: None,
+                },
+                ProxyGroupView {
+                    name: "G3".into(),
+                    group_type: "Selector".into(),
+                    now: "HK-01".into(),
+                    all: vec!["HK-01".into()],
+                    icon: None,
+                    fixed: None,
+                },
+                ProxyGroupView {
+                    name: "G4".into(),
+                    group_type: "Selector".into(),
+                    now: "HK-01".into(),
+                    all: vec!["HK-01".into()],
+                    icon: None,
+                    fixed: None,
+                },
+            ],
+            nodes,
+        };
+        let selected = super::select_tray_proxy_groups(
+            &view,
+            &[
+                "AUTO".into(),
+                "PROXY".into(),
+                "G1".into(),
+                "G2".into(),
+                "G3".into(),
+                "G4".into(),
+            ],
+        );
+        let names: Vec<&str> = selected.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, vec!["PROXY", "G1", "G2", "G3"]);
+        assert_eq!(
+            super::format_tray_group_title(Language::EnUs, &selected[0]),
+            "PROXY · HK-01 42ms"
+        );
+        assert_eq!(
+            super::parse_tray_group_node_id("tray-g7-group-2-node-5"),
+            Some((7, 2, 5))
+        );
+        assert_eq!(super::parse_tray_group_node_id("tray-group-2-node-5"), None);
+        assert_eq!(super::parse_tray_group_node_id("mode_rule"), None);
+
+        let mut ring = std::collections::VecDeque::new();
+        let gen1 = vec![super::TrayGroupSnapshot {
+            name: "PROXY".into(),
+            now: "A".into(),
+            nodes: vec![super::TrayGroupNodeSnapshot {
+                name: "A".into(),
+                delay: None,
+            }],
+        }];
+        let gen2 = vec![super::TrayGroupSnapshot {
+            name: "PROXY".into(),
+            now: "B".into(),
+            nodes: vec![super::TrayGroupNodeSnapshot {
+                name: "B".into(),
+                delay: None,
+            }],
+        }];
+        super::store_applied_tray_groups_in(&mut ring, 1, &gen1);
+        super::store_applied_tray_groups_in(&mut ring, 2, &gen2);
+        assert_eq!(
+            super::lookup_applied_tray_node_in(&ring, 1, 0, 0),
+            Some(("PROXY".into(), "A".into()))
+        );
+        assert_eq!(
+            super::lookup_applied_tray_node_in(&ring, 2, 0, 0),
+            Some(("PROXY".into(), "B".into()))
+        );
+        // Ring caps at MAX_APPLIED_TRAY_GENERATIONS.
+        for g in 3..=6 {
+            super::store_applied_tray_groups_in(&mut ring, g, &gen2);
+        }
+        assert_eq!(ring.len(), super::MAX_APPLIED_TRAY_GENERATIONS);
+        assert_eq!(super::lookup_applied_tray_node_in(&ring, 1, 0, 0), None);
+        assert!(super::lookup_applied_tray_node_in(&ring, 6, 0, 0).is_some());
     }
 
     #[test]
@@ -2419,5 +3179,23 @@ mod tests {
                 after_stale + super::MACOS_WORKSPACE_OPEN_COOLDOWN + Duration::from_millis(1)
             )
             .is_some());
+    }
+
+    #[test]
+    fn format_proxy_env_snippet_supports_all_templates() {
+        use super::format_proxy_env_snippet;
+
+        assert!(format_proxy_env_snippet("sh", "127.0.0.1", 7897)
+            .contains("export https_proxy=http://127.0.0.1:7897"));
+        assert!(format_proxy_env_snippet("fish", "127.0.0.1", 7897)
+            .contains("set -gx https_proxy http://127.0.0.1:7897"));
+        assert!(format_proxy_env_snippet("powershell", "127.0.0.1", 7897)
+            .contains("$env:HTTPS_PROXY=\"http://127.0.0.1:7897\""));
+        assert!(format_proxy_env_snippet("git", "192.168.1.5", 7898)
+            .contains("git config --global http.proxy http://192.168.1.5:7898"));
+        assert!(format_proxy_env_snippet("npm", "127.0.0.1", 7897)
+            .contains("npm config set proxy http://127.0.0.1:7897"));
+        assert!(format_proxy_env_snippet("curl", "127.0.0.1", 7897)
+            .contains("curl -x http://127.0.0.1:7897"));
     }
 }

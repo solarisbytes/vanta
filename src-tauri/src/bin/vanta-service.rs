@@ -31,14 +31,56 @@ mod unix_daemon {
     use vanta_lib::t;
     use vanta_lib::GEODATA_FILES;
 
+    #[cfg(target_os = "macos")]
     const INSTALL_DIR: &str = "/Library/Application Support/Vanta";
+    #[cfg(target_os = "macos")]
     const INSTALLED_CORE_PATH: &str = "/Library/Application Support/Vanta/bin/mihomo";
+    #[cfg(target_os = "macos")]
     const SOCKET_PATH: &str = "/Library/Application Support/Vanta/service.sock";
+    #[cfg(target_os = "macos")]
     const PID_PATH: &str = "/Library/Application Support/Vanta/mihomo.pid";
+    #[cfg(target_os = "macos")]
     const LOG_PATH: &str = "/Library/Application Support/Vanta/mihomo.log";
+    #[cfg(target_os = "macos")]
     const ROOT_CONFIG_PATH: &str = "/Library/Application Support/Vanta/runtime.yaml";
+    #[cfg(target_os = "macos")]
     const ROOT_DATA_DIR: &str = "/Library/Application Support/Vanta/data";
+    #[cfg(target_os = "macos")]
     const POLICY_PATH: &str = "/Library/Application Support/Vanta/service-policy.json";
+
+    #[cfg(target_os = "linux")]
+    const INSTALL_DIR: &str = "/var/lib/vanta";
+    #[cfg(target_os = "linux")]
+    const INSTALLED_CORE_PATH: &str = "/var/lib/vanta/bin/mihomo";
+    #[cfg(target_os = "linux")]
+    const SOCKET_PATH: &str = "/var/lib/vanta/service.sock";
+    #[cfg(target_os = "linux")]
+    const PID_PATH: &str = "/var/lib/vanta/mihomo.pid";
+    #[cfg(target_os = "linux")]
+    const LOG_PATH: &str = "/var/lib/vanta/mihomo.log";
+    #[cfg(target_os = "linux")]
+    const ROOT_CONFIG_PATH: &str = "/var/lib/vanta/runtime.yaml";
+    #[cfg(target_os = "linux")]
+    const ROOT_DATA_DIR: &str = "/var/lib/vanta/data";
+    #[cfg(target_os = "linux")]
+    const POLICY_PATH: &str = "/var/lib/vanta/service-policy.json";
+
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    const INSTALL_DIR: &str = "/var/lib/vanta";
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    const INSTALLED_CORE_PATH: &str = "/var/lib/vanta/bin/mihomo";
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    const SOCKET_PATH: &str = "/var/lib/vanta/service.sock";
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    const PID_PATH: &str = "/var/lib/vanta/mihomo.pid";
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    const LOG_PATH: &str = "/var/lib/vanta/mihomo.log";
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    const ROOT_CONFIG_PATH: &str = "/var/lib/vanta/runtime.yaml";
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    const ROOT_DATA_DIR: &str = "/var/lib/vanta/data";
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    const POLICY_PATH: &str = "/var/lib/vanta/service-policy.json";
     const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
     const MAX_GEODATA_BYTES: u64 = 128 * 1024 * 1024;
     const MAX_CONCURRENT_CONNECTIONS: usize = 8;
@@ -273,6 +315,7 @@ mod unix_daemon {
         comm.trim() == INSTALLED_CORE_PATH
     }
 
+    #[cfg(target_os = "macos")]
     fn process_comm(pid: u32) -> Option<String> {
         Command::new("/bin/ps")
             .arg("-p")
@@ -286,6 +329,19 @@ mod unix_daemon {
             .filter(|comm| !comm.is_empty())
     }
 
+    #[cfg(target_os = "linux")]
+    fn process_comm(pid: u32) -> Option<String> {
+        let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+        let path = exe.to_string_lossy();
+        let cleaned = path.strip_suffix(" (deleted)").unwrap_or(&path).trim();
+        (!cleaned.is_empty()).then(|| cleaned.to_string())
+    }
+
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    fn process_comm(_pid: u32) -> Option<String> {
+        None
+    }
+
     /// True only for the service-installed core binary. Checking the exact path
     /// avoids signaling an unrelated process that reused a recorded PID or a
     /// user-mode sidecar that also happens to be named mihomo.
@@ -296,6 +352,7 @@ mod unix_daemon {
     /// Parses `ps -axo pid=,comm=` output into PIDs whose executable is exactly
     /// the service-installed core (paths contain spaces, so split only the PID
     /// off).
+    #[cfg(any(target_os = "macos", test))]
     fn parse_installed_core_pids(ps_output: &str) -> Vec<u32> {
         ps_output
             .lines()
@@ -346,15 +403,42 @@ mod unix_daemon {
     /// killed mid-flight) can leave its root Mihomo child orphaned, still bound
     /// to the controller/proxy ports. Matching the exact installed binary path
     /// keeps this from touching user-mode sidecars or unrelated processes.
-    fn kill_orphan_cores() {
+    #[cfg(target_os = "macos")]
+    fn list_orphan_core_pids() -> Vec<u32> {
         let output = match Command::new("/bin/ps")
             .args(["-axo", "pid=,comm="])
             .output()
         {
             Ok(output) if output.status.success() => output,
-            _ => return,
+            _ => return Vec::new(),
         };
-        let pids = parse_installed_core_pids(&String::from_utf8_lossy(&output.stdout));
+        parse_installed_core_pids(&String::from_utf8_lossy(&output.stdout))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn list_orphan_core_pids() -> Vec<u32> {
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        let mut pids = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            if pid_is_installed_core(pid) {
+                pids.push(pid);
+            }
+        }
+        pids
+    }
+
+    #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+    fn list_orphan_core_pids() -> Vec<u32> {
+        Vec::new()
+    }
+
+    fn kill_orphan_cores() {
+        let pids = list_orphan_core_pids();
         if pids.is_empty() {
             return;
         }

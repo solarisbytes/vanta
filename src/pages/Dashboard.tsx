@@ -20,6 +20,9 @@ export function DashboardPage() {
   const binaryFound = useAppStore((s) => s.binaryFound);
   const startCore = useAppStore((s) => s.startCore);
   const coreRunning = useAppStore((s) => s.coreRunning);
+  const systemProxy = useAppStore((s) => s.systemProxy);
+  const desiredSystemProxy = useAppStore((s) => s.desiredSystemProxy);
+  const toggleSystemProxy = useAppStore((s) => s.toggleSystemProxy);
   const lastError = useAppStore((s) => s.lastError);
   const profiles = useAppStore((s) => s.profiles);
   const activeProfileId = useAppStore((s) => s.activeProfileId);
@@ -63,6 +66,19 @@ export function DashboardPage() {
             }
           >
             {t("dashboard.missingBinary.description")}
+          </InlineAlert>
+        )}
+
+        {coreRunning && desiredSystemProxy && !systemProxy && (
+          <InlineAlert
+            variant="warning"
+            action={
+              <Button size="sm" variant="secondary" onClick={() => void toggleSystemProxy(true)}>
+                {t("dashboard.controls.systemProxy.restore")}
+              </Button>
+            }
+          >
+            {t("dashboard.controls.systemProxy.mismatch")}
           </InlineAlert>
         )}
 

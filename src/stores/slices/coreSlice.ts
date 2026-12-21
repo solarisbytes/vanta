@@ -1,5 +1,6 @@
 import type { StateCreator } from "zustand";
 import i18n from "@/i18n";
+import { DEFAULT_DELAY_TEST_URL } from "@/lib/defaults";
 import { showErrorToast } from "@/lib/toast";
 import {
   checkAppUpdate as ipcCheckAppUpdate,
@@ -46,6 +47,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
   mode: "rule",
   desiredMode: "rule",
   systemProxy: !isTauriRuntime(),
+  desiredSystemProxy: !isTauriRuntime(),
   tunEnabled: false,
   tunSupported: true,
   leakProtectionEnabled: false,
@@ -82,6 +84,17 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
   autoSelectFastest: false,
   tunDnsPolicy: "leak_safe",
   tunDnsNameservers: "https://1.1.1.1/dns-query, https://8.8.8.8/dns-query",
+  tunStack: "mixed",
+  tunStrictRoute: true,
+  bypassEntries: [],
+  delayTestUrl: DEFAULT_DELAY_TEST_URL,
+  pinnedTrayGroups: [],
+  globalShortcuts: {
+    toggleSystemProxy: null,
+    toggleTun: null,
+    cycleMode: null,
+    toggleWindow: null,
+  },
   geodataStatus: null,
   geodataUpdating: false,
   coreUpdateStatus: null,
@@ -116,6 +129,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
       mode: status.observedMode,
       desiredMode: status.desiredMode ?? status.observedMode,
       systemProxy: status.systemProxy,
+      desiredSystemProxy: status.desiredSystemProxy ?? status.systemProxy,
       tunEnabled: status.tunEnabled,
       tunSupported: status.tunSupported ?? true,
       leakProtectionEnabled: status.leakProtectionEnabled,

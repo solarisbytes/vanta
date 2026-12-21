@@ -1,5 +1,5 @@
 use crate::core::config_engine::count_yaml_entities;
-use crate::core::models::{AppSettings, ProfileMeta, UiState};
+use crate::core::models::{AppSettings, ProfileFetchMode, ProfileMeta, UiState};
 use crate::core::paths::AppPaths;
 use crate::core::storage::{atomic_write_text, JsonFile, LoadOutcome};
 use crate::t;
@@ -76,7 +76,7 @@ pub fn save_ui_state(paths: &AppPaths, state: &UiState) -> Result<(), String> {
     JsonFile::standard(&paths.ui_state_file).save(state)
 }
 
-fn validate_profile_id(id: &str) -> Result<(), String> {
+pub(crate) fn validate_profile_id(id: &str) -> Result<(), String> {
     if crate::core::snapshot::is_valid_profile_id(id) {
         Ok(())
     } else {
@@ -291,7 +291,7 @@ pub fn delete_migration_report(paths: &AppPaths) {
 }
 
 pub fn load_profiles(paths: &AppPaths) -> Vec<ProfileMeta> {
-    match JsonFile::secret(&paths.profiles_index).load::<Vec<ProfileMeta>>() {
+    let mut profiles = match JsonFile::secret(&paths.profiles_index).load::<Vec<ProfileMeta>>() {
         LoadOutcome::Ok(v) => v,
         LoadOutcome::Recovered { value, err } => {
             eprintln!("[vanta] profiles.json 已从备份恢复: {err}");
@@ -305,7 +305,11 @@ pub fn load_profiles(paths: &AppPaths) -> Vec<ProfileMeta> {
             Vec::new()
         }
         LoadOutcome::Missing => Vec::new(),
+    };
+    for profile in &mut profiles {
+        profile.has_previous_version = paths.profile_yaml_backup(&profile.id).is_file();
     }
+    profiles
 }
 
 pub fn save_profiles(paths: &AppPaths, profiles: &[ProfileMeta]) -> Result<(), String> {
@@ -325,6 +329,225 @@ pub fn write_profile_yaml(paths: &AppPaths, id: &str, yaml: &str) -> Result<(), 
     atomic_write_text(&paths.profile_yaml(id), yaml, false)
 }
 
+pub fn has_profile_yaml_backup(paths: &AppPaths, id: &str) -> bool {
+    validate_profile_id(id).is_ok() && paths.profile_yaml_backup(id).is_file()
+}
+
+pub fn read_profile_yaml_backup(paths: &AppPaths, id: &str) -> Result<String, String> {
+    validate_profile_id(id)?;
+    let bak = paths.profile_yaml_backup(id);
+    if !bak.is_file() {
+        return Err(t!("core.profile.noPreviousBackup"));
+    }
+    fs::read_to_string(bak).map_err(|e| t!("core.profile.readProfileYamlFailed", e = e))
+}
+
+pub fn write_profile_yaml_backup(paths: &AppPaths, id: &str, yaml: &str) -> Result<(), String> {
+    validate_profile_id(id)?;
+    atomic_write_text(&paths.profile_yaml_backup(id), yaml, false)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProfileBackupMeta {
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+    pub expire_at: Option<i64>,
+    pub updated_at: i64,
+}
+
+pub(crate) fn write_profile_backup_meta(
+    paths: &AppPaths,
+    id: &str,
+    meta: &ProfileBackupMeta,
+) -> Result<(), String> {
+    validate_profile_id(id)?;
+    let encoded = serde_json::to_string(meta)
+        .map_err(|e| t!("core.profile.writeProfileYamlFailed", e = e))?;
+    atomic_write_text(&paths.profile_yaml_backup_meta(id), &encoded, false)
+}
+
+pub(crate) fn write_profile_backup(
+    paths: &AppPaths,
+    id: &str,
+    yaml: &str,
+    meta: &ProfileMeta,
+) -> Result<(), String> {
+    validate_profile_id(id)?;
+    write_profile_yaml_backup(paths, id, yaml)?;
+    let backup_meta = ProfileBackupMeta {
+        used_bytes: meta.used_bytes,
+        total_bytes: meta.total_bytes,
+        expire_at: meta.expire_at,
+        updated_at: meta.updated_at,
+    };
+    if let Err(err) = write_profile_backup_meta(paths, id, &backup_meta) {
+        let _ = fs::remove_file(paths.profile_yaml_backup(id));
+        let _ = fs::remove_file(paths.profile_yaml_backup_meta(id));
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub(crate) fn read_profile_backup_meta(paths: &AppPaths, id: &str) -> Option<ProfileBackupMeta> {
+    validate_profile_id(id).ok()?;
+    let raw = fs::read_to_string(paths.profile_yaml_backup_meta(id)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn remove_profile_yaml_backup(paths: &AppPaths, id: &str) {
+    if validate_profile_id(id).is_err() {
+        return;
+    }
+    let bak = paths.profile_yaml_backup(id);
+    if bak.exists() {
+        let _ = fs::remove_file(bak);
+    }
+    let meta = paths.profile_yaml_backup_meta(id);
+    if meta.exists() {
+        let _ = fs::remove_file(meta);
+    }
+}
+
+fn extract_yaml_names_and_rule_count(raw_yaml: &str) -> (Vec<String>, Vec<String>, usize) {
+    let Ok(doc) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(raw_yaml) else {
+        return (Vec::new(), Vec::new(), 0);
+    };
+    let Some(map) = doc.as_mapping() else {
+        return (Vec::new(), Vec::new(), 0);
+    };
+    let extract_names = |key: &str| -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        if let Some(seq) = map
+            .get(serde_yaml_ng::Value::from(key))
+            .and_then(|v| v.as_sequence())
+        {
+            for item in seq {
+                if let Some(name) = item
+                    .as_mapping()
+                    .and_then(|m| m.get(serde_yaml_ng::Value::from("name")))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if seen.insert(name.to_string()) {
+                        out.push(name.to_string());
+                    }
+                }
+            }
+        }
+        out
+    };
+    let nodes = extract_names("proxies");
+    let groups = extract_names("proxy-groups");
+    let rules = map
+        .get(serde_yaml_ng::Value::from("rules"))
+        .and_then(|v| v.as_sequence())
+        .map_or(0, Vec::len);
+    (nodes, groups, rules)
+}
+
+/// Compute a lightweight structural diff between two raw profile YAML snapshots.
+pub fn compute_profile_diff(
+    profile_id: &str,
+    profile_name: &str,
+    old_yaml: &str,
+    new_yaml: &str,
+) -> crate::core::models::ProfileDiffSummary {
+    let (old_nodes, old_groups, old_rules) = extract_yaml_names_and_rule_count(old_yaml);
+    let (new_nodes, new_groups, new_rules) = extract_yaml_names_and_rule_count(new_yaml);
+    let old_node_set: std::collections::HashSet<&str> =
+        old_nodes.iter().map(String::as_str).collect();
+    let new_node_set: std::collections::HashSet<&str> =
+        new_nodes.iter().map(String::as_str).collect();
+    let old_group_set: std::collections::HashSet<&str> =
+        old_groups.iter().map(String::as_str).collect();
+    let new_group_set: std::collections::HashSet<&str> =
+        new_groups.iter().map(String::as_str).collect();
+
+    let added_nodes: Vec<String> = new_nodes
+        .iter()
+        .filter(|n| !old_node_set.contains(n.as_str()))
+        .cloned()
+        .collect();
+    let removed_nodes: Vec<String> = old_nodes
+        .iter()
+        .filter(|n| !new_node_set.contains(n.as_str()))
+        .cloned()
+        .collect();
+    let added_groups: Vec<String> = new_groups
+        .iter()
+        .filter(|g| !old_group_set.contains(g.as_str()))
+        .cloned()
+        .collect();
+    let removed_groups: Vec<String> = old_groups
+        .iter()
+        .filter(|g| !new_group_set.contains(g.as_str()))
+        .cloned()
+        .collect();
+
+    let previous_node_count = old_nodes.len();
+    let current_node_count = new_nodes.len();
+    let node_drop_warning =
+        previous_node_count > 0 && current_node_count.saturating_mul(2) < previous_node_count;
+
+    crate::core::models::ProfileDiffSummary {
+        profile_id: profile_id.to_string(),
+        profile_name: profile_name.to_string(),
+        added_nodes,
+        removed_nodes,
+        added_groups,
+        removed_groups,
+        previous_node_count,
+        current_node_count,
+        rule_count_delta: (new_rules as i64) - (old_rules as i64),
+        node_drop_warning,
+    }
+}
+
+pub fn commit_rolled_back_profile(
+    paths: &AppPaths,
+    id: &str,
+    backup_yaml: &str,
+) -> Result<ProfileMeta, String> {
+    validate_profile_id(id)?;
+    let mut profiles = load_profiles(paths);
+    let idx = profiles
+        .iter()
+        .position(|p| p.id == id)
+        .ok_or_else(|| t!("commands.profileNotFound"))?;
+
+    let (node_count, rule_count) = count_yaml_entities(backup_yaml);
+    let current_yaml = read_profile_yaml(paths, id).ok();
+    let backup_meta = read_profile_backup_meta(paths, id);
+    write_profile_yaml(paths, id, backup_yaml)?;
+
+    let target = &mut profiles[idx];
+    target.updated_at = backup_meta
+        .as_ref()
+        .map(|meta| meta.updated_at)
+        .unwrap_or_else(|| Utc::now().timestamp_millis());
+    if let Some(meta) = &backup_meta {
+        target.used_bytes = meta.used_bytes;
+        target.total_bytes = meta.total_bytes;
+        target.expire_at = meta.expire_at;
+    }
+    target.node_count = node_count;
+    target.rule_count = rule_count;
+    target.has_previous_version = false;
+
+    let updated = target.clone();
+    if let Err(err) = save_profiles(paths, &profiles) {
+        if let Some(previous) = current_yaml.as_deref() {
+            let _ = write_profile_yaml(paths, id, previous);
+        }
+        return Err(err);
+    }
+    remove_profile_yaml_backup(paths, id);
+    Ok(updated)
+}
+
 pub(crate) fn validate_remote_url(url: &str) -> Result<(), String> {
     let parsed =
         reqwest::Url::parse(url).map_err(|e| t!("core.profile.invalidProfileUrlDetail", e = e))?;
@@ -338,12 +561,16 @@ pub fn validate_profile_headers(headers: &BTreeMap<String, String>) -> Result<()
     if headers.len() > 20 {
         return Err(t!("core.profile.customHeadersMax"));
     }
+    let mut seen_lower = std::collections::HashSet::new();
     for (name, value) in headers {
         if name.trim().is_empty() || name.len() > 64 {
             return Err(t!("core.profile.invalidHeaderName", name = name));
         }
         HeaderName::from_bytes(name.as_bytes())
             .map_err(|_| t!("core.profile.invalidHeaderName", name = name))?;
+        if !seen_lower.insert(name.trim().to_ascii_lowercase()) {
+            return Err(t!("core.profile.duplicateHeaderName", name = name));
+        }
         if value.len() > 1024 || value.contains('\r') || value.contains('\n') {
             return Err(t!("core.profile.invalidHeaderValue", name = name));
         }
@@ -353,8 +580,84 @@ pub fn validate_profile_headers(headers: &BTreeMap<String, String>) -> Result<()
     Ok(())
 }
 
-const MAX_PROFILE_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_PROFILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PROFILE_REDIRECTS: usize = 5;
+const FETCH_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const FETCH_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const AUTO_PROXY_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const AUTO_PROXY_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RemoteFetchContext {
+    pub mode: ProfileFetchMode,
+    pub core_running: bool,
+    pub mixed_port: u16,
+}
+
+enum FetchError {
+    Transport(reqwest::Error),
+    GatewayStatus(reqwest::StatusCode),
+    Fatal(String),
+}
+
+impl FetchError {
+    fn should_fallback_to_direct(&self) -> bool {
+        match self {
+            // Retry once directly when the proxy transport cannot connect, times out,
+            // or returns 502/503/504 (typical when the active node is dead).
+            Self::Transport(err) => err.is_connect() || err.is_timeout(),
+            Self::GatewayStatus(_) => true,
+            Self::Fatal(_) => false,
+        }
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::Transport(req_err) => {
+                t!(
+                    "core.profile.fetchProfileFailed",
+                    e = format_reqwest_error(req_err)
+                )
+            }
+            Self::GatewayStatus(status) => t!("core.profile.profileHttpStatus", arg0 = status),
+            Self::Fatal(msg) => msg,
+        }
+    }
+}
+
+fn format_reqwest_error(err: reqwest::Error) -> String {
+    err.without_url().to_string()
+}
+
+fn build_fetch_client(
+    proxy_port: Option<u16>,
+    connect_timeout: std::time::Duration,
+    total_timeout: std::time::Duration,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .connect_timeout(connect_timeout)
+        .timeout(total_timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("clash-verge/v2.0.0 mihomo/1.19");
+    if let Some(port) = proxy_port {
+        let proxy_url = format!("http://127.0.0.1:{port}");
+        let proxy = reqwest::Proxy::all(&proxy_url).map_err(|e| {
+            t!(
+                "core.profile.createHttpClientFailed",
+                e = format_reqwest_error(e)
+            )
+        })?;
+        builder = builder.proxy(proxy);
+    } else {
+        builder = builder.no_proxy();
+    }
+    builder.build().map_err(|e| {
+        t!(
+            "core.profile.createHttpClientFailed",
+            e = format_reqwest_error(e)
+        )
+    })
+}
 
 fn is_same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
     a.scheme().eq_ignore_ascii_case(b.scheme())
@@ -363,21 +666,13 @@ fn is_same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
         && a.port_or_known_default() == b.port_or_known_default()
 }
 
-pub async fn fetch_remote_profile(
+async fn fetch_remote_with_client(
+    client: &reqwest::Client,
     url: &str,
     headers: &BTreeMap<String, String>,
-) -> Result<(String, ProfileUserInfo), String> {
-    validate_remote_url(url)?;
-    validate_profile_headers(headers)?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("clash-verge/v2.0.0 mihomo/1.19")
-        .build()
-        .map_err(|e| t!("core.profile.createHttpClientFailed", e = e))?;
-
-    let mut current_url =
-        reqwest::Url::parse(url).map_err(|e| t!("core.profile.invalidProfileUrl", e = e))?;
+) -> Result<(String, ProfileUserInfo), FetchError> {
+    let mut current_url = reqwest::Url::parse(url)
+        .map_err(|e| FetchError::Fatal(t!("core.profile.invalidProfileUrl", e = e)))?;
     let mut send_custom_headers = true;
     let mut response = None;
 
@@ -388,24 +683,24 @@ pub async fn fetch_remote_profile(
                 request = request.header(name.as_str(), value.as_str());
             }
         }
-        let resp = request
-            .send()
-            .await
-            .map_err(|e| t!("core.profile.fetchProfileFailed", e = e))?;
+        let resp = match request.send().await {
+            Ok(resp) => resp,
+            Err(err) => return Err(FetchError::Transport(err)),
+        };
 
         if resp.status().is_redirection() {
             if hop == MAX_PROFILE_REDIRECTS {
-                return Err(t!("core.profile.tooManyRedirects"));
+                return Err(FetchError::Fatal(t!("core.profile.tooManyRedirects")));
             }
             let location = resp
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| t!("core.profile.redirectMissingLocation"))?;
+                .ok_or_else(|| FetchError::Fatal(t!("core.profile.redirectMissingLocation")))?;
             let next_url = current_url
                 .join(location)
-                .map_err(|e| t!("core.profile.invalidRedirectUrl", e = e))?;
-            validate_remote_url(next_url.as_str())?;
+                .map_err(|e| FetchError::Fatal(t!("core.profile.invalidRedirectUrl", e = e)))?;
+            validate_remote_url(next_url.as_str()).map_err(FetchError::Fatal)?;
             if !is_same_origin(&current_url, &next_url) {
                 send_custom_headers = false;
             }
@@ -416,13 +711,18 @@ pub async fn fetch_remote_profile(
         break;
     }
 
-    let response = response.ok_or_else(|| t!("core.profile.tooManyRedirects"))?;
+    let response =
+        response.ok_or_else(|| FetchError::Fatal(t!("core.profile.tooManyRedirects")))?;
 
     if !response.status().is_success() {
-        return Err(t!(
+        let status = response.status();
+        if matches!(status.as_u16(), 502..=504) {
+            return Err(FetchError::GatewayStatus(status));
+        }
+        return Err(FetchError::Fatal(t!(
             "core.profile.profileHttpStatus",
-            arg0 = response.status()
-        ));
+            arg0 = status
+        )));
     }
 
     let userinfo = response
@@ -441,28 +741,94 @@ pub async fn fetch_remote_profile(
                 max = MAX_PROFILE_BYTES / (1024 * 1024)
             )
         },
-        |e| t!("core.profile.readProfileContentFailed", e = e),
+        |e| {
+            t!(
+                "core.profile.readProfileContentFailed",
+                e = format_reqwest_error(e)
+            )
+        },
     )
-    .await?;
+    .await
+    .map_err(FetchError::Fatal)?;
     let body = String::from_utf8(raw_bytes)
-        .map_err(|e| t!("core.profile.readProfileContentFailed", e = e))?;
+        .map_err(|e| FetchError::Fatal(t!("core.profile.readProfileContentFailed", e = e)))?;
 
     // Basic YAML sanity check before saving
     serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&body)
-        .map_err(|e| t!("core.profile.fetchedNotVantaYaml", e = e))?;
+        .map_err(|e| FetchError::Fatal(t!("core.profile.fetchedNotVantaYaml", e = e)))?;
 
     Ok((body, userinfo))
 }
 
-pub async fn import_remote_profile(
+pub async fn fetch_remote_profile(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    ctx: RemoteFetchContext,
+) -> Result<(String, ProfileUserInfo), String> {
+    validate_remote_url(url)?;
+    validate_profile_headers(headers)?;
+
+    let proxy_available = ctx.core_running && ctx.mixed_port > 0;
+    match ctx.mode {
+        ProfileFetchMode::Direct => {
+            let client = build_fetch_client(None, FETCH_CONNECT_TIMEOUT, FETCH_TOTAL_TIMEOUT)?;
+            fetch_remote_with_client(&client, url, headers)
+                .await
+                .map_err(FetchError::into_message)
+        }
+        ProfileFetchMode::Proxy => {
+            if !proxy_available {
+                return Err(t!("core.profile.proxyFetchCoreNotRunning"));
+            }
+            let client = build_fetch_client(
+                Some(ctx.mixed_port),
+                FETCH_CONNECT_TIMEOUT,
+                FETCH_TOTAL_TIMEOUT,
+            )?;
+            fetch_remote_with_client(&client, url, headers)
+                .await
+                .map_err(FetchError::into_message)
+        }
+        ProfileFetchMode::Auto => {
+            if proxy_available {
+                let proxy_client = build_fetch_client(
+                    Some(ctx.mixed_port),
+                    AUTO_PROXY_CONNECT_TIMEOUT,
+                    AUTO_PROXY_TOTAL_TIMEOUT,
+                )?;
+                match fetch_remote_with_client(&proxy_client, url, headers).await {
+                    Ok(ok) => return Ok(ok),
+                    Err(err) if err.should_fallback_to_direct() => {}
+                    Err(err) => return Err(err.into_message()),
+                }
+            }
+            let direct_client =
+                build_fetch_client(None, FETCH_CONNECT_TIMEOUT, FETCH_TOTAL_TIMEOUT)?;
+            fetch_remote_with_client(&direct_client, url, headers)
+                .await
+                .map_err(FetchError::into_message)
+        }
+    }
+}
+
+fn default_profile_display_name(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
+        .filter(|host| !host.is_empty())
+        .unwrap_or_else(|| t!("core.profile.remoteProfile"))
+}
+
+pub fn save_fetched_remote_profile(
     paths: &AppPaths,
     url: String,
     name: Option<String>,
     headers: BTreeMap<String, String>,
+    fetch_mode: ProfileFetchMode,
+    body: String,
+    userinfo: ProfileUserInfo,
 ) -> Result<ProfileMeta, String> {
     let trimmed_url = url.trim().to_string();
-    validate_profile_headers(&headers)?;
-    let (body, userinfo) = fetch_remote_profile(&trimmed_url, &headers).await?;
     let (node_count, rule_count) = count_yaml_entities(&body);
 
     let id = format!("prof-{}", Uuid::new_v4().simple());
@@ -471,20 +837,14 @@ pub async fn import_remote_profile(
     let display_name = name
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            trimmed_url
-                .split("://")
-                .nth(1)
-                .and_then(|s| s.split('/').next())
-                .map(str::to_string)
-                .unwrap_or_else(|| t!("core.profile.remoteProfile"))
-        });
+        .unwrap_or_else(|| default_profile_display_name(&trimmed_url));
 
     let meta = ProfileMeta {
         id,
         name: display_name,
         url: Some(trimmed_url),
         headers,
+        fetch_mode,
         profile_type: "remote".to_string(),
         updated_at: Utc::now().timestamp_millis(),
         used_bytes: userinfo.upload.saturating_add(userinfo.download),
@@ -492,12 +852,42 @@ pub async fn import_remote_profile(
         expire_at: userinfo.expire_sec.map(|s| s * 1000),
         node_count,
         rule_count,
+        has_previous_version: false,
     };
 
     let mut profiles = load_profiles(paths);
     profiles.insert(0, meta.clone());
     save_profiles(paths, &profiles)?;
     Ok(meta)
+}
+
+pub fn commit_refreshed_remote_profile(
+    paths: &AppPaths,
+    id: &str,
+    body: String,
+    userinfo: ProfileUserInfo,
+) -> Result<ProfileMeta, String> {
+    validate_profile_id(id)?;
+    let mut profiles = load_profiles(paths);
+    let idx = profiles
+        .iter()
+        .position(|p| p.id == id)
+        .ok_or_else(|| t!("commands.profileNotFound"))?;
+
+    let (node_count, rule_count) = count_yaml_entities(&body);
+    write_profile_yaml(paths, id, &body)?;
+
+    let target = &mut profiles[idx];
+    target.updated_at = Utc::now().timestamp_millis();
+    target.used_bytes = userinfo.upload.saturating_add(userinfo.download);
+    target.total_bytes = userinfo.total;
+    target.expire_at = userinfo.expire_sec.map(|s| s * 1000);
+    target.node_count = node_count;
+    target.rule_count = rule_count;
+
+    let updated = target.clone();
+    save_profiles(paths, &profiles)?;
+    Ok(updated)
 }
 
 pub fn import_local_profile(
@@ -520,6 +910,7 @@ pub fn import_local_profile(
         },
         url: None,
         headers: BTreeMap::new(),
+        fetch_mode: ProfileFetchMode::default(),
         profile_type: "local".to_string(),
         updated_at: Utc::now().timestamp_millis(),
         used_bytes: 0,
@@ -527,6 +918,7 @@ pub fn import_local_profile(
         expire_at: None,
         node_count,
         rule_count,
+        has_previous_version: false,
     };
 
     let mut profiles = load_profiles(paths);
@@ -535,35 +927,10 @@ pub fn import_local_profile(
     Ok(meta)
 }
 
-pub async fn refresh_remote_profile(paths: &AppPaths, id: &str) -> Result<ProfileMeta, String> {
-    validate_profile_id(id)?;
-    let mut profiles = load_profiles(paths);
-    let idx = profiles
-        .iter()
-        .position(|p| p.id == id)
-        .ok_or_else(|| t!("commands.profileNotFound"))?;
-
-    let url = profiles[idx]
-        .url
-        .clone()
-        .ok_or_else(|| t!("core.profile.localProfileNoRemoteUpdate"))?;
-
-    let headers = profiles[idx].headers.clone();
-    let (body, userinfo) = fetch_remote_profile(&url, &headers).await?;
-    let (node_count, rule_count) = count_yaml_entities(&body);
-    write_profile_yaml(paths, id, &body)?;
-
-    let target = &mut profiles[idx];
-    target.updated_at = Utc::now().timestamp_millis();
-    target.used_bytes = userinfo.upload.saturating_add(userinfo.download);
-    target.total_bytes = userinfo.total;
-    target.expire_at = userinfo.expire_sec.map(|s| s * 1000);
-    target.node_count = node_count;
-    target.rule_count = rule_count;
-
-    let updated = target.clone();
-    save_profiles(paths, &profiles)?;
-    Ok(updated)
+/// Whether two profile snapshots would fetch the same bytes with the same
+/// request policy. Used to detect metadata edits racing an in-flight refresh.
+pub fn same_fetch_source(a: &ProfileMeta, b: &ProfileMeta) -> bool {
+    a.url == b.url && a.headers == b.headers && a.fetch_mode == b.fetch_mode
 }
 
 pub fn delete_profile(paths: &AppPaths, id: &str) -> Result<(), String> {
@@ -575,6 +942,7 @@ pub fn delete_profile(paths: &AppPaths, id: &str) -> Result<(), String> {
     if yaml_path.exists() {
         let _ = fs::remove_file(yaml_path);
     }
+    remove_profile_yaml_backup(paths, id);
     let overrides_path = paths.profile_overrides(id);
     if overrides_path.exists() {
         let _ = fs::remove_file(&overrides_path);
@@ -623,6 +991,7 @@ pub fn update_profile_meta(
     name: String,
     url: Option<String>,
     headers: Option<BTreeMap<String, String>>,
+    fetch_mode: Option<ProfileFetchMode>,
 ) -> Result<ProfileMeta, String> {
     validate_profile_id(id)?;
     let trimmed_name = name.trim().to_string();
@@ -648,6 +1017,9 @@ pub fn update_profile_meta(
         if let Some(headers) = headers {
             validate_profile_headers(&headers)?;
             profiles[idx].headers = headers;
+        }
+        if let Some(mode) = fetch_mode {
+            profiles[idx].fetch_mode = mode;
         }
     }
 
@@ -738,6 +1110,16 @@ mod tests {
         let mut bad_value = BTreeMap::new();
         bad_value.insert("X-Test".to_string(), "line1\r\nline2".to_string());
         assert!(validate_profile_headers(&bad_value).is_err());
+
+        let mut dup_case = BTreeMap::new();
+        dup_case.insert("User-Agent".to_string(), "One".to_string());
+        dup_case.insert("user-agent".to_string(), "Two".to_string());
+        assert!(validate_profile_headers(&dup_case).is_err());
+
+        assert_eq!(
+            default_profile_display_name("https://user:pass@sub.example.com:8443/sub?token=secret"),
+            "sub.example.com"
+        );
     }
 
     #[test]
@@ -768,6 +1150,264 @@ mod tests {
         delete_profile(&paths, &src.id).unwrap();
         assert!(!paths.profile_yaml(&src.id).exists());
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn profile_meta_defaults_missing_fetch_mode_to_auto() {
+        let json = r#"{
+            "id": "p1",
+            "name": "Legacy",
+            "url": "https://example.com/sub",
+            "type": "remote",
+            "updatedAt": 0,
+            "usedBytes": 0,
+            "totalBytes": 0,
+            "expireAt": null,
+            "nodeCount": 0,
+            "ruleCount": 0
+        }"#;
+        let parsed: ProfileMeta = serde_json::from_str(json).unwrap();
+        assert_eq!(parsed.fetch_mode, ProfileFetchMode::Auto);
+    }
+
+    #[tokio::test]
+    async fn proxy_fetch_mode_fails_explicitly_when_core_stopped() {
+        let err = fetch_remote_profile(
+            "https://example.com/sub?token=secret-tok",
+            &BTreeMap::new(),
+            RemoteFetchContext {
+                mode: ProfileFetchMode::Proxy,
+                core_running: false,
+                mixed_port: 0,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(!err.contains("secret-tok"));
+    }
+
+    #[tokio::test]
+    async fn auto_fetch_falls_back_to_direct_on_proxy_connect_error_and_redacts_url() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let body = "rules:\n  - MATCH,DIRECT\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+        });
+
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed_listener.local_addr().unwrap().port();
+        drop(closed_listener);
+
+        let (body, _) = fetch_remote_profile(
+            &format!("http://{addr}/sub?token=secret123"),
+            &BTreeMap::new(),
+            RemoteFetchContext {
+                mode: ProfileFetchMode::Auto,
+                core_running: true,
+                mixed_port: closed_port,
+            },
+        )
+        .await
+        .expect("auto mode should fall back to direct on proxy connect error");
+        assert!(body.contains("MATCH,DIRECT"));
+        server.await.unwrap();
+
+        let err = fetch_remote_profile(
+            &format!("http://127.0.0.1:{closed_port}/sub?token=leaked-token-xyz"),
+            &BTreeMap::new(),
+            RemoteFetchContext {
+                mode: ProfileFetchMode::Direct,
+                core_running: false,
+                mixed_port: 0,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(!err.contains("leaked-token-xyz"));
+    }
+
+    #[tokio::test]
+    async fn auto_fetch_does_not_fall_back_on_http_error_status() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        });
+
+        let err = fetch_remote_profile(
+            "http://example.invalid/sub?token=abc",
+            &BTreeMap::new(),
+            RemoteFetchContext {
+                mode: ProfileFetchMode::Auto,
+                core_running: true,
+                mixed_port: proxy_port,
+            },
+        )
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(err.contains("403"));
+        assert!(!err.contains("token=abc"));
+    }
+
+    #[tokio::test]
+    async fn auto_fetch_falls_back_to_direct_on_proxy_502() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let direct_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let direct_addr = direct_listener.local_addr().unwrap();
+        let direct_server = tokio::spawn(async move {
+            let (mut socket, _) = direct_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let body = "rules:\n  - MATCH,DIRECT\n";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes()).await;
+        });
+
+        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let proxy_server = tokio::spawn(async move {
+            let (mut socket, _) = proxy_listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+        });
+
+        let (body, _) = fetch_remote_profile(
+            &format!("http://{direct_addr}/sub?token=secret502"),
+            &BTreeMap::new(),
+            RemoteFetchContext {
+                mode: ProfileFetchMode::Auto,
+                core_running: true,
+                mixed_port: proxy_port,
+            },
+        )
+        .await
+        .expect("auto mode should fall back to direct when local proxy returns 502");
+        assert!(body.contains("MATCH,DIRECT"));
+        proxy_server.await.unwrap();
+        direct_server.await.unwrap();
+    }
+
+    #[test]
+    fn compute_profile_diff_tracks_changes_and_node_drop_warning() {
+        let old_yaml = r#"
+proxies:
+  - { name: A, type: ss }
+  - { name: B, type: ss }
+  - { name: C, type: ss }
+proxy-groups:
+  - { name: G1, type: select, proxies: [A, B, C] }
+rules:
+  - DOMAIN,a.com,G1
+  - MATCH,G1
+"#;
+        let new_yaml = r#"
+proxies:
+  - { name: A, type: ss }
+proxy-groups:
+  - { name: G1, type: select, proxies: [A] }
+  - { name: G2, type: select, proxies: [A] }
+rules:
+  - MATCH,G1
+"#;
+        let diff = compute_profile_diff("prof-1", "Main", old_yaml, new_yaml);
+        assert!(diff.has_changes());
+        assert!(diff.added_nodes.is_empty());
+        assert_eq!(diff.removed_nodes, vec!["B", "C"]);
+        assert_eq!(diff.added_groups, vec!["G2"]);
+        assert!(diff.removed_groups.is_empty());
+        assert_eq!(diff.previous_node_count, 3);
+        assert_eq!(diff.current_node_count, 1);
+        assert_eq!(diff.rule_count_delta, -1);
+        assert!(diff.node_drop_warning);
+
+        let same = compute_profile_diff("prof-1", "Main", old_yaml, old_yaml);
+        assert!(!same.has_changes());
+        assert!(!same.node_drop_warning);
+    }
+
+    #[test]
+    fn profile_yaml_backup_roundtrip_and_delete_cleanup() {
+        let root =
+            std::env::temp_dir().join(format!("vanta-profile-bak-{}", Uuid::new_v4().simple()));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let meta = import_local_profile(
+            &paths,
+            "Test".into(),
+            "proxies:\n  - { name: N1, type: ss }\nrules:\n  - MATCH,DIRECT\n".into(),
+        )
+        .unwrap();
+        assert!(!has_profile_yaml_backup(&paths, &meta.id));
+        assert!(validate_profile_id(&format!("{}.yaml.bak", meta.id)).is_err());
+
+        let mut previous_meta = meta.clone();
+        previous_meta.used_bytes = 123;
+        previous_meta.total_bytes = 456;
+        previous_meta.expire_at = Some(1_700_000_000_000);
+        write_profile_backup(
+            &paths,
+            &meta.id,
+            "proxies: []\nrules:\n  - MATCH,DIRECT\n",
+            &previous_meta,
+        )
+        .unwrap();
+        let loaded = load_profiles(&paths);
+        assert!(loaded[0].has_previous_version);
+
+        // Snapshot collection ignores .yaml.bak sidecar files.
+        let snap = crate::core::snapshot::export_snapshot(&paths, "dev1", "0.4.1").unwrap();
+        assert_eq!(snap.profiles.len(), 1);
+        assert!(snap.profiles[0].yaml.contains("N1"));
+
+        let rolled =
+            commit_rolled_back_profile(&paths, &meta.id, "proxies: []\nrules:\n  - MATCH,DIRECT\n")
+                .unwrap();
+        assert!(!rolled.has_previous_version);
+        assert_eq!(rolled.node_count, 0);
+        assert_eq!(rolled.used_bytes, 123);
+        assert_eq!(rolled.total_bytes, 456);
+        assert_eq!(rolled.expire_at, Some(1_700_000_000_000));
+        assert!(!has_profile_yaml_backup(&paths, &meta.id));
+        assert!(!paths.profile_yaml_backup_meta(&meta.id).exists());
+
+        write_profile_yaml_backup(&paths, &meta.id, "proxies: []\n").unwrap();
+        delete_profile(&paths, &meta.id).unwrap();
+        assert!(!paths.profile_yaml_backup(&meta.id).exists());
         let _ = fs::remove_dir_all(root);
     }
 }

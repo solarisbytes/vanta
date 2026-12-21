@@ -5,6 +5,7 @@ import {
   Loader2,
   Plus,
   RotateCcw,
+  Search,
   Undo2,
   XCircle,
   type LucideIcon,
@@ -145,6 +146,7 @@ export function ConnectionDetailDrawer({
   const policyWorkspace = useAppStore((s) => s.policyWorkspace);
   const loadPolicyWorkspace = useAppStore((s) => s.loadPolicyWorkspace);
   const applyExternalOverrides = useAppStore((s) => s.applyExternalOverrides);
+  const openTargetDiagnostics = useAppStore((s) => s.openTargetDiagnostics);
   // Live view of the same connection: the drawer must not show a frozen snapshot
   // while the row keeps updating (speed, matched rule, chain).
   const connectionId = connection?.id;
@@ -396,10 +398,24 @@ export function ConnectionDetailDrawer({
               </div>
             ))}
             <div className="space-y-1.5 pt-1">
-              <Button size="sm" variant="secondary" onClick={() => openRuleDialog(null)}>
-                <Icon icon={Plus} />
-                {t("connections.detail.addRule")}
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" variant="secondary" onClick={() => openRuleDialog(null)}>
+                  <Icon icon={Plus} />
+                  {t("connections.detail.addRule")}
+                </Button>
+                {(conn.host || conn.destinationIP) && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      openTargetDiagnostics(conn.host || conn.destinationIP, conn.chains[0] ?? null)
+                    }
+                  >
+                    <Icon icon={Search} />
+                    {t("targetDiagnostics.diagnoseTarget")}
+                  </Button>
+                )}
+              </div>
               <p className="text-caption leading-relaxed text-fg-muted">
                 {t("connections.detail.addRuleHint")}
               </p>

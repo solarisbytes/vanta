@@ -1,7 +1,11 @@
+import { useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Button, CONTROL_MIN_WIDTH_CLASS, Num } from "@/components/ui";
 import { formatBytes, formatRelativeTime } from "@/lib/format";
+import { showErrorToast } from "@/lib/toast";
+import { importLocalGeodata, isTauriRuntime } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
 import type { GeodataFileStatus } from "@/types/vanta";
 import { SettingsSection } from "./SettingsSection";
@@ -31,17 +35,57 @@ export function GeodataSection() {
   const geodataStatus = useAppStore((s) => s.geodataStatus);
   const geodataUpdating = useAppStore((s) => s.geodataUpdating);
   const refreshGeodata = useAppStore((s) => s.refreshGeodata);
+  const applyGeodataStatus = useAppStore((s) => s.applyGeodataStatus);
+  const pushToast = useAppStore((s) => s.pushToast);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const [importingFile, setImportingFile] = useState<string | null>(null);
+
+  const handleImportLocal = async (file: GeodataFileStatus) => {
+    if (!isTauriRuntime() || importingFile) return;
+    const ext = file.name.includes(".") ? file.name.split(".").pop() : undefined;
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        filters: ext ? [{ name: file.name, extensions: [ext] }] : undefined,
+      });
+      if (!selected || typeof selected !== "string") return;
+      setImportingFile(file.name);
+      const next = await importLocalGeodata(file.name, selected);
+      if (next) applyGeodataStatus(next);
+      pushToast({
+        title: t("settings.geodata.actions.importSuccess", { name: file.name }),
+        variant: "success",
+      });
+    } catch (err) {
+      showErrorToast(pushToast, t("settings.geodata.actions.importFailed"), err);
+    } finally {
+      setImportingFile(null);
+    }
+  };
 
   return (
     <SettingsSection label={t("settings.geodata.section")}>
       {(geodataStatus?.files ?? []).map((file) => (
         <SettingsRow key={file.name} title={t("settings.geodata.fileTitle", { label: file.label })}>
-          <div className="shrink-0 text-right">
-            <Num as="div" className="text-xs text-fg">
-              {fileSizeLabel(file, t)}
-            </Num>
-            <div className="text-caption text-fg-muted">{fileMetaLabel(file, t)}</div>
+          <div className="flex shrink-0 items-center gap-3">
+            <div className="text-right">
+              <Num as="div" className="text-xs text-fg">
+                {fileSizeLabel(file, t)}
+              </Num>
+              <div className="text-caption text-fg-muted">{fileMetaLabel(file, t)}</div>
+            </div>
+            {isTauriRuntime() && (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={importingFile !== null || geodataUpdating}
+                onClick={() => void handleImportLocal(file)}
+              >
+                {importingFile === file.name
+                  ? t("settings.geodata.actions.importing")
+                  : t("settings.geodata.actions.importLocal")}
+              </Button>
+            )}
           </div>
         </SettingsRow>
       ))}

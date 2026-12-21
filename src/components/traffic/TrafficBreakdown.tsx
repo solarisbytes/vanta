@@ -36,16 +36,21 @@ export function TrafficBreakdown({
   rows,
   label,
   emptyText,
+  rangeTotal,
 }: {
   rows: TrafficDimensionRow[];
   label: string;
   emptyText: string;
+  rangeTotal?: number;
 }) {
   const { t } = useTranslation();
   const grouped = useMemo(() => buildRows(rows, t("traffic.breakdown.other")), [rows, t]);
   const attributed = useMemo(() => rows.reduce((sum, row) => sum + total(row), 0), [rows]);
+  const unattributed =
+    rangeTotal !== undefined && rangeTotal > attributed ? rangeTotal - attributed : 0;
+  const shareBase = rangeTotal !== undefined && rangeTotal > attributed ? rangeTotal : attributed;
 
-  if (grouped.length === 0) {
+  if (grouped.length === 0 && unattributed === 0) {
     return <EmptyState className="border-t border-line">{emptyText}</EmptyState>;
   }
 
@@ -60,7 +65,7 @@ export function TrafficBreakdown({
       </ListHeaderRow>
       {grouped.map((row, index) => {
         const rowTotal = total(row);
-        const percent = attributed > 0 ? (rowTotal / attributed) * 100 : 0;
+        const percent = shareBase > 0 ? (rowTotal / shareBase) * 100 : 0;
         return (
           <div
             key={`${row.key}-${index}`}
@@ -92,6 +97,35 @@ export function TrafficBreakdown({
           </div>
         );
       })}
+      {unattributed > 0 && (
+        <div
+          className={cn(
+            LIST_GRID_ROW_CLASS,
+            "gap-3 bg-subtle/30 px-3 py-2 text-fg-muted",
+            GRID_COLS
+          )}
+        >
+          <span className="min-w-0 truncate text-caption">
+            {t("traffic.breakdown.unattributed")}
+          </span>
+          <span className="text-right text-caption">—</span>
+          <span className="text-right text-caption">—</span>
+          <Num className="text-right text-caption tabular-nums">{formatBytes(unattributed)}</Num>
+          <span className="flex items-center justify-end gap-2">
+            <Num className="w-11 text-right text-caption">
+              {formatPercent(shareBase > 0 ? (unattributed / shareBase) * 100 : 0)}
+            </Num>
+            <span className="h-1 w-14 shrink-0 overflow-hidden rounded-full bg-progress-track">
+              <span
+                className="block h-full rounded-full bg-fg-muted/40"
+                style={{
+                  width: `${Math.max(shareBase > 0 ? (unattributed / shareBase) * 100 : 0, 1)}%`,
+                }}
+              />
+            </span>
+          </span>
+        </div>
+      )}
     </div>
   );
 }

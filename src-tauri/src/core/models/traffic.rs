@@ -35,8 +35,21 @@ pub struct TrafficStats {
     pub days: Vec<TrafficDay>,
     pub host: Vec<TrafficDimensionRow>,
     pub egress: Vec<TrafficDimensionRow>,
+    #[serde(default)]
+    pub rule: Vec<TrafficDimensionRow>,
+    #[serde(default)]
+    pub process: Vec<TrafficDimensionRow>,
     pub total_upload: u64,
     pub total_download: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningAppInfo {
+    pub process_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub process_path: Option<String>,
+    pub connection_count: usize,
 }
 
 /// Fifteen-minute totals for one selected local calendar day.

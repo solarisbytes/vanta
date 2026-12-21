@@ -139,3 +139,40 @@ describe("ProxiesPage three-layer layout", () => {
     expect(within(openaiAfterClear).queryByRole("button", { name: "选择节点 US-01" })).toBeNull();
   });
 });
+
+describe("GroupCard P0-2 pin and P0-4 unfix controls", () => {
+  it("shows restore auto button when fixed is set and toggles tray pin on Selector", () => {
+    const groupsByName = new Map(useAppStore.getState().groups.map((g) => [g.name, g]));
+
+    const { rerender } = render(
+      <GroupCard
+        group={autoGroup}
+        allGroupsByName={groupsByName}
+        expanded={false}
+        onToggleExpand={vi.fn()}
+      />
+    );
+    expect(screen.getByRole("button", { name: "恢复自动" })).toBeTruthy();
+
+    rerender(
+      <GroupCard
+        group={parentGroup}
+        allGroupsByName={groupsByName}
+        expanded={false}
+        onToggleExpand={vi.fn()}
+      />
+    );
+    // The primary Selector is always shown in the tray; it has no pin slot.
+    expect(screen.queryByRole("button", { name: "固定到托盘菜单" })).toBeNull();
+
+    rerender(
+      <GroupCard
+        group={{ ...parentGroup, name: "OpenAI" }}
+        allGroupsByName={groupsByName}
+        expanded={false}
+        onToggleExpand={vi.fn()}
+      />
+    );
+    expect(screen.getByRole("button", { name: "固定到托盘菜单" })).toBeTruthy();
+  });
+});

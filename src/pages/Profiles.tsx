@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertTriangle, ChevronDown, ChevronRight, Plus, RefreshCw } from "lucide-react";
-import { AddProfileModal } from "@/components/profiles/AddProfileModal";
 import { ProfileDialogs, useProfileDialogs } from "@/components/profiles/ProfileDialogs";
 import { ProfileRow } from "@/components/profiles/ProfileRow";
 import {
   Button,
   EmptyState,
   Icon,
+  InlineAlert,
   ListGroup,
   Modal,
   ModalFooter,
@@ -21,7 +21,7 @@ import {
 } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { useAppStore } from "@/stores/useAppStore";
-import type { CompositionSourceMode } from "@/types/vanta";
+import type { CompositionSourceMode, GroupTargetRef, LocalizedDiagnostic } from "@/types/vanta";
 
 type FilterTab = "all" | "remote" | "local";
 
@@ -35,12 +35,14 @@ interface CompositionSummaryBannerProps {
   summaryCounts: { sources: number; proxies: number; groups: number; rules: number };
   fullCount: number;
   renames: Array<{ kind: string; sourceLabel: string; original: string; renamed: string }>;
+  warnings: LocalizedDiagnostic[];
 }
 
 function CompositionSummaryBanner({
   summaryCounts,
   fullCount,
   renames,
+  warnings,
 }: CompositionSummaryBannerProps) {
   const { t } = useTranslation();
   const [renamesOpen, setRenamesOpen] = useState(false);
@@ -69,6 +71,16 @@ function CompositionSummaryBanner({
         </div>
       )}
 
+      {warnings.length > 0 && (
+        <div className="mt-2 space-y-1.5">
+          {warnings.map((warning, idx) => (
+            <InlineAlert key={`${warning.code}-${warning.owner.id}-${idx}`} variant="warning">
+              {warning.message}
+            </InlineAlert>
+          ))}
+        </div>
+      )}
+
       {renamesOpen && renames.length > 0 && (
         <Num
           as="ul"
@@ -90,6 +102,9 @@ export function ProfilesPage() {
   const profiles = useAppStore((s) => s.profiles);
   const composition = useAppStore((s) => s.composition);
   const compositionDiagnostics = useAppStore((s) => s.compositionDiagnostics);
+  const policyWorkspace = useAppStore((s) => s.policyWorkspace);
+  const policySaved = useAppStore((s) => s.policySaved);
+  const loadPolicyWorkspace = useAppStore((s) => s.loadPolicyWorkspace);
   const updateComposition = useAppStore((s) => s.updateComposition);
   const refreshCompositionDiagnostics = useAppStore((s) => s.refreshCompositionDiagnostics);
   const refreshProfile = useAppStore((s) => s.refreshProfile);
@@ -98,14 +113,15 @@ export function ProfilesPage() {
   const confirmRepair = useAppStore((s) => s.confirmRepair);
   const cancelRepair = useAppStore((s) => s.cancelRepair);
   const setActivePage = useAppStore((s) => s.setActivePage);
+  const openAddProfileModal = useAppStore((s) => s.openAddProfileModal);
 
   const [filterTab, setFilterTab] = useState<FilterTab>("all");
-  const [addOpen, setAddOpen] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
 
   useEffect(() => {
     void refreshCompositionDiagnostics();
-  }, [refreshCompositionDiagnostics]);
+    void loadPolicyWorkspace();
+  }, [refreshCompositionDiagnostics, loadPolicyWorkspace, composition]);
 
   const remoteCount = useMemo(() => profiles.filter((p) => p.type === "remote").length, [profiles]);
   const localCount = profiles.length - remoteCount;
@@ -164,13 +180,70 @@ export function ProfilesPage() {
   }, [compositionDiagnostics, composition.sources, profiles]);
 
   const renames = compositionDiagnostics?.renames ?? [];
+  const composeWarnings = compositionDiagnostics?.warnings ?? [];
+
+  const dialerOptionsByProfile = useMemo(() => {
+    const map = new Map<string, Array<{ label: string; value: GroupTargetRef }>>();
+    const enabledSources = policyWorkspace?.topology.sources ?? [];
+    const enabledPolicies = policySaved.policies.filter((p) => p.enabled && p.name.trim());
+    const mainGroup = policyWorkspace?.topology.mainGroup?.trim() ?? "";
+    const fullCount = composition.sources.filter((s) => s.mode === "full").length;
+
+    for (const source of composition.sources) {
+      const options: Array<{ label: string; value: GroupTargetRef }> = [];
+      const isSoleFull = source.mode === "full" && fullCount === 1;
+      if (mainGroup && !isSoleFull) {
+        options.push({
+          label: t("profiles.composition.dialerMainGroup", { name: mainGroup }),
+          value: { kind: "mainGroup" },
+        });
+      }
+      for (const other of enabledSources) {
+        if (other.profileId === source.profileId) continue;
+        if (other.exitGroup) {
+          options.push({
+            label: `${other.label} · ${other.exitGroup}`,
+            value: { kind: "profileDefault", profileId: other.profileId },
+          });
+        }
+        if (other.mode === "full") {
+          for (const g of other.groups) {
+            if (g.resolved === other.exitGroup) continue;
+            options.push({
+              label: `${other.label} · ${g.original}`,
+              value: { kind: "profileGroup", profileId: other.profileId, group: g.original },
+            });
+          }
+        }
+      }
+      for (const policy of enabledPolicies) {
+        options.push({
+          label: t("profiles.composition.dialerPolicy", { name: policy.name }),
+          value: { kind: "policy", id: policy.id },
+        });
+      }
+      map.set(source.profileId, options);
+    }
+    return map;
+  }, [composition.sources, policyWorkspace, policySaved.policies, t]);
 
   const handleToggleProfile = async (profileId: string) => {
     const existing = composition.sources.find((s) => s.profileId === profileId);
     if (existing) {
-      await updateComposition({
-        sources: composition.sources.filter((s) => s.profileId !== profileId),
-      });
+      const remaining = composition.sources
+        .filter((s) => s.profileId !== profileId)
+        .map((s) => {
+          const d = s.dialerProxy;
+          if (
+            d &&
+            (d.kind === "profileDefault" || d.kind === "profileGroup") &&
+            d.profileId === profileId
+          ) {
+            return { ...s, dialerProxy: null };
+          }
+          return s;
+        });
+      await updateComposition({ sources: remaining });
     } else {
       // First enabled source defaults to `full`; subsequent additions default to `nodes-only`.
       const defaultMode: CompositionSourceMode =
@@ -184,6 +257,14 @@ export function ProfilesPage() {
   const handleChangeMode = async (profileId: string, mode: CompositionSourceMode) => {
     await updateComposition({
       sources: composition.sources.map((s) => (s.profileId === profileId ? { ...s, mode } : s)),
+    });
+  };
+
+  const handleChangeDialerProxy = async (profileId: string, dialerProxy: GroupTargetRef | null) => {
+    await updateComposition({
+      sources: composition.sources.map((s) =>
+        s.profileId === profileId ? { ...s, dialerProxy } : s
+      ),
     });
   };
 
@@ -214,18 +295,19 @@ export function ProfilesPage() {
       <PageHeader
         title={t("profiles.pageTitle")}
         actions={
-          <Button variant="primary" size="sm" onClick={() => setAddOpen(true)}>
+          <Button variant="primary" size="sm" onClick={() => openAddProfileModal()}>
             <Icon icon={Plus} />
             {t("profiles.actions.add")}
           </Button>
         }
       />
 
-      {showCompositionSummary && (
+      {(showCompositionSummary || composeWarnings.length > 0) && (
         <CompositionSummaryBanner
           summaryCounts={summaryCounts}
           fullCount={fullCount}
           renames={renames}
+          warnings={composeWarnings}
         />
       )}
 
@@ -268,7 +350,7 @@ export function ProfilesPage() {
           className="border-y border-line py-16"
           action={
             filterTab === "all" ? (
-              <Button size="sm" variant="secondary" onClick={() => setAddOpen(true)}>
+              <Button size="sm" variant="secondary" onClick={() => openAddProfileModal()}>
                 <Icon icon={Plus} />
                 {t("profiles.actions.add")}
               </Button>
@@ -281,28 +363,34 @@ export function ProfilesPage() {
         <ListGroup>
           {visibleProfiles.map((profile) => {
             const info = sourceIndexMap.get(profile.id);
+            const activeSource = info ? composition.sources[info.index] : undefined;
             return (
               <ProfileRow
                 key={profile.id}
                 profile={profile}
                 isActive={Boolean(info)}
                 sourceMode={info?.mode}
+                dialerProxy={activeSource?.dialerProxy ?? null}
+                dialerOptions={info ? (dialerOptionsByProfile.get(profile.id) ?? []) : []}
                 priorityIndex={info?.index ?? -1}
                 enabledCount={composition.sources.length}
                 onToggleEnabled={() => handleToggleProfile(profile.id)}
                 onChangeMode={(mode) => handleChangeMode(profile.id, mode)}
+                onChangeDialerProxy={(dialerProxy) =>
+                  handleChangeDialerProxy(profile.id, dialerProxy)
+                }
                 onMoveUp={info ? () => handleMove(info.index, -1) : undefined}
                 onMoveDown={info ? () => handleMove(info.index, 1) : undefined}
                 onEditMeta={dialogs.openMeta}
                 onEditYaml={dialogs.openYaml}
                 onDelete={dialogs.requestDelete}
+                onRollback={dialogs.requestRollback}
               />
             );
           })}
         </ListGroup>
       )}
 
-      <AddProfileModal open={addOpen} onClose={() => setAddOpen(false)} />
       <ProfileDialogs dialogs={dialogs} />
       <Modal
         open={!!pendingRepair}

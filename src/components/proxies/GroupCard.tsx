@@ -1,4 +1,12 @@
-import { ArrowRight, Check, ChevronDown, ChevronRight, Loader2, TriangleAlert } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  Pin,
+  TriangleAlert,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Badge, Button, Icon, LatencyValue, Num, TextButton } from "@/components/ui";
 import { resolveEffectiveRoute } from "@/lib/proxyGroupGraph";
@@ -181,11 +189,41 @@ export function GroupCard({
   const { t } = useTranslation();
   const nodes = useAppStore((s) => s.nodes);
   const selectProxy = useAppStore((s) => s.selectProxy);
+  const unfixProxyGroup = useAppStore((s) => s.unfixProxyGroup);
   const testNodeDelay = useAppStore((s) => s.testNodeDelay);
+  const pinnedTrayGroups = useAppStore((s) => s.pinnedTrayGroups);
+  const groups = useAppStore((s) => s.groups);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const pushToast = useAppStore((s) => s.pushToast);
 
   const isSelectableGroup = group.type === "Selector";
+  const isPinned = pinnedTrayGroups.includes(group.name);
+  const primarySelectorName = groups.find((item) => item.type === "Selector")?.name;
+  // The first Selector group is always shown as the tray's primary entry, so
+  // pinning it would consume one of the three slots without changing the menu.
+  const isPrimarySelector = isSelectableGroup && group.name === primarySelectorName;
   const pinFailed = isPinFailed(group);
   const fixedName = group.fixed?.trim() ?? "";
+
+  const handleTogglePin = () => {
+    if (isPrimarySelector && !isPinned) return;
+    if (isPinned) {
+      void updateSettings({
+        pinnedTrayGroups: pinnedTrayGroups.filter((name) => name !== group.name),
+      });
+      return;
+    }
+    if (pinnedTrayGroups.length >= 3) {
+      pushToast({
+        title: t("proxies.group.pinTrayLimit"),
+        variant: "warning",
+      });
+      return;
+    }
+    void updateSettings({
+      pinnedTrayGroups: [...pinnedTrayGroups, group.name],
+    });
+  };
 
   const currentNow = group.now?.trim() ?? "";
   const nowIsSubgroup = currentNow.length > 0 && allGroupsByName.has(currentNow);
@@ -241,6 +279,15 @@ export function GroupCard({
             />
           )}
           <Num>{t("proxies.group.nodeCount", { count: group.filteredAll.length })}</Num>
+          {fixedName.length > 0 && (
+            <TextButton
+              tone="accent"
+              onClick={() => void unfixProxyGroup(group.name)}
+              className="text-caption"
+            >
+              {t("proxies.group.unfix")}
+            </TextButton>
+          )}
           <TextButton
             tone="muted"
             onClick={() => useAppStore.getState().testGroupDelay(group.name)}
@@ -249,6 +296,19 @@ export function GroupCard({
           >
             {t("proxies.actions.testLatency")}
           </TextButton>
+          {isSelectableGroup && (!isPrimarySelector || isPinned) && (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-pressed={isPinned}
+              aria-label={isPinned ? t("proxies.group.unpinTray") : t("proxies.group.pinTray")}
+              title={isPinned ? t("proxies.group.unpinTray") : t("proxies.group.pinTray")}
+              className={cn("shrink-0", isPinned ? "text-accent" : "text-fg-muted")}
+              onClick={handleTogglePin}
+            >
+              <Icon icon={Pin} />
+            </Button>
+          )}
         </div>
       </div>
 

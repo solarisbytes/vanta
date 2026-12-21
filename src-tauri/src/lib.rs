@@ -13,11 +13,21 @@ use tauri::{Manager, RunEvent, WebviewWindowBuilder, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let app = tauri::Builder::default()
+    let app = tauri::Builder::default();
+    #[cfg(not(target_os = "macos"))]
+    let app = app.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        handle_deep_link_urls(app, argv.iter().map(String::as_str));
+    }));
+    let app = app
         .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_deep_link::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            use tauri_plugin_deep_link::DeepLinkExt;
+
             let config_dir = app
                 .path()
                 .app_config_dir()
@@ -26,6 +36,24 @@ pub fn run() {
             let core_manager = Arc::new(CoreManager::new(paths));
             let cleanup_root = core_manager.paths.root.clone();
             app.manage(core_manager.clone());
+            app.manage(core::import::PendingDeepLinkSlot::default());
+            app.manage(core::import::PendingNodeImportSlot::default());
+            app.manage(core::shortcuts::ShortcutStateStore::default());
+
+            if let Ok(settings) = core_manager.settings.try_lock() {
+                core::shortcuts::sync_shortcuts(app.handle(), &settings.global_shortcuts);
+            }
+
+            if let Ok(Some(urls)) = app.deep_link().get_current() {
+                handle_deep_link_urls(app.handle(), urls.iter().map(|u| u.as_str()));
+            }
+            let handle_for_deep_link = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                handle_deep_link_urls(
+                    &handle_for_deep_link,
+                    event.urls().iter().map(|u| u.as_str()),
+                );
+            });
 
             let ui_state = core_manager
                 .ui_state
@@ -33,14 +61,19 @@ pub fn run() {
                 .map(|s| s.clone())
                 .unwrap_or_default();
 
-            // Respect silent start setting or `--silent` launch argument
+            // Respect silent start setting or `--silent` launch argument, unless
+            // the app was cold-started specifically to confirm a `clash://` link.
+            let has_pending_deep_link = app
+                .state::<core::import::PendingDeepLinkSlot>()
+                .has_pending();
             let cli_silent = std::env::args().any(|a| a == "--silent");
-            let silent_start = cli_silent
-                || core_manager
-                    .settings
-                    .try_lock()
-                    .map(|s| s.silent_start)
-                    .unwrap_or(false);
+            let silent_start = !has_pending_deep_link
+                && (cli_silent
+                    || core_manager
+                        .settings
+                        .try_lock()
+                        .map(|s| s.silent_start)
+                        .unwrap_or(false));
 
             // Create the tray icon under Accessory (menu-bar agent) so its native
             // NSMenu can present reliably over fullscreen Spaces. When the main
@@ -137,6 +170,8 @@ pub fn run() {
             commands::update_tray_summary,
             commands::get_geodata_status,
             commands::update_geodata,
+            commands::import_local_geodata,
+            commands::get_global_shortcut_status,
             commands::run_leak_check,
             commands::open_leak_test_page,
             commands::get_leak_protection_status,
@@ -163,9 +198,14 @@ pub fn run() {
             commands::install_service,
             commands::uninstall_service,
             commands::list_profiles,
+            commands::inspect_import_input,
+            commands::inspect_import_file,
+            commands::take_pending_deep_link,
             commands::import_profile_url,
             commands::import_profile_local,
+            commands::import_nodes_as_profile,
             commands::refresh_profile,
+            commands::rollback_profile_to_previous,
             commands::get_composition_diagnostics,
             commands::update_composition,
             commands::activate_profile,
@@ -184,6 +224,8 @@ pub fn run() {
             commands::get_traffic_stats,
             commands::get_traffic_quarters,
             commands::clear_traffic_stats,
+            commands::list_running_apps,
+            commands::list_lan_addresses,
             commands::get_recent_logs,
             commands::export_logs,
             commands::clear_logs,
@@ -198,6 +240,15 @@ pub fn run() {
             commands::mihomo::get_mihomo_proxies,
             commands::mihomo::get_mihomo_rules,
             commands::mihomo::get_mihomo_rule_providers,
+            commands::mihomo::get_mihomo_proxy_providers,
+            commands::mihomo::update_mihomo_proxy_provider,
+            commands::mihomo::healthcheck_mihomo_proxy_provider,
+            commands::mihomo::update_mihomo_rule_provider,
+            commands::mihomo::unfix_mihomo_proxy_group,
+            commands::mihomo::flush_mihomo_fakeip_cache,
+            commands::mihomo::query_mihomo_dns,
+            commands::mihomo::run_network_diagnostics,
+            commands::mihomo::run_egress_diagnostics,
             commands::mihomo::select_mihomo_proxy,
             commands::mihomo::test_mihomo_node_delay,
             commands::mihomo::test_mihomo_group_delay,
@@ -219,6 +270,7 @@ pub fn run() {
             match core.begin_shutdown() {
                 ShutdownGate::Start => {
                     api.prevent_exit();
+                    core::shortcuts::unregister_all(app_handle);
                     let handle = app_handle.clone();
                     let core = Arc::clone(core.inner());
                     tauri::async_runtime::spawn(async move {
@@ -238,6 +290,7 @@ pub fn run() {
             }
         }
         RunEvent::Exit => {
+            core::shortcuts::unregister_all(app_handle);
             if let Some(core) = app_handle.try_state::<Arc<CoreManager>>() {
                 core.shutdown_blocking();
             }
@@ -251,6 +304,29 @@ pub fn run() {
         }
         _ => {}
     });
+}
+
+fn handle_deep_link_urls<'a>(app: &tauri::AppHandle, urls: impl IntoIterator<Item = &'a str>) {
+    use tauri::Emitter;
+
+    for raw in urls {
+        if !raw.trim().to_ascii_lowercase().starts_with("clash://") {
+            continue;
+        }
+        match core::import::build_pending_deep_link(raw) {
+            Ok(pending) => {
+                if let Some(slot) = app.try_state::<core::import::PendingDeepLinkSlot>() {
+                    slot.set(pending);
+                }
+                core::tray::show_main_window(app);
+                let _ = app.emit("deep-link-import", ());
+                break;
+            }
+            Err(err) => {
+                eprintln!("[vanta] ignored invalid deep link: {err}");
+            }
+        }
+    }
 }
 
 /// Escape characters that could break out of (or terminate) the inline JS/JSON

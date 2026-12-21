@@ -90,3 +90,95 @@ pub struct MihomoTrafficRate {
 pub struct MihomoMemoryUsage {
     pub inuse: u64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyProviderSubscriptionInfoView {
+    pub upload: u64,
+    pub download: u64,
+    pub total: u64,
+    pub expire: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyProviderSummaryView {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub provider_type: String,
+    pub vehicle_type: String,
+    pub proxy_count: usize,
+    pub updated_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subscription_info: Option<ProxyProviderSubscriptionInfoView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsQueryAnswerView {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub record_type: u32,
+    pub ttl: u32,
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DnsQueryResponseView {
+    pub name: String,
+    pub record_type: String,
+    pub status: u32,
+    pub is_fake_ip: bool,
+    pub answers: Vec<DnsQueryAnswerView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticDnsStage {
+    pub skipped: bool,
+    pub query_name: String,
+    pub record_type: String,
+    pub status: Option<u32>,
+    pub is_fake_ip: bool,
+    pub elapsed_ms: Option<u64>,
+    pub answers: Vec<DnsQueryAnswerView>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticConnectivityStage {
+    pub node_name: String,
+    pub target_url: String,
+    pub delay_ms: Option<i64>,
+    pub reachable: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosticEgressIpStage {
+    pub ip: Option<String>,
+    pub asn: Option<u32>,
+    pub asn_org: Option<String>,
+    pub asn_db_available: bool,
+    pub endpoint: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDiagnosticsReport {
+    pub target: String,
+    pub normalized_host: String,
+    /// `"domain"` or `"ip"`.
+    pub kind: String,
+    pub core_running: bool,
+    pub mode: String,
+    /// Resolved policy chain from the same backend snapshot, ending at the probe leaf.
+    pub route_chain: Vec<String>,
+    pub dns: Option<DiagnosticDnsStage>,
+    pub rule_match: Option<super::RuleTestResult>,
+    pub connectivity: Option<DiagnosticConnectivityStage>,
+}

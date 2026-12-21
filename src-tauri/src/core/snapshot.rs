@@ -81,7 +81,7 @@ impl<'de> Deserialize<'de> for SnapshotOverrides {
     }
 }
 pub const MAX_SNAPSHOT_FILE_BYTES: usize = 72 * 1024 * 1024;
-const MAX_PLAINTEXT_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_PLAINTEXT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PROFILES: usize = 200;
 const MAX_PROFILE_YAML_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TOTAL_YAML_BYTES: usize = 48 * 1024 * 1024;
@@ -126,6 +126,7 @@ pub struct SnapshotFileInfo {
     pub device_id: String,
     pub created_at: i64,
     pub revision: String,
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -370,24 +371,37 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<SnapshotPayload, String> {
     Ok(payload)
 }
 
+#[cfg(test)]
 pub fn snapshot_file_name(device_id: &str, created_at_ms: i64) -> String {
+    snapshot_file_name_for(device_id, created_at_ms, false)
+}
+
+pub fn snapshot_file_name_for(device_id: &str, created_at_ms: i64, encrypted: bool) -> String {
     let timestamp = DateTime::<Utc>::from_timestamp_millis(created_at_ms)
         .unwrap_or_else(Utc::now)
         .format("%Y%m%dT%H%M%SZ");
     let revision = Uuid::new_v4().simple().to_string();
+    let ext = if encrypted { "vantaenc" } else { "json" };
     format!(
-        "{SNAPSHOT_FILE_PREFIX}{}_{}_{}.json",
+        "{SNAPSHOT_FILE_PREFIX}{}_{}_{}.{}",
         device_id,
         timestamp,
-        &revision[..8]
+        &revision[..8],
+        ext
     )
 }
 
 pub fn parse_snapshot_file_name(name: &str) -> Option<SnapshotFileInfo> {
-    let stripped = name
+    let without_prefix = name
         .strip_prefix(SNAPSHOT_FILE_PREFIX)
-        .or_else(|| name.strip_prefix(LEGACY_SNAPSHOT_FILE_PREFIX))?
-        .strip_suffix(".json")?;
+        .or_else(|| name.strip_prefix(LEGACY_SNAPSHOT_FILE_PREFIX))?;
+    let (stripped, encrypted) = if let Some(s) = without_prefix.strip_suffix(".vantaenc") {
+        (s, true)
+    } else if let Some(s) = without_prefix.strip_suffix(".json") {
+        (s, false)
+    } else {
+        return None;
+    };
     // Device IDs may contain underscores; timestamp and revision never do.
     let (rest, revision) = stripped.rsplit_once('_')?;
     let (device_id, timestamp) = rest.rsplit_once('_')?;
@@ -405,6 +419,7 @@ pub fn parse_snapshot_file_name(name: &str) -> Option<SnapshotFileInfo> {
         device_id: device_id.to_string(),
         created_at,
         revision: revision.to_string(),
+        encrypted,
     })
 }
 
@@ -570,6 +585,7 @@ fn snapshot_profile_to_meta(profile: &SnapshotProfile) -> ProfileMeta {
         name: profile.name.clone(),
         url: profile.url.clone(),
         headers: profile.headers.clone(),
+        fetch_mode: crate::core::models::ProfileFetchMode::default(),
         profile_type: profile.profile_type.clone(),
         updated_at: if profile.updated_at > 0 {
             profile.updated_at
@@ -581,6 +597,7 @@ fn snapshot_profile_to_meta(profile: &SnapshotProfile) -> ProfileMeta {
         expire_at: None,
         node_count,
         rule_count,
+        has_previous_version: false,
     }
 }
 
@@ -871,6 +888,7 @@ mod tests {
             name: "本地".to_string(),
             url: None,
             headers: BTreeMap::new(),
+            fetch_mode: crate::core::models::ProfileFetchMode::default(),
             profile_type: "local".to_string(),
             updated_at: 1,
             used_bytes: 0,
@@ -878,6 +896,7 @@ mod tests {
             expire_at: None,
             node_count: 0,
             rule_count: 0,
+            has_previous_version: false,
         };
         profile_store::write_profile_yaml(&paths, "prof-local", "proxies: []\n").unwrap();
         profile_store::save_profiles(&paths, &[local_meta]).unwrap();
@@ -918,6 +937,7 @@ mod tests {
                 name: "原始订阅".to_string(),
                 url: None,
                 headers: BTreeMap::new(),
+                fetch_mode: crate::core::models::ProfileFetchMode::default(),
                 profile_type: "local".to_string(),
                 updated_at: 1,
                 used_bytes: 0,
@@ -925,6 +945,7 @@ mod tests {
                 expire_at: None,
                 node_count: 0,
                 rule_count: 0,
+                has_previous_version: false,
             }],
         )
         .unwrap();
@@ -972,6 +993,7 @@ mod tests {
             sources: vec![CompositionSource {
                 profile_id: "prof-test".into(),
                 mode: CompositionSourceMode::Full,
+                dialer_proxy: None,
             }],
         });
         let encoded = encode_snapshot(&modern).unwrap();

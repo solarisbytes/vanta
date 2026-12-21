@@ -32,6 +32,7 @@ export function RulesPage() {
   const externalConflict = useAppStore((s) => s.policyExternalConflict);
 
   const loadPolicyWorkspace = useAppStore((s) => s.loadPolicyWorkspace);
+  const openTargetDiagnostics = useAppStore((s) => s.openTargetDiagnostics);
   const dispatchPolicyDraft = useAppStore((s) => s.dispatchPolicyDraft);
   const discardPolicyDraft = useAppStore((s) => s.discardPolicyDraft);
   const applyPolicyDraft = useAppStore((s) => s.applyPolicyDraft);
@@ -147,6 +148,9 @@ export function RulesPage() {
         description={pageDescription}
         actions={
           <ToolbarGroup>
+            <Button size="sm" variant="ghost" onClick={() => openTargetDiagnostics()}>
+              {t("targetDiagnostics.openButton")}
+            </Button>
             <SegmentedControl<RuleTab>
               value={tab}
               ariaLabel={t("rules.page.tabs.ariaLabel")}

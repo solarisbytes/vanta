@@ -15,6 +15,8 @@ pub struct RuntimeStatus {
     pub desired_mode: String,
     /// Observed OS system proxy state (true only when OS proxy is enabled and points to Vanta).
     pub system_proxy: bool,
+    /// User-desired system proxy intent persisted in `settings.json`.
+    pub desired_system_proxy: bool,
     pub tun_enabled: bool,
     /// 自动防泄露保护开关是否开启。
     pub leak_protection_enabled: bool,

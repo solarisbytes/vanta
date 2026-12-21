@@ -1,4 +1,5 @@
 pub mod config;
+pub mod crypto;
 pub mod folder;
 pub mod gdrive;
 pub mod gdrive_auth;

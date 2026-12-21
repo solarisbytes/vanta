@@ -109,6 +109,27 @@ describe("ProfilesPage multi-profile composition", () => {
     expect(screen.getByText(/HK 01 @备用机场/)).toBeTruthy();
   });
 
+  it("shows a missing-target option instead of silently clearing a stale dialer", () => {
+    useAppStore.setState({
+      composition: {
+        sources: [
+          {
+            profileId: "p1",
+            mode: "full",
+            dialerProxy: { kind: "profileGroup", profileId: "p2", group: "Deleted" },
+          },
+        ],
+      },
+      policyWorkspace: null,
+    });
+
+    render(<ProfilesPage />);
+
+    const select = screen.getByLabelText("主力机场 的前置中转策略") as HTMLSelectElement;
+    expect(select.value).toBe("group:p2\u0000Deleted");
+    expect(screen.getByRole("option", { name: "目标已失效" })).toBeTruthy();
+  });
+
   it("shows composed summary row on Dashboard when multiple profiles are enabled", () => {
     useAppStore.setState({
       composition: {
@@ -131,5 +152,14 @@ describe("ProfilesPage multi-profile composition", () => {
     render(<DashboardPage />);
     expect(screen.getByText("已合成 2 个订阅")).toBeTruthy();
     expect(screen.getByText("主力机场 · 备用机场")).toBeTruthy();
+  });
+
+  it("opens the global AddProfileModal when clicking add profile", () => {
+    const openAddProfileModal = vi.fn();
+    useAppStore.setState({ openAddProfileModal });
+
+    render(<ProfilesPage />);
+    fireEvent.click(screen.getByRole("button", { name: "添加配置" }));
+    expect(openAddProfileModal).toHaveBeenCalledTimes(1);
   });
 });

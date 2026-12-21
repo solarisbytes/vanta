@@ -264,11 +264,6 @@ impl SystemProxyManager {
         self.restore_owned()
     }
 
-    /// Whether Vanta currently owns the OS system proxy it previously applied.
-    pub fn is_endpoint_owned(&self) -> bool {
-        self.enabled_by_app
-    }
-
     /// Read actual OS system proxy configuration (may spawn `networksetup` on macOS; call inside `spawn_blocking`).
     pub fn probe_os() -> Option<ObservedSystemProxy> {
         let current = Sysproxy::get_system_proxy().ok()?;

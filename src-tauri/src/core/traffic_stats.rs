@@ -1,14 +1,14 @@
 use crate::core::manager::CoreManager;
 use crate::core::models::{
-    MihomoConnectionItem, MihomoConnectionsSnapshot, TrafficDay, TrafficDimensionRow,
-    TrafficQuarter, TrafficQuarters, TrafficStats,
+    MihomoConnectionItem, MihomoConnectionsSnapshot, RunningAppInfo, TrafficDay,
+    TrafficDimensionRow, TrafficQuarter, TrafficQuarters, TrafficStats,
 };
 use crate::core::window_state::refresh_main_window_activity;
 use crate::t;
 use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, Timelike};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Deserializer};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,6 +24,10 @@ const HIDDEN_COLLECT_EVERY: u32 = 5;
 const SAMPLE_TIMEOUT: Duration = Duration::from_millis(900);
 const QUARTER_MINUTES: u16 = 15;
 const QUARTERS_PER_DAY: u16 = 96;
+const OTHER_KEY: &str = "__other__";
+const MAX_KEYS_PER_DAY_DIMENSION: usize = 200;
+const MAX_DIMENSION_KEY_CHARS: usize = 160;
+const MAX_RUNNING_APPS: usize = 100;
 
 // ---------- Storage ----------
 
@@ -77,6 +81,29 @@ struct TrafficDelta {
     upload: u64,
     download: u64,
     dimensions: Vec<DimensionDelta>,
+}
+
+#[derive(Default)]
+struct DimensionKeySet {
+    keys: HashSet<String>,
+    non_other: usize,
+}
+
+impl DimensionKeySet {
+    fn resolve(&mut self, key: &str) -> String {
+        if key == OTHER_KEY {
+            return OTHER_KEY.to_string();
+        }
+        if self.keys.contains(key) {
+            return key.to_string();
+        }
+        if self.non_other >= MAX_KEYS_PER_DAY_DIMENSION {
+            return OTHER_KEY.to_string();
+        }
+        self.non_other += 1;
+        self.keys.insert(key.to_string());
+        key.to_string()
+    }
 }
 
 fn record_delta(root: &Path, day: &str, quarter: &str, delta: &TrafficDelta) -> Result<(), String> {
@@ -190,11 +217,14 @@ fn load_quarter_rows(conn: &Connection, day: &str) -> Result<Vec<TrafficQuarter>
         .collect())
 }
 
-fn load_dimension_rows(
-    conn: &Connection,
-    start: &str,
-    end: &str,
-) -> Result<(Vec<TrafficDimensionRow>, Vec<TrafficDimensionRow>), String> {
+struct DimensionRows {
+    host: Vec<TrafficDimensionRow>,
+    egress: Vec<TrafficDimensionRow>,
+    rule: Vec<TrafficDimensionRow>,
+    process: Vec<TrafficDimensionRow>,
+}
+
+fn load_dimension_rows(conn: &Connection, start: &str, end: &str) -> Result<DimensionRows, String> {
     let mut stmt = conn
         .prepare(
             "SELECT dimension, key, SUM(upload), SUM(download)
@@ -217,21 +247,30 @@ fn load_dimension_rows(
 
     let mut host = Vec::new();
     let mut egress = Vec::new();
+    let mut rule = Vec::new();
+    let mut process = Vec::new();
     for row in rows {
         let (dimension, key, upload, download) =
             row.map_err(|e| t!("core.trafficStats.readTrafficBreakdownFailed", e = e))?;
         let item = TrafficDimensionRow {
-            key: localized_unknown(key),
+            key: localized_dimension_key(key),
             upload: upload.max(0) as u64,
             download: download.max(0) as u64,
         };
         match dimension.as_str() {
             "host" => host.push(item),
             "egress" => egress.push(item),
+            "rule" => rule.push(item),
+            "process" => process.push(item),
             _ => {}
         }
     }
-    Ok((host, egress))
+    Ok(DimensionRows {
+        host,
+        egress,
+        rule,
+        process,
+    })
 }
 
 fn load_traffic_stats_for_end(
@@ -287,11 +326,13 @@ fn load_traffic_stats_for_end(
         daily.push(item);
     }
 
-    let (host, egress) = load_dimension_rows(&conn, &start_text, &end_text)?;
+    let dims = load_dimension_rows(&conn, &start_text, &end_text)?;
     Ok(TrafficStats {
         days: daily,
-        host,
-        egress,
+        host: dims.host,
+        egress: dims.egress,
+        rule: dims.rule,
+        process: dims.process,
         total_upload,
         total_download,
     })
@@ -370,11 +411,25 @@ struct ConnectionBaseline {
 #[serde(rename_all = "camelCase")]
 struct RawSnapshot {
     #[serde(default)]
-    upload_total: u64,
+    upload_total: Option<u64>,
     #[serde(default)]
-    download_total: u64,
+    download_total: Option<u64>,
     #[serde(default)]
     connections: Option<Vec<RawConnection>>,
+}
+
+impl RawSnapshot {
+    /// Reject partial/error-shaped responses instead of treating missing totals as
+    /// zero and re-baselining the collector (which would double-count the next sample).
+    fn into_parts(self) -> Option<(u64, u64, Vec<RawConnection>)> {
+        let upload_total = self.upload_total?;
+        let download_total = self.download_total?;
+        Some((
+            upload_total,
+            download_total,
+            self.connections.unwrap_or_default(),
+        ))
+    }
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]
@@ -469,6 +524,116 @@ fn localized_unknown(value: String) -> String {
     } else {
         value
     }
+}
+
+fn localized_dimension_key(value: String) -> String {
+    if value == OTHER_KEY {
+        t!("core.trafficStats.other")
+    } else {
+        localized_unknown(value)
+    }
+}
+
+fn truncate_key(value: String) -> String {
+    if value.chars().count() <= MAX_DIMENSION_KEY_CHARS {
+        value
+    } else {
+        value.chars().take(MAX_DIMENSION_KEY_CHARS).collect()
+    }
+}
+
+fn rule_label(rule: &str, rule_payload: &str) -> String {
+    let rule = rule.trim();
+    if rule.is_empty() {
+        return UNKNOWN_LABEL.to_string();
+    }
+    let payload = rule_payload.trim();
+    if payload.is_empty() {
+        truncate_key(rule.to_string())
+    } else {
+        truncate_key(format!("{rule},{payload}"))
+    }
+}
+
+fn process_label(metadata: &RawMetadata) -> String {
+    let name = metadata.process.trim();
+    if !name.is_empty() {
+        return truncate_key(name.to_string());
+    }
+    let path = metadata.process_path.trim();
+    if !path.is_empty() {
+        if let Some(file_name) = Path::new(path).file_name().and_then(|s| s.to_str()) {
+            let trimmed = file_name.trim();
+            if !trimmed.is_empty() {
+                return truncate_key(trimmed.to_string());
+            }
+        }
+        return truncate_key(path.to_string());
+    }
+    UNKNOWN_LABEL.to_string()
+}
+
+fn extract_running_apps(connections: &[RawConnection]) -> Vec<RunningAppInfo> {
+    let mut by_name: HashMap<String, (Option<String>, usize)> = HashMap::new();
+    for conn in connections {
+        let name = process_label(&conn.metadata);
+        if name == UNKNOWN_LABEL || name.is_empty() {
+            continue;
+        }
+        let valid_path = {
+            let raw = conn.metadata.process_path.trim();
+            if !raw.is_empty() && Path::new(raw).is_file() {
+                Some(raw.to_string())
+            } else {
+                None
+            }
+        };
+        let entry = by_name.entry(name).or_insert((None, 0));
+        entry.1 = entry.1.saturating_add(1);
+        if entry.0.is_none() && valid_path.is_some() {
+            entry.0 = valid_path;
+        }
+    }
+    let mut apps: Vec<RunningAppInfo> = by_name
+        .into_iter()
+        .map(
+            |(process_name, (process_path, connection_count))| RunningAppInfo {
+                process_name,
+                process_path,
+                connection_count,
+            },
+        )
+        .collect();
+    apps.sort_by(|a, b| {
+        b.connection_count
+            .cmp(&a.connection_count)
+            .then_with(|| a.process_name.cmp(&b.process_name))
+    });
+    apps.truncate(MAX_RUNNING_APPS);
+    apps
+}
+
+/// Returns active processes observed in Mihomo's current `/connections` snapshot.
+/// Never scans `/Applications` or other host directories.
+pub async fn list_running_apps(core: &CoreManager) -> Result<Vec<RunningAppInfo>, String> {
+    let Some((controller_port, controller_secret, _)) = core.traffic_session().await else {
+        return Ok(Vec::new());
+    };
+    let url = format!("http://127.0.0.1:{controller_port}/connections");
+    let mut req = core.http_client.get(&url).timeout(Duration::from_secs(2));
+    if !controller_secret.is_empty() {
+        req = req.bearer_auth(&controller_secret);
+    }
+    let response = match req.send().await {
+        Ok(resp) if resp.status().is_success() => resp,
+        _ => return Ok(Vec::new()),
+    };
+    let raw: RawSnapshot = match response.json().await {
+        Ok(snapshot) => snapshot,
+        Err(_) => return Ok(Vec::new()),
+    };
+    let connections = raw.connections.unwrap_or_default();
+    Ok(extract_running_apps(&connections))
 }
 
 fn host_label(metadata: &RawMetadata) -> String {
@@ -571,6 +736,10 @@ struct CollectorCore {
     session: Option<SessionKey>,
     totals: Option<TrafficTotals>,
     connections: HashMap<String, ConnectionBaseline>,
+    /// Per-day/dimension key sets live in memory for the process lifetime;
+    /// crossing midnight resets cardinality naturally without SQLite prewarm.
+    dimension_keys: HashMap<&'static str, DimensionKeySet>,
+    key_day: Option<String>,
 }
 
 struct CollectorOutput {
@@ -585,13 +754,19 @@ impl CollectorCore {
         self.connections.clear();
     }
 
-    fn ingest(&mut self, session: SessionKey, raw: RawSnapshot, now_ms: u64) -> CollectorOutput {
-        let RawSnapshot {
-            upload_total,
-            download_total,
-            connections: raw_connections,
-        } = raw;
-        let connections = raw_connections.unwrap_or_default();
+    fn ingest(
+        &mut self,
+        session: SessionKey,
+        upload_total: u64,
+        download_total: u64,
+        connections: Vec<RawConnection>,
+        now_ms: u64,
+        day: &str,
+    ) -> CollectorOutput {
+        if self.key_day.as_deref() != Some(day) {
+            self.dimension_keys.clear();
+            self.key_day = Some(day.to_string());
+        }
         let fresh_session = self.session.as_ref() != Some(&session);
         let counters_reset = self
             .totals
@@ -677,6 +852,20 @@ impl CollectorCore {
                         upload,
                         download,
                     );
+                    add_dimension(
+                        &mut dimensions,
+                        "rule",
+                        rule_label(&connection.rule, &connection.rule_payload),
+                        upload,
+                        download,
+                    );
+                    add_dimension(
+                        &mut dimensions,
+                        "process",
+                        process_label(&connection.metadata),
+                        upload,
+                        download,
+                    );
                 }
             }
 
@@ -702,7 +891,21 @@ impl CollectorCore {
         });
         self.connections = next_connections;
 
-        let mut dimensions: Vec<DimensionDelta> = dimensions
+        let mut resolved_dimensions: HashMap<(&'static str, String), (u64, u64)> = HashMap::new();
+        for ((dimension, key), (upload, download)) in dimensions {
+            let truncated = truncate_key(key);
+            let target_key = self
+                .dimension_keys
+                .entry(dimension)
+                .or_default()
+                .resolve(&truncated);
+            let entry = resolved_dimensions
+                .entry((dimension, target_key))
+                .or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(upload);
+            entry.1 = entry.1.saturating_add(download);
+        }
+        let mut dimensions: Vec<DimensionDelta> = resolved_dimensions
             .into_iter()
             .map(|((dimension, key), (upload, download))| DimensionDelta {
                 dimension,
@@ -801,7 +1004,17 @@ pub fn spawn_collector(app: AppHandle, core: Arc<CoreManager>) {
                 Ok(raw) => raw,
                 Err(_) => continue,
             };
+            let Some((upload_total, download_total, connections)) = raw.into_parts() else {
+                continue;
+            };
 
+            let now = Local::now();
+            let day = now.format("%Y-%m-%d").to_string();
+            let quarter = format!(
+                "{}:{:02}",
+                now.format("%Y-%m-%dT%H"),
+                (now.minute() / u32::from(QUARTER_MINUTES)) * u32::from(QUARTER_MINUTES)
+            );
             let now_ms = unix_ms();
             let output = collector.ingest(
                 SessionKey {
@@ -809,8 +1022,11 @@ pub fn spawn_collector(app: AppHandle, core: Arc<CoreManager>) {
                     controller_port,
                     controller_secret,
                 },
-                raw,
+                upload_total,
+                download_total,
+                connections,
                 now_ms,
+                &day,
             );
             // Emitted on every poll (including the 1/5 hidden cadence) so the
             // tray's current-exit summary keeps tracking background traffic.
@@ -820,13 +1036,6 @@ pub fn spawn_collector(app: AppHandle, core: Arc<CoreManager>) {
                 || output.delta.download > 0
                 || !output.delta.dimensions.is_empty()
             {
-                let now = Local::now();
-                let day = now.format("%Y-%m-%d").to_string();
-                let quarter = format!(
-                    "{}:{:02}",
-                    now.format("%Y-%m-%dT%H"),
-                    (now.minute() / u32::from(QUARTER_MINUTES)) * u32::from(QUARTER_MINUTES)
-                );
                 let root = core.paths.root.clone();
                 let delta = output.delta;
                 match tokio::task::spawn_blocking(move || {
@@ -909,12 +1118,17 @@ mod tests {
         upload_total: u64,
         download_total: u64,
         connections: Vec<RawConnection>,
-    ) -> RawSnapshot {
-        RawSnapshot {
-            upload_total,
-            download_total,
-            connections: Some(connections),
-        }
+    ) -> (u64, u64, Vec<RawConnection>) {
+        (upload_total, download_total, connections)
+    }
+
+    fn ingest(
+        collector: &mut CollectorCore,
+        session: SessionKey,
+        (upload, download, connections): (u64, u64, Vec<RawConnection>),
+        now_ms: u64,
+    ) -> CollectorOutput {
+        collector.ingest(session, upload, download, connections, now_ms, "2026-12-15")
     }
 
     fn dimension<'a>(
@@ -930,7 +1144,8 @@ mod tests {
     #[test]
     fn first_snapshot_is_baseline_then_observed_deltas_are_attributed() {
         let mut collector = CollectorCore::default();
-        let first = collector.ingest(
+        let first = ingest(
+            &mut collector,
             session(),
             snapshot(
                 100,
@@ -945,7 +1160,8 @@ mod tests {
         assert_eq!(first.snapshot.active[0].host, "example.com");
         assert_eq!(first.snapshot.active[0].upload_speed, 0);
 
-        let second = collector.ingest(
+        let second = ingest(
+            &mut collector,
             session(),
             snapshot(
                 150,
@@ -985,18 +1201,32 @@ mod tests {
             20
         );
         assert!(dimension(&second.delta.dimensions, "host", "new.example").is_none());
-        assert_eq!(second.delta.dimensions.len(), 2);
+        assert_eq!(
+            dimension(&second.delta.dimensions, "rule", "MATCH")
+                .unwrap()
+                .download,
+            30
+        );
+        assert_eq!(
+            dimension(&second.delta.dimensions, "process", UNKNOWN_LABEL)
+                .unwrap()
+                .upload,
+            20
+        );
+        assert_eq!(second.delta.dimensions.len(), 4);
     }
 
     #[test]
     fn counter_reset_and_new_session_rebaseline_without_counting() {
         let mut collector = CollectorCore::default();
-        collector.ingest(
+        ingest(
+            &mut collector,
             session(),
             snapshot(100, 200, vec![raw_connection("a", 10, 20, "a.com", "N")]),
             1_000,
         );
-        let restarted = collector.ingest(
+        let restarted = ingest(
+            &mut collector,
             session(),
             snapshot(40, 70, vec![raw_connection("b", 4, 7, "b.com", "N")]),
             2_000,
@@ -1006,7 +1236,8 @@ mod tests {
         assert!(restarted.delta.dimensions.is_empty());
         assert_eq!(restarted.snapshot.active[0].download_speed, 0);
 
-        let after_restart = collector.ingest(
+        let after_restart = ingest(
+            &mut collector,
             session(),
             snapshot(50, 80, vec![raw_connection("b", 14, 17, "b.com", "N")]),
             3_000,
@@ -1014,7 +1245,8 @@ mod tests {
         assert_eq!(after_restart.delta.upload, 10);
         assert_eq!(after_restart.delta.download, 10);
 
-        let new_session = collector.ingest(
+        let new_session = ingest(
+            &mut collector,
             SessionKey {
                 started_at_ms: 2_000,
                 ..session()
@@ -1073,8 +1305,8 @@ mod tests {
             }"#,
         )
         .unwrap();
-        assert_eq!(raw.upload_total, 12);
-        assert_eq!(raw.download_total, 34);
+        assert_eq!(raw.upload_total, Some(12));
+        assert_eq!(raw.download_total, Some(34));
         let connection = raw.connections.as_ref().unwrap().first().unwrap();
         assert_eq!(connection.start.as_deref(), Some("2026-12-15T10:00:00Z"));
         assert!(connection.chains.is_empty());
@@ -1213,6 +1445,140 @@ mod tests {
             .all(|quarter| quarter.upload == 0 && quarter.download == 0));
         assert!(empty.host.is_empty());
         assert!(empty.egress.is_empty());
+        assert!(empty.rule.is_empty());
+        assert!(empty.process.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rule_and_process_dimensions_persist_and_cap_cardinality_into_other() {
+        let root = temp_root();
+        let end = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let mut collector = CollectorCore::default();
+        let conns: Vec<RawConnection> = (0..(MAX_KEYS_PER_DAY_DIMENSION + 5))
+            .map(|i| raw_connection(&format!("c{i}"), 0, 0, &format!("h{i}.example.com"), "Node"))
+            .collect();
+        // Baseline then a second sample so every active connection produces a delta.
+        ingest(
+            &mut collector,
+            session(),
+            snapshot(0, 0, conns.clone()),
+            1_000,
+        );
+        let conns2: Vec<RawConnection> = conns
+            .into_iter()
+            .map(|mut c| {
+                c.upload = 1;
+                c.download = 2;
+                c
+            })
+            .collect();
+        let output = ingest(&mut collector, session(), snapshot(100, 200, conns2), 2_000);
+        let mut dims = output.delta.dimensions;
+        dims.push(DimensionDelta {
+            dimension: "rule",
+            key: rule_label("DOMAIN-SUFFIX", "openai.com"),
+            upload: 10,
+            download: 20,
+        });
+        dims.push(DimensionDelta {
+            dimension: "process",
+            key: process_label(&RawMetadata {
+                process: "curl".to_string(),
+                ..RawMetadata::default()
+            }),
+            upload: 4,
+            download: 8,
+        });
+        record_delta(
+            &root,
+            "2026-12-15",
+            "2026-12-15T10:00",
+            &TrafficDelta {
+                upload: 100,
+                download: 200,
+                dimensions: dims,
+            },
+        )
+        .unwrap();
+
+        let stats = load_traffic_stats_for_end(&root, end, 1).unwrap();
+        assert_eq!(stats.host.len(), MAX_KEYS_PER_DAY_DIMENSION + 1);
+        let other = stats
+            .host
+            .iter()
+            .find(|row| row.key == t!("core.trafficStats.other"))
+            .expect("overflow folded into localized other bucket");
+        assert_eq!(other.upload, 5);
+        assert_eq!(other.download, 10);
+        assert!(stats
+            .rule
+            .iter()
+            .any(|row| row.key == "DOMAIN-SUFFIX,openai.com"));
+        assert!(stats.process.iter().any(|row| row.key == "curl"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_fields_do_not_reset_baseline_and_long_keys_are_truncated() {
+        let mut collector = CollectorCore::default();
+        let first = ingest(
+            &mut collector,
+            session(),
+            snapshot(100, 200, vec![raw_connection("a", 10, 20, "a.com", "N")]),
+            1_000,
+        );
+        assert_eq!(first.delta.upload, 0);
+
+        // A malformed response without totals must not be accepted as a zero baseline.
+        let malformed: RawSnapshot = serde_json::from_str("{}").unwrap();
+        assert!(malformed.into_parts().is_none());
+
+        let long_node = "x".repeat(MAX_DIMENSION_KEY_CHARS + 50);
+        let second = ingest(
+            &mut collector,
+            session(),
+            snapshot(
+                150,
+                260,
+                vec![raw_connection("a", 30, 50, "a.com", &long_node)],
+            ),
+            2_000,
+        );
+        assert_eq!(second.delta.upload, 50);
+        let truncated: String = long_node.chars().take(MAX_DIMENSION_KEY_CHARS).collect();
+        let egress = dimension(&second.delta.dimensions, "egress", &truncated).unwrap();
+        assert_eq!(egress.key.chars().count(), MAX_DIMENSION_KEY_CHARS);
+    }
+
+    #[test]
+    fn extract_running_apps_deduplicates_sorts_and_filters_invalid_paths() {
+        let root = temp_root();
+        let real_bin = root.join("fake-app");
+        fs::write(&real_bin, b"ok").unwrap();
+        let dir_path = root.to_string_lossy().to_string();
+
+        let mut c1 = raw_connection("1", 1, 1, "a.com", "Node");
+        c1.metadata.process = "AppA".to_string();
+        c1.metadata.process_path = real_bin.to_string_lossy().to_string();
+        let mut c2 = raw_connection("2", 1, 1, "b.com", "Node");
+        c2.metadata.process = "AppB".to_string();
+        c2.metadata.process_path = dir_path;
+        let mut c3 = raw_connection("3", 1, 1, "c.com", "Node");
+        c3.metadata.process = "AppA".to_string();
+        let c4 = raw_connection("4", 1, 1, "d.com", "Node");
+
+        let apps = extract_running_apps(&[c1, c2, c3, c4]);
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].process_name, "AppA");
+        assert_eq!(apps[0].connection_count, 2);
+        assert_eq!(
+            apps[0].process_path.as_deref(),
+            Some(real_bin.to_string_lossy().as_ref())
+        );
+        assert_eq!(apps[1].process_name, "AppB");
+        assert_eq!(apps[1].connection_count, 1);
+        assert!(apps[1].process_path.is_none());
         let _ = fs::remove_dir_all(&root);
     }
 }

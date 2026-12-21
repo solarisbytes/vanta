@@ -9,11 +9,13 @@ use std::path::PathBuf;
 use std::path::{Component, Path};
 use url::Url;
 use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const DEFAULT_INTERVAL_HOURS: u32 = 24;
 pub const DEFAULT_KEEP_SNAPSHOTS: u32 = 3;
 
 const KEYRING_SERVICE: &str = "io.github.solarisbytes.vanta";
+pub const E2EE_PASSPHRASE_ACCOUNT: &str = "backup-e2ee-passphrase";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -443,6 +445,43 @@ pub struct BackupConfig {
     /// Channel the last restore was read from.
     #[serde(default)]
     pub last_restore_channel_id: String,
+    /// Enable end-to-end encryption (XChaCha20-Poly1305 + Argon2id) for remote snapshots.
+    #[serde(default)]
+    pub encryption_enabled: bool,
+    /// Allow restoring legacy plaintext `.json` snapshots while E2EE is enabled.
+    #[serde(default)]
+    pub allow_plaintext_restore: bool,
+    /// Indicator persisted in `backup.json`; the passphrase itself only lives in OS Keychain.
+    #[serde(default)]
+    pub has_encryption_passphrase: bool,
+    #[serde(skip)]
+    pub encryption_passphrase: Zeroizing<String>,
+    #[serde(skip)]
+    pub passphrase_loaded: bool,
+    #[serde(skip)]
+    pub passphrase_dirty: bool,
+    #[serde(skip)]
+    pub passphrase_from_keyring: bool,
+}
+
+impl BackupConfig {
+    pub fn ensure_encryption_passphrase_loaded(&mut self) -> Result<(), String> {
+        if self.passphrase_loaded {
+            return Ok(());
+        }
+        // Do not mark `passphrase_loaded` before the read succeeds: a locked or
+        // transiently unavailable keychain must be retried on the next call.
+        if self.encryption_passphrase.is_empty() && self.has_encryption_passphrase {
+            if let Some(value) = read_keyring_secret(E2EE_PASSPHRASE_ACCOUNT)? {
+                self.encryption_passphrase = Zeroizing::new(value);
+                self.passphrase_from_keyring = true;
+            } else if keyring_enabled() {
+                self.has_encryption_passphrase = false;
+            }
+        }
+        self.passphrase_loaded = true;
+        Ok(())
+    }
 }
 
 fn default_interval_hours() -> u32 {
@@ -466,6 +505,13 @@ impl Default for BackupConfig {
             last_restore_at: 0,
             last_restore_snapshot_at: 0,
             last_restore_channel_id: String::new(),
+            encryption_enabled: false,
+            allow_plaintext_restore: false,
+            has_encryption_passphrase: false,
+            encryption_passphrase: Zeroizing::new(String::new()),
+            passphrase_loaded: false,
+            passphrase_dirty: false,
+            passphrase_from_keyring: false,
         }
     }
 }
@@ -496,6 +542,11 @@ pub struct BackupConfigPatch {
     pub auto_backup: Option<bool>,
     pub interval_hours: Option<u32>,
     pub keep_snapshots: Option<u32>,
+    pub encryption_enabled: Option<bool>,
+    pub allow_plaintext_restore: Option<bool>,
+    pub encryption_passphrase: Option<String>,
+    #[serde(default)]
+    pub clear_encryption_passphrase: bool,
 }
 
 // Unit tests must not touch the developer's real OS credential store.
@@ -618,6 +669,18 @@ pub fn save_config(paths: &AppPaths, config: &mut BackupConfig) -> Result<(), St
             }
         }
     }
+    if persisted.passphrase_dirty && !persisted.encryption_passphrase.is_empty() {
+        if keyring_enabled() {
+            write_keyring_secret(E2EE_PASSPHRASE_ACCOUNT, &persisted.encryption_passphrase)
+                .map_err(|e| t!("backup.config.savePassphraseKeyringFailed", e = e))?;
+            persisted.has_encryption_passphrase = true;
+            persisted.passphrase_dirty = false;
+            persisted.passphrase_from_keyring = true;
+        } else {
+            persisted.has_encryption_passphrase = true;
+            persisted.passphrase_dirty = false;
+        }
+    }
     let file = JsonFile::secret(&paths.backup_file);
     file.save(&persisted)?;
     if persisted
@@ -634,6 +697,9 @@ pub fn save_config(paths: &AppPaths, config: &mut BackupConfig) -> Result<(), St
         live.secret_from_keyring = stored.secret_from_keyring;
         live.has_keyring_secret = stored.has_keyring_secret;
     }
+    config.has_encryption_passphrase = persisted.has_encryption_passphrase;
+    config.passphrase_dirty = persisted.passphrase_dirty;
+    config.passphrase_from_keyring = persisted.passphrase_from_keyring;
     Ok(())
 }
 
@@ -691,6 +757,9 @@ pub fn to_view(config: &BackupConfig) -> BackupConfigView {
         gdrive_builtin_client: !crate::core::backup::gdrive::default_client_id()
             .trim()
             .is_empty(),
+        encryption_enabled: config.encryption_enabled,
+        allow_plaintext_restore: config.allow_plaintext_restore,
+        has_encryption_passphrase: config.has_encryption_passphrase,
     }
 }
 
@@ -823,6 +892,39 @@ pub fn apply_patch_deferred(
             return Err(t!("backup.config.remoteSnapshotKeepRange"));
         }
         candidate.keep_snapshots = value;
+    }
+
+    if let Some(value) = patch.allow_plaintext_restore {
+        candidate.allow_plaintext_restore = value;
+    }
+    let new_passphrase = patch
+        .encryption_passphrase
+        .as_deref()
+        .filter(|value| !value.is_empty());
+    if patch.clear_encryption_passphrase && new_passphrase.is_none() {
+        record_removed_account(
+            &mut removed_accounts,
+            Some(E2EE_PASSPHRASE_ACCOUNT.to_string()),
+        );
+        candidate.encryption_passphrase.zeroize();
+        candidate.has_encryption_passphrase = false;
+        candidate.passphrase_dirty = false;
+        candidate.passphrase_from_keyring = false;
+        candidate.passphrase_loaded = true;
+    }
+    if let Some(pass) = new_passphrase {
+        crate::core::backup::crypto::validate_passphrase_strength(pass)?;
+        candidate.encryption_passphrase = Zeroizing::new(pass.to_string());
+        candidate.has_encryption_passphrase = true;
+        candidate.passphrase_dirty = true;
+        candidate.passphrase_from_keyring = false;
+        candidate.passphrase_loaded = true;
+    }
+    if let Some(value) = patch.encryption_enabled {
+        candidate.encryption_enabled = value;
+    }
+    if candidate.encryption_enabled && !candidate.has_encryption_passphrase {
+        return Err(t!("backup.config.encryptionRequiresPassphrase"));
     }
 
     for channel in &candidate.channels {

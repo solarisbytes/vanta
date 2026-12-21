@@ -81,7 +81,26 @@
       "controllerAddr": "控制器地址",
       "copyControllerAddr": "复制控制器地址",
       "copiedControllerAddr": "已复制控制器地址",
-      "copyFailed": "复制失败"
+      "copyFailed": "复制失败",
+      "pinnedTrayGroups": {
+        "title": "托盘固定策略组",
+        "empty": "未固定（仅显示主入口组）",
+        "hint": "最多固定 3 个 Selector 策略组，可在代理页切换",
+        "clear": "清空"
+      },
+      "shortcuts": {
+        "section": "全局快捷键",
+        "placeholder": "点击后按下组合键",
+        "clear": "清除",
+        "registered": "已生效",
+        "conflict": "冲突",
+        "actions": {
+          "toggleSystemProxy": "切换系统代理",
+          "toggleTun": "切换 TUN 模式",
+          "cycleMode": "切换代理模式",
+          "toggleWindow": "显示 / 隐藏主窗口"
+        }
+      }
     },
     "softwareUpdate": {
       "section": "软件更新",
@@ -202,7 +221,9 @@
           "core": "Mihomo 内核",
           "tun": "TUN 全隧道",
           "dns": "DNS 接管与加密上游",
-          "rules": "防泄露拦截规则"
+          "rules": "防泄露拦截规则",
+          "strictRoute": "TUN 严格路由 (strict-route)",
+          "bypass": "无排除绕过网段"
         },
         "checkState": {
           "ok": "已生效",
@@ -306,6 +327,25 @@
       },
       "advanced": {
         "showYaml": "查看生效 DNS YAML"
+      },
+      "ops": {
+        "flushFakeIp": {
+          "title": "清空 Fake-IP 缓存",
+          "button": "清空缓存",
+          "done": "已清空 Fake-IP 缓存",
+          "failed": "清空 Fake-IP 缓存失败"
+        },
+        "dnsQuery": {
+          "title": "DNS 解析诊断",
+          "placeholder": "example.com",
+          "domainAria": "要查询的域名",
+          "typeAria": "DNS 记录类型",
+          "button": "查询",
+          "fakeIpBadge": "Fake-IP",
+          "realIpBadge": "上游解析",
+          "empty": "未返回 DNS 记录",
+          "failed": "DNS 查询失败"
+        }
       }
     },
     "network": {
@@ -333,6 +373,10 @@
       "allowLan": {
         "title": "允许局域网连接"
       },
+      "toolkit": {
+        "title": "终端代理与局域网共享",
+        "description": "复制 zsh / fish / PowerShell / git / npm / curl 代理命令，或查看 LAN 地址与二维码 (QR)"
+      },
       "mixedPort": {
         "title": "混合端口"
       },
@@ -341,9 +385,47 @@
         "ruleCount_one": "{{count}} 条规则",
         "ruleCount_other": "{{count}} 条规则"
       },
+      "coreTuning": {
+        "title": "TUN 与内核高级参数",
+        "description": "TUN stack、strict-route、Fake-IP 例外、Tailscale 共存与测速 URL (delay-test)",
+        "summary": "{{stack}} · {{count}} 条绕过",
+        "stack": {
+          "title": "TUN 网络栈 (stack)",
+          "aria": "TUN 网络栈"
+        },
+        "strictRoute": {
+          "title": "严格路由 (strict-route)",
+          "description": "开启可防止部分流量绕过 TUN；与部分 VPN 共存时可按需关闭。"
+        },
+        "delayUrl": {
+          "title": "测速 URL",
+          "aria": "全局测速 URL",
+          "invalid": "请输入有效的 https:// 地址",
+          "save": "保存",
+          "reset": "恢复默认"
+        },
+        "bypass": {
+          "title": "绕过代理直连（VPN / Fake-IP 共存）",
+          "hint": "单一列表自动派生至 tun.route-exclude-address、dns.fake-ip-filter 与 Guard 直连规则。",
+          "presetTailscale": "添加 Tailscale",
+          "presetLan": "添加局域网 / RFC1918",
+          "kindAria": "绕过条目类型",
+          "kindCidr": "CIDR 网段",
+          "kindDomain": "域名后缀",
+          "valuePlaceholderCidr": "100.64.0.0/10",
+          "valuePlaceholderDomain": "corp.internal",
+          "valueAria": "绕过条目内容",
+          "add": "添加",
+          "empty": "暂无绕过条目",
+          "removeAria": "移除 {{value}}",
+          "invalidCidr": "请输入合法的 IPv4/IPv6 CIDR 网段",
+          "invalidDomain": "请输入合法的域名后缀",
+          "maxEntries": "最多支持 64 条绕过条目"
+        }
+      },
       "confirmUninstall": {
         "title": "卸载 macOS 服务模式？",
-        "description": "将移除 LaunchDaemon 后台特权服务；若当前已开启 TUN 模式，会自动切回普通用户模式。",
+        "description": "将移除后台特权系统服务；若当前已开启 TUN 模式，会自动切回普通用户模式。",
         "confirm": "确认卸载"
       }
     },
@@ -411,7 +493,11 @@
       },
       "actions": {
         "updating": "检查中…",
-        "update": "检查更新"
+        "update": "检查更新",
+        "importLocal": "本地导入",
+        "importing": "导入中…",
+        "importSuccess": "已导入 {{name}}",
+        "importFailed": "导入 Geo 数据失败"
       }
     },
     "logging": {
@@ -555,6 +641,23 @@
         "pruned_other": "清理 {{count}} 份旧备份",
         "targetsHint": "备份会同步到所有已配置渠道。"
       },
+      "encryption": {
+        "title": "端到端加密（E2EE）",
+        "description": "使用 Argon2id + XChaCha20-Poly1305 加密远端备份快照（.vantaenc），口令仅保存在系统钥匙串。",
+        "keychainSaved": "已存钥匙串",
+        "lostWarning": "若遗忘加密口令，已上传的加密快照将无法恢复。",
+        "passphraseLabel": "加密口令",
+        "passphrasePlaceholder": "至少 8 位字符",
+        "confirmLabel": "确认口令",
+        "confirmPlaceholder": "再次输入口令",
+        "minLength": "加密口令至少需要 8 个字符",
+        "mismatch": "两次输入的口令不一致",
+        "saveAndEnable": "保存口令并启用",
+        "updatePassphrase": "更新口令",
+        "clearPassphrase": "清除口令并关闭",
+        "allowPlaintextTitle": "允许恢复旧明文快照",
+        "allowPlaintextHint": "默认关闭，防止加密启用后被降级恢复未加密的 .json 快照。"
+      },
       "channels": {
         "add": "添加渠道",
         "empty": "还没有备份渠道，点击右上角“添加渠道”创建。",
@@ -657,6 +760,10 @@
         "currentDevice": "本设备",
         "otherDevice": "设备 {{id}}",
         "overwriteTitle": "覆盖已有配置",
+        "encryptedBadge": "已加密",
+        "plaintextBadge": "明文",
+        "passphraseLabel": "解密口令（可选，留空使用系统钥匙串）",
+        "passphrasePlaceholder": "如来自其他设备或未存钥匙串，请在此输入",
         "previewLoading": "读取中…",
         "preview": "预览恢复",
         "previewHint": "仅预览，不修改本地配置。",
@@ -705,7 +812,9 @@
         "label": "代理模式"
       },
       "systemProxy": {
-        "label": "系统代理"
+        "label": "系统代理",
+        "mismatch": "系统代理已变更或失效，当前未指向 Vanta。",
+        "restore": "恢复"
       },
       "tun": {
         "label": "TUN 模式",
@@ -789,7 +898,21 @@
       "moveDownAria": "降低 {{name}} 优先级",
       "summaryLine": "{{sources}} 个订阅 · {{proxies}} 节点 · {{groups}} 策略组 · {{rules}} 规则",
       "renamedCount": "{{count}} 个重名项已自动重命名",
-      "multiFullWarning": "已启用多个「完整」订阅：规则按优先级自上而下匹配，高优先级源的宽泛规则会先于后续源生效。"
+      "multiFullWarning": "已启用多个「完整」订阅：规则按优先级自上而下匹配，高优先级源的宽泛规则会先于后续源生效。",
+      "dialerAria": "{{name}} 的前置中转策略",
+      "dialerTitle": "通过指定前置策略组转发此配置源的全部节点（无需克隆节点）",
+      "dialerNone": "无中转",
+      "dialerMissing": "目标已失效",
+      "dialerOption": "经 {{target}}",
+      "dialerMainGroup": "主出口 · {{name}}",
+      "dialerPolicy": "策略 · {{name}}"
+    },
+    "rollback": {
+      "title": "恢复「{{name}}」至上一版本",
+      "description": "将用上次成功更新前保存的本地备份覆盖当前配置，并通过内核校验后重载。完成后该备份将被移除。",
+      "disableAutoUpdate": "同时关闭远程配置自动更新",
+      "confirm": "恢复上一版",
+      "rollingBack": "恢复中…"
     },
     "actions": {
       "add": "添加配置",
@@ -807,6 +930,7 @@
       "editMeta": "编辑名称与链接",
       "rename": "重命名配置",
       "viewYaml": "查看原 YAML",
+      "rollback": "恢复上一版",
       "editYaml": "编辑 YAML",
       "exportYaml": "导出 YAML 文件"
     },
@@ -859,7 +983,8 @@
       "fetchFailed": "拉取订阅失败，请检查链接或网络连接。",
       "yamlInvalid": "YAML 格式校验失败",
       "saveFailed": "保存失败",
-      "fileReadFailed": "读取本地文件失败"
+      "fileReadFailed": "读取本地文件失败",
+      "fileTooLarge": "文件大小超过 16 MB"
     },
     "add": {
       "title": "添加配置",
@@ -869,7 +994,12 @@
       "fetching": "正在拉取…",
       "validatingCreate": "校验并创建…",
       "fetchAndImport": "拉取并导入",
-      "validateAndCreate": "校验并创建"
+      "validateAndCreate": "校验并创建",
+      "importNodes": "导入节点",
+      "importFile": "导入文件",
+      "scanQr": "识别二维码",
+      "qrNotFound": "未在图片中识别到有效二维码",
+      "qrDecodeFailed": "读取二维码图片失败"
     },
     "meta": {
       "remoteTitle": "编辑订阅信息",
@@ -884,7 +1014,23 @@
       "yamlContent": "YAML 内容",
       "headers": "自定义请求头（选填）",
       "headersPlaceholder": "Authorization: Bearer ...",
-      "headersHint": "每行一个 Header-Name: value，用于需要 token 鉴权的订阅源；随订阅元数据保存（含备份）。"
+      "headersHint": "每行一个 Header-Name: value，用于需要 token 鉴权的订阅源；随订阅元数据保存（含备份）。",
+      "fetchMode": "拉取方式",
+      "fetchModeAria": "远程配置拉取方式",
+      "fetchModes": {
+        "auto": "自动（代理优先）",
+        "proxy": "仅代理",
+        "direct": "仅直连"
+      },
+      "userAgent": "User-Agent（选填）",
+      "userAgentPlaceholder": "clash-verge/v2.0.0 mihomo/1.19"
+    },
+    "preview": {
+      "deepLinkBadge": "clash:// 深链接",
+      "remoteBadge": "远程链接",
+      "yamlBadge": "Clash YAML",
+      "nodeListBadge": "节点列表",
+      "summary": "{{nodes}} 节点 · {{groups}} 策略组 · {{rules}} 规则"
     },
     "local": {
       "importFile": "导入 .yaml 文件"
@@ -929,7 +1075,17 @@
       "globalExit": "全局出口"
     },
     "sections": {
-      "subgroups": "子策略组 / 节点池"
+      "subgroups": "子策略组 / 节点池",
+      "proxyProviders": "代理集合"
+    },
+    "providers": {
+      "nodeCount_one": "{{count}} 个节点",
+      "nodeCount_other": "{{count}} 个节点",
+      "expireAt": "到期 {{date}}",
+      "refresh": "刷新",
+      "refreshAria": "刷新代理集合 {{name}}",
+      "healthcheck": "测速",
+      "healthcheckAria": "健康检查代理集合 {{name}}"
     },
     "diagnostics": {
       "button": "路由诊断",
@@ -959,7 +1115,11 @@
       "currentLeaf": "当前 → {{leaf}}",
       "currentThrough": "{{selected}} → {{leaf}}",
       "jumpToGroupAria": "跳转到策略组 {{name}}",
-      "jumpToGroupTitle": "定位并展开目标策略组"
+      "jumpToGroupTitle": "定位并展开目标策略组",
+      "pinTray": "固定到托盘菜单",
+      "unpinTray": "取消固定托盘菜单",
+      "pinTrayLimit": "最多固定 3 个策略组到托盘菜单",
+      "unfix": "恢复自动"
     },
     "route": {
       "active": "当前生效",
@@ -1182,6 +1342,13 @@
       "targetPlaceholder": "请选择策略",
       "payloadLabel": "匹配内容",
       "payloadPlaceholder": "如 openai.com 或 1.2.3.0/24",
+      "processPicker": {
+        "title": "从当前活跃连接选择应用",
+        "refresh": "刷新",
+        "empty": "暂无包含进程信息的活跃连接",
+        "disabledWarning": "进程识别当前已关闭，无法按应用自动采集或匹配进程规则",
+        "openSettings": "前往开启"
+      },
       "extraLabel": "附加参数（可选）",
       "extraPlaceholder": "如 no-resolve",
       "rawLabel": "规则行",
@@ -1328,7 +1495,11 @@
       "empty": "这个内联规则集没有条目。",
       "previewLimit": "仅显示前 {{limit}} 条，共 {{total}} 条。",
       "externalOnly": "通过外部控制器只能获取远程或文件规则集已加载的规则数与更新时间，无法查看具体条目。此处不会重新下载，以免把规则定义误当成内核实际加载的内容。",
-      "fetchedAt": "规则集状态读取于 {{time}}"
+      "fetchedAt": "规则集状态读取于 {{time}}",
+      "updateNow": "立即更新",
+      "updating": "更新中…",
+      "updated": "规则集已更新",
+      "updateFailed": "更新规则集失败"
     },
     "profile": {
       "title": "订阅规则",
@@ -1494,7 +1665,13 @@
       "closeConnectionFailed": "断开连接失败",
       "closeAllConnectionsFailed": "断开全部连接失败",
       "allConnectionsClosed": "已断开全部活跃连接",
-      "clearLogsFailed": "清空日志失败"
+      "clearLogsFailed": "清空日志失败",
+      "groupUnfixed": "已恢复自动选择",
+      "groupUnfixFailed": "恢复自动选择失败",
+      "proxyProviderUpdated": "代理集合已更新",
+      "proxyProviderUpdateFailed": "更新代理集合失败",
+      "proxyProviderChecked": "已完成代理集合健康检查",
+      "proxyProviderCheckFailed": "代理集合健康检查失败"
     },
     "profiles": {
       "activated": "已切换配置",
@@ -1513,6 +1690,8 @@
       "metaUpdateFailed": "更新配置信息失败",
       "refreshed": "订阅更新成功",
       "refreshFailed": "更新订阅失败",
+      "rolledBack": "已恢复至上一版本",
+      "rollbackFailed": "恢复上一版本失败",
       "deleted": "已删除配置",
       "deleteFailed": "删除配置失败",
       "yamlSaved": "YAML 配置已校验并保存",
@@ -1520,6 +1699,11 @@
     },
     "ui": {
       "loadBackendFailed": "加载后端状态失败"
+    },
+    "profileDiff": {
+      "title": "「{{name}}」配置变更",
+      "dropWarningTitle": "「{{name}}」节点数骤降",
+      "summary": "节点 +{{addedNodes}} / -{{removedNodes}} · 策略组 +{{addedGroups}} / -{{removedGroups}} · 规则 {{ruleDelta}}"
     },
     "profileRefreshBlocked": {
       "title": "订阅更新已阻止",
@@ -1541,7 +1725,9 @@
     },
     "dimension": {
       "host": "域名",
-      "egress": "出口节点"
+      "egress": "出口节点",
+      "rule": "命中规则",
+      "process": "进程"
     },
     "trend": {
       "title": "流量趋势",
@@ -1577,8 +1763,10 @@
     },
     "breakdown": {
       "title": "流量分布",
+      "samplingScope": "活跃长连接口径",
       "dimensionAria": "流量分布维度",
       "other": "其他",
+      "unattributed": "未归因（短连接采样差值）",
       "emptyAttributed": "暂无带域名或出口信息的流量",
       "emptyNoData": "暂无统计数据",
       "columns": {
@@ -1909,6 +2097,89 @@
       "matchNotLast": "MATCH/FINAL 未放在最后，后续规则与订阅规则将被遮蔽",
       "ruleTargetMissing": "规则目标不可用",
       "unused": "策略未接入任何规则、别名、父组或成员引用"
+    }
+  },
+  "targetDiagnostics": {
+    "title": "全链路网络诊断",
+    "closeLabel": "关闭诊断抽屉",
+    "openButton": "目标诊断",
+    "diagnoseTarget": "诊断此目标",
+    "placeholder": "输入域名、URL 或 IP（如 example.com）",
+    "inputAria": "诊断目标地址",
+    "run": "诊断",
+    "running": "诊断中…",
+    "runFailed": "执行网络诊断失败",
+    "dns": {
+      "title": "DNS 解析",
+      "skippedIp": "目标已是 IP 地址，跳过 DNS 解析。",
+      "fakeIp": "Fake-IP 映射",
+      "realIp": "真实解析",
+      "noAnswers": "未返回 DNS 记录。"
+    },
+    "rule": {
+      "title": "规则匹配（本地近似）",
+      "target": "目标：{{target}}",
+      "noMatch": "未命中任何规则。",
+      "approximateWarning": "存在 {{count}} 条无法在本地求值的规则（如 GEOIP / GEOSITE / RULE-SET），结果仅供参考。"
+    },
+    "route": {
+      "title": "策略链展开",
+      "none": "无法解析策略链。"
+    },
+    "probe": {
+      "title": "目标连通性探测",
+      "skipped": "当前无可执行探测的出口节点（或目标为 REJECT / 内核未运行）。",
+      "timeout": "超时",
+      "unreachable": "不可达"
+    },
+    "egress": {
+      "title": "当前出口 IP 与 ASN",
+      "privacyNote": "仅在点击后经本地混合端口请求 api.ipify.org（备用 ifconfig.me）获取出口 IP；ASN 信息仅读取本地 ASN.mmdb。",
+      "button": "查询当前出口 IP / ASN",
+      "querying": "查询中…",
+      "failed": "出口 IP 查询失败",
+      "ipLabel": "出口 IP",
+      "asnLabel": "ASN / 归属",
+      "asnMissing": "未安装 ASN.mmdb"
+    }
+  },
+  "toolkit": {
+    "title": "开发者代理工具箱",
+    "closeLabel": "关闭工具箱",
+    "copy": "复制命令",
+    "copied": "已复制代理命令",
+    "copyFailed": "复制失败",
+    "dashboardRow": {
+      "label": "终端代理与局域网",
+      "quickCopy": "复制",
+      "open": "工具箱"
+    },
+    "templates": {
+      "sh": "zsh / bash",
+      "fish": "fish",
+      "powershell": "PowerShell",
+      "git": "git",
+      "npm": "npm / pnpm",
+      "curl": "curl"
+    },
+    "envSection": {
+      "title": "终端代理环境变量",
+      "description": "随混合端口与局域网设置实时更新。",
+      "templateLabel": "命令模板",
+      "hostLabel": "代理地址"
+    },
+    "lan": {
+      "title": "局域网共享与二维码",
+      "description": "二维码仅包含代理主机与端口，绝不包含控制器密钥。",
+      "enable": "开启局域网连接",
+      "disabledHint": "开启「允许局域网连接」后，可查看本机 IPv4 地址并生成二维码供移动端配置。",
+      "interfaceLabel": "局域网网卡",
+      "noAddresses": "未检测到可用 IPv4 地址",
+      "refreshAria": "刷新局域网地址",
+      "loadFailed": "读取局域网地址失败",
+      "qrAlt": "局域网代理地址二维码 {{payload}}",
+      "qrNote": "仅含 HTTP 主机与端口，不含 secret",
+      "securityWarning": "局域网共享端口无认证保护，请仅在可信网络开启；若设备无法连接，请在 macOS 防火墙中允许 Vanta / mihomo 入站。"
     }
   }
 }

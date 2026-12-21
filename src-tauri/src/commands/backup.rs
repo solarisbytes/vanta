@@ -44,8 +44,9 @@ pub async fn backup_now(
     app: AppHandle,
     core: State<'_, SharedCore>,
     channel_id: Option<String>,
+    passphrase: Option<String>,
 ) -> Result<BackupResult, String> {
-    let result = service::backup_now(&core, channel_id).await;
+    let result = service::backup_now(&core, channel_id, passphrase).await;
     let view = {
         let guard = core.backup.lock().await;
         config::to_view(&guard)
@@ -68,8 +69,9 @@ pub async fn backup_preview_restore(
     channel_id: String,
     file_name: String,
     overwrite_existing: bool,
+    passphrase: Option<String>,
 ) -> Result<RestorePreview, String> {
-    service::preview_restore(&core, channel_id, file_name, overwrite_existing).await
+    service::preview_restore(&core, channel_id, file_name, overwrite_existing, passphrase).await
 }
 
 #[tauri::command]
@@ -79,9 +81,17 @@ pub async fn backup_restore(
     channel_id: String,
     file_name: String,
     overwrite_existing: bool,
+    passphrase: Option<String>,
 ) -> Result<RestoreResult, String> {
-    let result =
-        service::restore_snapshot(&core, &app, channel_id, file_name, overwrite_existing).await;
+    let result = service::restore_snapshot(
+        &core,
+        &app,
+        channel_id,
+        file_name,
+        overwrite_existing,
+        passphrase,
+    )
+    .await;
     let view = {
         let guard = core.backup.lock().await;
         config::to_view(&guard)

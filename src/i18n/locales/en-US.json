@@ -81,7 +81,26 @@
       "controllerAddr": "Controller address",
       "copyControllerAddr": "Copy controller address",
       "copiedControllerAddr": "Controller address copied",
-      "copyFailed": "Copy failed"
+      "copyFailed": "Copy failed",
+      "pinnedTrayGroups": {
+        "title": "Pinned tray groups",
+        "empty": "None pinned (primary group only)",
+        "hint": "Pin up to 3 Selector groups from the Proxies page",
+        "clear": "Clear"
+      },
+      "shortcuts": {
+        "section": "Global shortcuts",
+        "placeholder": "Press shortcut",
+        "clear": "Clear",
+        "registered": "Active",
+        "conflict": "Conflict",
+        "actions": {
+          "toggleSystemProxy": "Toggle system proxy",
+          "toggleTun": "Toggle TUN mode",
+          "cycleMode": "Cycle proxy mode",
+          "toggleWindow": "Show / hide main window"
+        }
+      }
     },
     "softwareUpdate": {
       "section": "Software update",
@@ -202,7 +221,9 @@
           "core": "Mihomo core",
           "tun": "TUN full tunnel",
           "dns": "DNS takeover & encrypted upstream",
-          "rules": "Leak guard rules"
+          "rules": "Leak guard rules",
+          "strictRoute": "TUN strict-route",
+          "bypass": "No bypass exclusions"
         },
         "checkState": {
           "ok": "Active",
@@ -306,6 +327,25 @@
       },
       "advanced": {
         "showYaml": "View effective DNS YAML"
+      },
+      "ops": {
+        "flushFakeIp": {
+          "title": "Flush Fake-IP cache",
+          "button": "Flush cache",
+          "done": "Fake-IP cache flushed",
+          "failed": "Failed to flush Fake-IP cache"
+        },
+        "dnsQuery": {
+          "title": "DNS query",
+          "placeholder": "example.com",
+          "domainAria": "Domain to query",
+          "typeAria": "DNS record type",
+          "button": "Query",
+          "fakeIpBadge": "Fake-IP",
+          "realIpBadge": "Upstream DNS",
+          "empty": "No DNS records returned",
+          "failed": "DNS query failed"
+        }
       }
     },
     "network": {
@@ -333,6 +373,10 @@
       "allowLan": {
         "title": "Allow LAN connections"
       },
+      "toolkit": {
+        "title": "Terminal Proxy & LAN Sharing",
+        "description": "Copy zsh / fish / PowerShell / git / npm / curl proxy snippets, or view LAN addresses and QR code"
+      },
       "mixedPort": {
         "title": "Mixed port"
       },
@@ -341,9 +385,47 @@
         "ruleCount_one": "{{count}} rule",
         "ruleCount_other": "{{count}} rules"
       },
+      "coreTuning": {
+        "title": "TUN & core tuning",
+        "description": "TUN stack, strict-route, Fake-IP exceptions, Tailscale coexistence, and delay-test URL",
+        "summary": "{{stack}} · {{count}} bypass",
+        "stack": {
+          "title": "TUN stack",
+          "aria": "TUN network stack"
+        },
+        "strictRoute": {
+          "title": "Strict route (strict-route)",
+          "description": "Prevents traffic from bypassing TUN; disable if it conflicts with another VPN."
+        },
+        "delayUrl": {
+          "title": "Delay test URL",
+          "aria": "Global delay test URL",
+          "invalid": "Enter a valid https:// URL",
+          "save": "Save",
+          "reset": "Reset default"
+        },
+        "bypass": {
+          "title": "Direct bypass (VPN / Fake-IP coexistence)",
+          "hint": "One list derives to tun.route-exclude-address, dns.fake-ip-filter, and Guard DIRECT rules.",
+          "presetTailscale": "Add Tailscale",
+          "presetLan": "Add LAN / RFC1918",
+          "kindAria": "Bypass entry kind",
+          "kindCidr": "CIDR",
+          "kindDomain": "Domain suffix",
+          "valuePlaceholderCidr": "100.64.0.0/10",
+          "valuePlaceholderDomain": "corp.internal",
+          "valueAria": "Bypass entry value",
+          "add": "Add",
+          "empty": "No bypass entries",
+          "removeAria": "Remove {{value}}",
+          "invalidCidr": "Enter a valid IPv4/IPv6 CIDR",
+          "invalidDomain": "Enter a valid domain suffix",
+          "maxEntries": "At most 64 bypass entries are allowed"
+        }
+      },
       "confirmUninstall": {
         "title": "Uninstall macOS service mode?",
-        "description": "This removes the privileged background LaunchDaemon service. If TUN mode is currently enabled, the app will switch back to regular user mode.",
+        "description": "This removes the privileged background system service. If TUN mode is currently enabled, the app will switch back to regular user mode.",
         "confirm": "Uninstall"
       }
     },
@@ -411,7 +493,11 @@
       },
       "actions": {
         "updating": "Checking…",
-        "update": "Check for updates"
+        "update": "Check for updates",
+        "importLocal": "Import local",
+        "importing": "Importing…",
+        "importSuccess": "Imported {{name}}",
+        "importFailed": "Failed to import Geo data"
       }
     },
     "logging": {
@@ -555,6 +641,23 @@
         "pruned_other": "cleaned up {{count}} old backups",
         "targetsHint": "Backups are uploaded to every configured channel."
       },
+      "encryption": {
+        "title": "End-to-end encryption (E2EE)",
+        "description": "Encrypts remote snapshots (.vantaenc) with Argon2id + XChaCha20-Poly1305. The passphrase is stored only in OS Keychain.",
+        "keychainSaved": "In Keychain",
+        "lostWarning": "If you forget the passphrase, encrypted snapshots cannot be recovered.",
+        "passphraseLabel": "Passphrase",
+        "passphrasePlaceholder": "At least 8 characters",
+        "confirmLabel": "Confirm passphrase",
+        "confirmPlaceholder": "Re-enter passphrase",
+        "minLength": "Passphrase must be at least 8 characters",
+        "mismatch": "Passphrases do not match",
+        "saveAndEnable": "Save & enable",
+        "updatePassphrase": "Update passphrase",
+        "clearPassphrase": "Clear & disable",
+        "allowPlaintextTitle": "Allow restoring legacy plaintext snapshots",
+        "allowPlaintextHint": "Off by default to prevent downgrade attacks against encrypted backups."
+      },
       "channels": {
         "add": "Add channel",
         "empty": "No backup channels yet. Click “Add channel” in the top right to create one.",
@@ -657,6 +760,10 @@
         "currentDevice": "This device",
         "otherDevice": "Device {{id}}",
         "overwriteTitle": "Overwrite existing profiles",
+        "encryptedBadge": "Encrypted",
+        "plaintextBadge": "Plaintext",
+        "passphraseLabel": "Decryption passphrase (optional; defaults to Keychain)",
+        "passphrasePlaceholder": "Enter if restoring from another device",
         "previewLoading": "Loading…",
         "preview": "Preview restore",
         "previewHint": "Preview only — no local configuration is changed",
@@ -705,7 +812,9 @@
         "label": "Proxy mode"
       },
       "systemProxy": {
-        "label": "System proxy"
+        "label": "System proxy",
+        "mismatch": "System proxy changed externally and no longer points to Vanta.",
+        "restore": "Restore"
       },
       "tun": {
         "label": "TUN mode",
@@ -789,7 +898,21 @@
       "moveDownAria": "Lower priority of {{name}}",
       "summaryLine": "{{sources}} profiles · {{proxies}} nodes · {{groups}} groups · {{rules}} rules",
       "renamedCount": "{{count}} name collisions automatically renamed",
-      "multiFullWarning": "Multiple “Full” profiles enabled: rules match top-down by priority, so broad rules in higher-priority sources take precedence."
+      "multiFullWarning": "Multiple “Full” profiles enabled: rules match top-down by priority, so broad rules in higher-priority sources take precedence.",
+      "dialerAria": "Relay group for {{name}}",
+      "dialerTitle": "Route all nodes in this source through a relay group (no cloned nodes)",
+      "dialerNone": "No relay",
+      "dialerMissing": "Missing target",
+      "dialerOption": "Via {{target}}",
+      "dialerMainGroup": "Main · {{name}}",
+      "dialerPolicy": "Policy · {{name}}"
+    },
+    "rollback": {
+      "title": "Restore “{{name}}” to previous version",
+      "description": "Replaces the current profile with the backup saved before the last successful update, validates with the core, and removes the backup once restored.",
+      "disableAutoUpdate": "Also disable automatic remote profile updates",
+      "confirm": "Restore previous",
+      "rollingBack": "Restoring…"
     },
     "actions": {
       "add": "Add profile",
@@ -807,6 +930,7 @@
       "editMeta": "Edit name and link",
       "rename": "Rename profile",
       "viewYaml": "View original YAML",
+      "rollback": "Restore previous version",
       "editYaml": "Edit YAML",
       "exportYaml": "Export YAML file"
     },
@@ -859,7 +983,8 @@
       "fetchFailed": "Failed to fetch profile. Check the link or your network connection.",
       "yamlInvalid": "YAML validation failed",
       "saveFailed": "Failed to save",
-      "fileReadFailed": "Failed to read the local file"
+      "fileReadFailed": "Failed to read the local file",
+      "fileTooLarge": "File is larger than 16 MB"
     },
     "add": {
       "title": "Add profile",
@@ -869,7 +994,12 @@
       "fetching": "Fetching…",
       "validatingCreate": "Validating and creating…",
       "fetchAndImport": "Fetch and import",
-      "validateAndCreate": "Validate and create"
+      "validateAndCreate": "Validate and create",
+      "importNodes": "Import nodes",
+      "importFile": "Import file",
+      "scanQr": "Scan QR",
+      "qrNotFound": "No valid QR code found in the image",
+      "qrDecodeFailed": "Failed to read QR code image"
     },
     "meta": {
       "remoteTitle": "Edit profile details",
@@ -884,7 +1014,23 @@
       "yamlContent": "YAML content",
       "headers": "Custom request headers (optional)",
       "headersPlaceholder": "Authorization: Bearer ...",
-      "headersHint": "One Header-Name: value per line for token-protected profiles; stored with profile metadata (including backups)"
+      "headersHint": "One Header-Name: value per line for token-protected profiles; stored with profile metadata (including backups)",
+      "fetchMode": "Fetch mode",
+      "fetchModeAria": "Remote profile fetch mode",
+      "fetchModes": {
+        "auto": "Auto (proxy first)",
+        "proxy": "Proxy only",
+        "direct": "Direct only"
+      },
+      "userAgent": "User-Agent (optional)",
+      "userAgentPlaceholder": "clash-verge/v2.0.0 mihomo/1.19"
+    },
+    "preview": {
+      "deepLinkBadge": "clash:// deep link",
+      "remoteBadge": "Remote URL",
+      "yamlBadge": "Clash YAML",
+      "nodeListBadge": "Node list",
+      "summary": "{{nodes}} nodes · {{groups}} groups · {{rules}} rules"
     },
     "local": {
       "importFile": "Import YAML file"
@@ -929,7 +1075,17 @@
       "globalExit": "Global egress"
     },
     "sections": {
-      "subgroups": "Subgroups & node pools"
+      "subgroups": "Subgroups & node pools",
+      "proxyProviders": "Proxy providers"
+    },
+    "providers": {
+      "nodeCount_one": "{{count}} node",
+      "nodeCount_other": "{{count}} nodes",
+      "expireAt": "Expires {{date}}",
+      "refresh": "Refresh",
+      "refreshAria": "Refresh proxy provider {{name}}",
+      "healthcheck": "Test",
+      "healthcheckAria": "Health check proxy provider {{name}}"
     },
     "diagnostics": {
       "button": "Diagnostics",
@@ -959,7 +1115,11 @@
       "currentLeaf": "Current → {{leaf}}",
       "currentThrough": "{{selected}} → {{leaf}}",
       "jumpToGroupAria": "Jump to group {{name}}",
-      "jumpToGroupTitle": "Scroll to and expand target group"
+      "jumpToGroupTitle": "Scroll to and expand target group",
+      "pinTray": "Pin to tray menu",
+      "unpinTray": "Unpin from tray menu",
+      "pinTrayLimit": "At most 3 groups can be pinned to the tray menu",
+      "unfix": "Restore auto"
     },
     "route": {
       "active": "Active now",
@@ -1184,6 +1344,13 @@
       "targetPlaceholder": "Select a policy",
       "payloadLabel": "Match value",
       "payloadPlaceholder": "e.g. openai.com or 1.2.3.0/24",
+      "processPicker": {
+        "title": "Pick from active connections",
+        "refresh": "Refresh",
+        "empty": "No active connections with process info",
+        "disabledWarning": "Process detection is currently off, so running apps cannot be collected or matched",
+        "openSettings": "Open settings"
+      },
       "extraLabel": "Extra parameters (optional)",
       "extraPlaceholder": "e.g. no-resolve",
       "rawLabel": "Rule line",
@@ -1330,7 +1497,11 @@
       "empty": "This inline rule provider has no entries.",
       "previewLimit": "Showing the first {{limit}} of {{total}} entries.",
       "externalOnly": "The core only exposes a rule provider's loaded rule count and update time through the external controller; it does not expose the individual entries of remote or file-based providers. The provider is not re-downloaded here, so rule definitions are not mistaken for what the core actually loaded.",
-      "fetchedAt": "Provider status read at {{time}}"
+      "fetchedAt": "Provider status read at {{time}}",
+      "updateNow": "Update now",
+      "updating": "Updating…",
+      "updated": "Rule provider updated",
+      "updateFailed": "Failed to update rule provider"
     },
     "profile": {
       "title": "Profile rules",
@@ -1496,7 +1667,13 @@
       "closeConnectionFailed": "Failed to close connection",
       "closeAllConnectionsFailed": "Failed to close all connections",
       "allConnectionsClosed": "All active connections closed",
-      "clearLogsFailed": "Failed to clear logs"
+      "clearLogsFailed": "Failed to clear logs",
+      "groupUnfixed": "Restored automatic selection",
+      "groupUnfixFailed": "Failed to restore automatic selection",
+      "proxyProviderUpdated": "Proxy provider updated",
+      "proxyProviderUpdateFailed": "Failed to update proxy provider",
+      "proxyProviderChecked": "Proxy provider health check complete",
+      "proxyProviderCheckFailed": "Proxy provider health check failed"
     },
     "profiles": {
       "activated": "Profile switched",
@@ -1515,6 +1692,8 @@
       "metaUpdateFailed": "Failed to update profile details",
       "refreshed": "Profile updated",
       "refreshFailed": "Failed to update profile",
+      "rolledBack": "Restored to previous version",
+      "rollbackFailed": "Failed to restore previous version",
       "deleted": "Profile deleted",
       "deleteFailed": "Failed to delete profile",
       "yamlSaved": "YAML validated and saved",
@@ -1522,6 +1701,11 @@
     },
     "ui": {
       "loadBackendFailed": "Failed to load backend state"
+    },
+    "profileDiff": {
+      "title": "“{{name}}” updated",
+      "dropWarningTitle": "“{{name}}” node count dropped sharply",
+      "summary": "Nodes +{{addedNodes}} / -{{removedNodes}} · Groups +{{addedGroups}} / -{{removedGroups}} · Rules {{ruleDelta}}"
     },
     "profileRefreshBlocked": {
       "title": "Profile update blocked",
@@ -1543,7 +1727,9 @@
     },
     "dimension": {
       "host": "Domain",
-      "egress": "Egress node"
+      "egress": "Egress node",
+      "rule": "Rule",
+      "process": "Process"
     },
     "trend": {
       "title": "Traffic trend",
@@ -1579,8 +1765,10 @@
     },
     "breakdown": {
       "title": "Traffic breakdown",
+      "samplingScope": "Sampled from active connections",
       "dimensionAria": "Traffic breakdown dimension",
       "other": "Other",
+      "unattributed": "Unattributed (short-lived delta)",
       "emptyAttributed": "No attributable connection traffic yet",
       "emptyNoData": "No statistics available",
       "columns": {
@@ -1911,6 +2099,89 @@
       "matchNotLast": "MATCH/FINAL is not last; subsequent rules and profile rules will be shadowed",
       "ruleTargetMissing": "Rule target is unavailable",
       "unused": "Not referenced by any rule, alias, parent group, or member list"
+    }
+  },
+  "targetDiagnostics": {
+    "title": "Target Network Diagnostics",
+    "closeLabel": "Close diagnostics drawer",
+    "openButton": "Diagnose",
+    "diagnoseTarget": "Diagnose target",
+    "placeholder": "Enter a domain, URL, or IP (e.g. example.com)",
+    "inputAria": "Diagnostic target",
+    "run": "Diagnose",
+    "running": "Running…",
+    "runFailed": "Network diagnostics failed",
+    "dns": {
+      "title": "DNS Resolution",
+      "skippedIp": "Target is already an IP address; DNS lookup skipped.",
+      "fakeIp": "Fake-IP mapping",
+      "realIp": "Resolved IP",
+      "noAnswers": "No DNS records returned."
+    },
+    "rule": {
+      "title": "Rule Match (Local Approximation)",
+      "target": "Target: {{target}}",
+      "noMatch": "No rule matched.",
+      "approximateWarning": "{{count}} earlier/total rule(s) cannot be evaluated locally (e.g. GEOIP / GEOSITE / RULE-SET); result is approximate."
+    },
+    "route": {
+      "title": "Policy Chain",
+      "none": "No policy chain resolved."
+    },
+    "probe": {
+      "title": "Target Connectivity Probe",
+      "skipped": "No probeable egress node (or target is REJECT / core stopped).",
+      "timeout": "Timeout",
+      "unreachable": "Unreachable"
+    },
+    "egress": {
+      "title": "Current Egress IP & ASN",
+      "privacyNote": "Only runs when clicked. Contacts api.ipify.org (fallback ifconfig.me) through the local mixed port; ASN is looked up in local ASN.mmdb only.",
+      "button": "Query Egress IP / ASN",
+      "querying": "Querying…",
+      "failed": "Failed to query egress IP",
+      "ipLabel": "Egress IP",
+      "asnLabel": "ASN / Org",
+      "asnMissing": "ASN.mmdb not installed"
+    }
+  },
+  "toolkit": {
+    "title": "Developer Proxy Toolkit",
+    "closeLabel": "Close toolkit",
+    "copy": "Copy command",
+    "copied": "Proxy command copied",
+    "copyFailed": "Failed to copy",
+    "dashboardRow": {
+      "label": "Terminal Proxy & LAN",
+      "quickCopy": "Copy",
+      "open": "Toolkit"
+    },
+    "templates": {
+      "sh": "zsh / bash",
+      "fish": "fish",
+      "powershell": "PowerShell",
+      "git": "git",
+      "npm": "npm / pnpm",
+      "curl": "curl"
+    },
+    "envSection": {
+      "title": "Terminal Proxy Env",
+      "description": "Updates live with mixed port and LAN settings.",
+      "templateLabel": "Template",
+      "hostLabel": "Proxy host"
+    },
+    "lan": {
+      "title": "LAN Sharing & QR Code",
+      "description": "QR codes contain only the proxy host and port — never the controller secret.",
+      "enable": "Enable Allow LAN",
+      "disabledHint": "Enable Allow LAN to inspect local IPv4 addresses and generate a setup QR code.",
+      "interfaceLabel": "LAN interface",
+      "noAddresses": "No usable IPv4 address found",
+      "refreshAria": "Refresh LAN addresses",
+      "loadFailed": "Failed to list LAN addresses",
+      "qrAlt": "LAN proxy QR code for {{payload}}",
+      "qrNote": "Host and port only; secret excluded",
+      "securityWarning": "The LAN proxy port is unauthenticated; enable only on trusted networks. If devices cannot connect, allow Vanta / mihomo through the macOS Firewall."
     }
   }
 }

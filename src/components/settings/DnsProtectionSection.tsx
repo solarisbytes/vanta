@@ -5,9 +5,11 @@ import {
   Badge,
   Button,
   Icon,
+  Input,
   Num,
   RightDrawer,
   SegmentedControl,
+  Select,
   Switch,
   Textarea,
   TextButton,
@@ -16,15 +18,18 @@ import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { showErrorToast } from "@/lib/toast";
 import { cn } from "@/lib/cn";
 import {
+  flushMihomoFakeipCache,
   getLeakProtectionStatus,
   getProtectionOverview,
   getRuntimeStatus,
   isTauriRuntime,
   openLeakTestPage,
+  queryMihomoDns,
   runLeakCheck,
 } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
 import type {
+  DnsQueryResponse,
   LeakCheckItem,
   LeakCheckItemId,
   LeakCheckReport,
@@ -40,12 +45,14 @@ import { SettingsRow, SettingsRowChevron } from "./SettingsRow";
 
 type BadgeVariant = "neutral" | "success" | "warning" | "danger";
 
-const CHECK_IDS: LeakProtectionCheckId[] = ["core", "tun", "dns", "rules"];
+const CHECK_IDS: LeakProtectionCheckId[] = ["core", "tun", "dns", "rules", "strictRoute", "bypass"];
 
 // `dns` is intentionally absent: leak protection locks the DNS policy, so
 // pointing at a disabled control would be a dead end.
 const CHECK_FIX_TARGETS: Partial<Record<LeakProtectionCheckId, string>> = {
   tun: "network-tun",
+  strictRoute: "network-core-tuning",
+  bypass: "network-core-tuning",
 };
 
 const LEAK_FIX_TARGETS: Partial<Record<LeakCheckItemId, string>> = {
@@ -294,6 +301,9 @@ export function DnsProtectionSection() {
   const composition = useAppStore((s) => s.composition);
   const tunDnsPolicy = useAppStore((s) => s.tunDnsPolicy);
   const tunDnsNameservers = useAppStore((s) => s.tunDnsNameservers);
+  const tunStack = useAppStore((s) => s.tunStack);
+  const tunStrictRoute = useAppStore((s) => s.tunStrictRoute);
+  const bypassEntries = useAppStore((s) => s.bypassEntries);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const updatedAt = useAppStore((s) =>
     Math.max(
@@ -319,10 +329,15 @@ export function DnsProtectionSection() {
 
   const [report, setReport] = useState<LeakCheckReport | null>(null);
   const [reportFingerprint, setReportFingerprint] = useState<string | null>(null);
+  const [dnsQueryName, setDnsQueryName] = useState("");
+  const [dnsQueryType, setDnsQueryType] = useState("A");
+  const [dnsQueryResult, setDnsQueryResult] = useState<DnsQueryResponse | null>(null);
 
   const { pending: busy, run: runToggleProtection } = useAsyncAction();
   const { pending: strictBusy, run: runToggleStrict } = useAsyncAction();
   const { pending: checking, run: runLeakCheckAction } = useAsyncAction();
+  const { pending: flushing, run: runFlushFakeIp } = useAsyncAction();
+  const { pending: queryingDns, run: runDnsQuery } = useAsyncAction();
 
   const handleToggleProtection = (next: boolean) =>
     runToggleProtection(() => toggleLeakProtection(next));
@@ -336,6 +351,9 @@ export function DnsProtectionSection() {
         ipv6,
         tunDnsPolicy,
         tunDnsNameservers,
+        tunStack,
+        tunStrictRoute,
+        bypassEntries,
         activeProfileId,
         composition,
         updatedAt: updatedAt ?? 0,
@@ -349,6 +367,9 @@ export function DnsProtectionSection() {
       ipv6,
       tunDnsPolicy,
       tunDnsNameservers,
+      tunStack,
+      tunStrictRoute,
+      bypassEntries,
       activeProfileId,
       composition,
       updatedAt,
@@ -423,6 +444,32 @@ export function DnsProtectionSection() {
     } catch (err) {
       showErrorToast(pushToast, t("settings.dnsProtection.selfCheck.toast.openFailed"), err);
     }
+  };
+
+  const handleFlushFakeIp = () =>
+    runFlushFakeIp(async () => {
+      try {
+        await flushMihomoFakeipCache();
+        pushToast({
+          title: t("settings.dnsProtection.ops.flushFakeIp.done"),
+          variant: "success",
+        });
+      } catch (err) {
+        showErrorToast(pushToast, t("settings.dnsProtection.ops.flushFakeIp.failed"), err);
+      }
+    });
+
+  const handleDnsQuery = () => {
+    const trimmed = dnsQueryName.trim();
+    if (!trimmed) return;
+    void runDnsQuery(async () => {
+      try {
+        const result = await queryMihomoDns(trimmed, dnsQueryType);
+        setDnsQueryResult(result);
+      } catch (err) {
+        showErrorToast(pushToast, t("settings.dnsProtection.ops.dnsQuery.failed"), err);
+      }
+    });
   };
 
   const parsedNameservers = parseNameserverEntries(nameserversInput);
@@ -661,6 +708,83 @@ export function DnsProtectionSection() {
             </div>
           </div>
         ) : null}
+
+        <SettingsRow title={t("settings.dnsProtection.ops.flushFakeIp.title")}>
+          <Button
+            variant="secondary"
+            disabled={!coreRunning || flushing}
+            onClick={() => void handleFlushFakeIp()}
+          >
+            {flushing ? <Icon icon={Loader2} className="animate-spin" /> : null}
+            {t("settings.dnsProtection.ops.flushFakeIp.button")}
+          </Button>
+        </SettingsRow>
+
+        <div className="space-y-2 border-t border-line px-3 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mr-auto text-xs font-medium text-fg">
+              {t("settings.dnsProtection.ops.dnsQuery.title")}
+            </span>
+            <Input
+              value={dnsQueryName}
+              mono
+              disabled={!coreRunning || queryingDns}
+              containerClassName="w-44"
+              aria-label={t("settings.dnsProtection.ops.dnsQuery.domainAria")}
+              placeholder={t("settings.dnsProtection.ops.dnsQuery.placeholder")}
+              onChange={(event) => setDnsQueryName(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") handleDnsQuery();
+              }}
+            />
+            <Select
+              value={dnsQueryType}
+              disabled={!coreRunning || queryingDns}
+              className="w-auto shrink-0"
+              aria-label={t("settings.dnsProtection.ops.dnsQuery.typeAria")}
+              onChange={(event) => setDnsQueryType(event.target.value)}
+            >
+              {["A", "AAAA", "CNAME", "TXT"].map((kind) => (
+                <option key={kind} value={kind}>
+                  {kind}
+                </option>
+              ))}
+            </Select>
+            <Button
+              variant="secondary"
+              disabled={!coreRunning || queryingDns || !dnsQueryName.trim()}
+              onClick={handleDnsQuery}
+            >
+              {queryingDns ? <Icon icon={Loader2} className="animate-spin" /> : null}
+              {t("settings.dnsProtection.ops.dnsQuery.button")}
+            </Button>
+          </div>
+          {dnsQueryResult && (
+            <div className="space-y-1.5 rounded-md border border-line bg-subtle/40 p-2 text-caption">
+              <div className="flex items-center gap-2">
+                <Num className="font-medium text-fg">
+                  {dnsQueryResult.name} ({dnsQueryResult.recordType})
+                </Num>
+                <Badge variant={dnsQueryResult.isFakeIp ? "warning" : "success"}>
+                  {dnsQueryResult.isFakeIp
+                    ? t("settings.dnsProtection.ops.dnsQuery.fakeIpBadge")
+                    : t("settings.dnsProtection.ops.dnsQuery.realIpBadge")}
+                </Badge>
+              </div>
+              {dnsQueryResult.answers.length === 0 ? (
+                <p className="text-fg-muted">{t("settings.dnsProtection.ops.dnsQuery.empty")}</p>
+              ) : (
+                <Num as="ul" className="space-y-0.5 text-fg-secondary">
+                  {dnsQueryResult.answers.map((ans, index) => (
+                    <li key={`${ans.name}-${ans.data}-${index}`}>
+                      {ans.data} · TTL {ans.ttl}s
+                    </li>
+                  ))}
+                </Num>
+              )}
+            </div>
+          )}
+        </div>
 
         <SettingsRow
           title={t("settings.dnsProtection.selfCheck.title")}

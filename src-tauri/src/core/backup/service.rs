@@ -1,6 +1,7 @@
 use crate::core::backup::config::{
     self, is_channel_configured, BackendConfig, BackupChannel, BackupConfigPatch,
 };
+use crate::core::backup::crypto;
 use crate::core::backup::models::{
     BackupChannelFailure, BackupConfigView, BackupResult, RemoteSnapshotInfo, RestorePreview,
     RestoreResult,
@@ -12,6 +13,7 @@ use crate::t;
 use chrono::Utc;
 use std::collections::HashSet;
 use tauri::{AppHandle, Emitter};
+use zeroize::Zeroizing;
 
 /// Decide which of this device's old snapshots to delete after uploading
 /// `current_file`, keeping the newest `keep_snapshots` including the new file.
@@ -100,17 +102,70 @@ async fn load_channel(core: &CoreManager, channel_id: &str) -> Result<BackupChan
         .ok_or_else(|| t!("backup.service.backupChannelNotFound"))
 }
 
+/// Single passphrase resolver: prefers an explicit one-shot override, then
+/// falls back to lazily loading the OS Keychain entry.
+fn explicit_encryption_passphrase(provided: Option<String>) -> Option<Zeroizing<String>> {
+    provided
+        .filter(|value| !value.is_empty())
+        .map(Zeroizing::new)
+}
+
+async fn resolve_encryption_passphrase(
+    core: &CoreManager,
+    provided: Option<String>,
+) -> Result<Option<Zeroizing<String>>, String> {
+    if let Some(value) = explicit_encryption_passphrase(provided) {
+        return Ok(Some(value));
+    }
+    let mut guard = core.backup.lock().await;
+    guard.ensure_encryption_passphrase_loaded()?;
+    if guard.encryption_passphrase.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(guard.encryption_passphrase.clone()))
+    }
+}
+
+async fn resolve_download_passphrase(
+    core: Option<&CoreManager>,
+    passphrase: Option<Zeroizing<String>>,
+) -> Result<Zeroizing<String>, String> {
+    if let Some(passphrase) = passphrase {
+        return Ok(passphrase);
+    }
+    let Some(core) = core else {
+        return Err(t!("backup.crypto.passphraseRequired"));
+    };
+    resolve_encryption_passphrase(core, None)
+        .await?
+        .ok_or_else(|| t!("backup.crypto.passphraseRequired"))
+}
+
 async fn download_snapshot(
+    core: Option<&CoreManager>,
     store: &dyn BackupStore,
     file_name: &str,
+    encryption_enabled: bool,
+    allow_plaintext_restore: bool,
+    passphrase: Option<Zeroizing<String>>,
 ) -> Result<SnapshotPayload, String> {
-    if snapshot::parse_snapshot_file_name(file_name).is_none() {
-        return Err(t!("backup.folder.backupInvalidFileName"));
+    let info = snapshot::parse_snapshot_file_name(file_name)
+        .ok_or_else(|| t!("backup.folder.backupInvalidFileName"))?;
+    if !info.encrypted && encryption_enabled && !allow_plaintext_restore {
+        return Err(t!("backup.service.plaintextRestoreBlocked"));
     }
     let bytes = store
         .get(file_name, snapshot::MAX_SNAPSHOT_FILE_BYTES)
         .await?;
-    snapshot::decode_snapshot(&bytes)
+    let plaintext = if info.encrypted || crypto::is_encrypted_envelope(&bytes) {
+        // Resolve the keychain passphrase only when the payload is actually
+        // encrypted, so plaintext previews/restores never touch the keychain.
+        let passphrase = resolve_download_passphrase(core, passphrase).await?;
+        crypto::decrypt_bytes_async(bytes, passphrase, snapshot::MAX_PLAINTEXT_BYTES).await?
+    } else {
+        Zeroizing::new(bytes)
+    };
+    snapshot::decode_snapshot(plaintext.as_slice())
 }
 
 pub async fn test_connection(
@@ -214,12 +269,13 @@ fn summarize_failures(failed_channels: &[BackupChannelFailure]) -> Option<String
 pub async fn backup_now(
     core: &CoreManager,
     channel_id: Option<String>,
+    passphrase: Option<String>,
 ) -> Result<BackupResult, String> {
     let _operation = core.backup_lock.lock().await;
     let targeted = channel_id.is_some();
-    let candidate_ids: Vec<String> = {
+    let (candidate_ids, encryption_enabled): (Vec<String>, bool) = {
         let guard = core.backup.lock().await;
-        match channel_id.as_deref() {
+        let ids = match channel_id.as_deref() {
             Some(id) => {
                 let Some(channel) = guard.channels.iter().find(|channel| channel.id == id) else {
                     return Err(t!("backup.service.backupChannelNotFound"));
@@ -235,11 +291,36 @@ pub async fn backup_now(
                 .filter(|channel| is_channel_configured(channel))
                 .map(|channel| channel.id.clone())
                 .collect(),
-        }
+        };
+        (ids, guard.encryption_enabled)
     };
     if candidate_ids.is_empty() {
         return Err(t!("backup.service.addBackupChannelFirst"));
     }
+    // Fail closed: never downgrade an encrypted backup (including auto-backup) to plaintext.
+    if let Some(ref provided) = passphrase {
+        if !provided.is_empty() {
+            crypto::validate_passphrase_strength(provided)?;
+        }
+    }
+    let resolved_passphrase = if encryption_enabled {
+        let resolved = match resolve_encryption_passphrase(core, passphrase).await {
+            Ok(Some(passphrase)) => Ok(passphrase),
+            Ok(None) => Err(t!("backup.service.encryptionPassphraseMissing")),
+            Err(err) => Err(err),
+        };
+        match resolved {
+            Ok(passphrase) => Some(passphrase),
+            Err(err) => {
+                let mut guard = core.backup.lock().await;
+                guard.last_error = Some(err.clone());
+                let _ = config::save_config(&core.paths, &mut guard);
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
     // Load keyring secrets only now that a backup is actually running.
     let mut failed_channels: Vec<BackupChannelFailure> = Vec::new();
     let mut load_failed_ids: HashSet<String> = HashSet::new();
@@ -284,6 +365,15 @@ pub async fn backup_now(
         snapshot::export_snapshot(&core.paths, &config.device_id, env!("CARGO_PKG_VERSION"))?
     };
 
+    let encoded_bytes = Zeroizing::new(snapshot::encode_snapshot(&payload)?);
+    let (prepared_bytes, is_encrypted): (Zeroizing<Vec<u8>>, bool) = match resolved_passphrase {
+        Some(pass) => (
+            Zeroizing::new(crypto::encrypt_bytes_async(encoded_bytes, pass).await?),
+            true,
+        ),
+        None => (encoded_bytes, false),
+    };
+
     let mut succeeded_ids: Vec<String> = Vec::new();
     let mut summary: Option<BackupResult> = None;
     let mut total_pruned = 0usize;
@@ -291,11 +381,13 @@ pub async fn backup_now(
     for channel in &channels {
         let outcome = match build_store(core, channel) {
             Ok(store) => {
-                upload_snapshot(
+                upload_snapshot_bytes(
                     &config.device_id,
                     config.keep_snapshots,
                     store.as_ref(),
                     &payload,
+                    prepared_bytes.as_slice(),
+                    is_encrypted,
                 )
                 .await
             }
@@ -339,19 +431,39 @@ pub async fn backup_now(
     Ok(result)
 }
 
+#[cfg(test)]
 async fn upload_snapshot(
     device_id: &str,
     keep_snapshots: u32,
     store: &dyn BackupStore,
     payload: &SnapshotPayload,
 ) -> Result<BackupResult, String> {
+    let encoded = Zeroizing::new(snapshot::encode_snapshot(payload)?);
+    upload_snapshot_bytes(
+        device_id,
+        keep_snapshots,
+        store,
+        payload,
+        encoded.as_slice(),
+        false,
+    )
+    .await
+}
+
+async fn upload_snapshot_bytes(
+    device_id: &str,
+    keep_snapshots: u32,
+    store: &dyn BackupStore,
+    payload: &SnapshotPayload,
+    encoded: &[u8],
+    encrypted: bool,
+) -> Result<BackupResult, String> {
     let profile_count = payload.profiles.len();
-    let encoded = snapshot::encode_snapshot(payload)?;
     let size_bytes = encoded.len() as u64;
-    let file_name = snapshot::snapshot_file_name(device_id, payload.created_at);
+    let file_name = snapshot::snapshot_file_name_for(device_id, payload.created_at, encrypted);
 
     // Immutable, uniquely named object: retries are idempotent and never touch other devices.
-    store.put(&file_name, &encoded).await?;
+    store.put(&file_name, encoded).await?;
 
     // Best-effort retention of this device's old snapshots only.
     let mut pruned = 0usize;
@@ -389,6 +501,7 @@ async fn list_snapshots_from_store(
             device_id: info.device_id,
             created_at: info.created_at,
             revision: info.revision,
+            encrypted: info.encrypted,
         })
         .collect();
     snapshots.sort_by(|left, right| right.created_at.cmp(&left.created_at));
@@ -412,7 +525,7 @@ async fn preview_restore_from_store(
     file_name: &str,
     overwrite_existing: bool,
 ) -> Result<RestorePreview, String> {
-    let payload = download_snapshot(store, file_name).await?;
+    let payload = download_snapshot(None, store, file_name, false, true, None).await?;
     Ok(snapshot::build_restore_preview(
         paths,
         file_name,
@@ -426,10 +539,23 @@ pub async fn preview_restore(
     channel_id: String,
     file_name: String,
     overwrite_existing: bool,
+    passphrase: Option<String>,
 ) -> Result<RestorePreview, String> {
     let channel = load_channel(core, &channel_id).await?;
+    let (encryption_enabled, allow_plaintext_restore) = {
+        let guard = core.backup.lock().await;
+        (guard.encryption_enabled, guard.allow_plaintext_restore)
+    };
     let store = build_store(core, &channel)?;
-    let payload = download_snapshot(store.as_ref(), &file_name).await?;
+    let payload = download_snapshot(
+        Some(core),
+        store.as_ref(),
+        &file_name,
+        encryption_enabled,
+        allow_plaintext_restore,
+        explicit_encryption_passphrase(passphrase),
+    )
+    .await?;
     let mut preview =
         snapshot::build_restore_preview(&core.paths, &file_name, &payload, overwrite_existing);
     let current_composition = core.settings.lock().await.composition.clone();
@@ -442,10 +568,15 @@ pub async fn preview_restore(
         &current_overrides,
         overwrite_existing,
     );
-    let composed = core.compose_for_with_labels(
+    let policy_overrides = match (&plan.snapshot_overrides, plan.will_apply_global_overrides) {
+        (Some(crate::core::snapshot::SnapshotOverrides::V2(v2)), true) => v2.clone(),
+        _ => current_overrides.clone(),
+    };
+    let composed = core.compose_for_with_labels_and_overrides(
         &plan.effective_composition,
         &plan.candidate_yamls,
         &plan.candidate_labels,
+        Some(&policy_overrides),
     )?;
     let (candidate_overrides, migration_diags) =
         resolve_candidate_overrides(&plan, composed.as_ref().map(|output| &output.topology))?;
@@ -592,13 +723,29 @@ pub async fn restore_snapshot(
     channel_id: String,
     file_name: String,
     overwrite_existing: bool,
+    passphrase: Option<String>,
 ) -> Result<RestoreResult, String> {
     let _operation = core.backup_lock.lock().await;
     let channel = load_channel(core, &channel_id).await?;
-    let device_id = { core.backup.lock().await.device_id.clone() };
+    let (device_id, encryption_enabled, allow_plaintext_restore) = {
+        let guard = core.backup.lock().await;
+        (
+            guard.device_id.clone(),
+            guard.encryption_enabled,
+            guard.allow_plaintext_restore,
+        )
+    };
     let store = build_store(core, &channel)?;
     // Download/decrypt/validate outside the state gate so local mutations are not blocked.
-    let payload = download_snapshot(store.as_ref(), &file_name).await?;
+    let payload = download_snapshot(
+        Some(core),
+        store.as_ref(),
+        &file_name,
+        encryption_enabled,
+        allow_plaintext_restore,
+        explicit_encryption_passphrase(passphrase),
+    )
+    .await?;
 
     let gate = core.state_lock.lock().await;
     let preview =
@@ -624,10 +771,15 @@ pub async fn restore_snapshot(
         });
     }
 
-    let candidate_composed = core.compose_for_with_labels(
+    let policy_overrides = match (&plan.snapshot_overrides, plan.will_apply_global_overrides) {
+        (Some(crate::core::snapshot::SnapshotOverrides::V2(v2)), true) => v2.clone(),
+        _ => current_overrides.clone(),
+    };
+    let candidate_composed = core.compose_for_with_labels_and_overrides(
         &plan.effective_composition,
         &plan.candidate_yamls,
         &plan.candidate_labels,
+        Some(&policy_overrides),
     )?;
     let (candidate_overrides, migration_diags) = resolve_candidate_overrides(
         &plan,
@@ -856,6 +1008,7 @@ mod tests {
                 sources: vec![CompositionSource {
                     profile_id: "p1".into(),
                     mode: CompositionSourceMode::Full,
+                    dialer_proxy: None,
                 }],
             },
             candidate_yamls: HashMap::new(),
@@ -901,7 +1054,9 @@ mod tests {
             .unwrap();
         assert_eq!(preview.device_id, device_id);
 
-        let downloaded = download_snapshot(&store, &result.file_name).await.unwrap();
+        let downloaded = download_snapshot(None, &store, &result.file_name, false, true, None)
+            .await
+            .unwrap();
         let outcome = snapshot::apply_restore_merge(&paths, &downloaded, false).unwrap();
         assert_eq!(outcome.skipped, preview.profiles.len());
 
@@ -920,6 +1075,86 @@ mod tests {
         let remaining = store.list().await.unwrap();
         assert_eq!(remaining, vec![newer.file_name.clone()]);
         assert!(!remaining.contains(&older.file_name));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn encrypted_snapshot_coexists_and_blocks_plaintext_downgrade() {
+        let dir = std::env::temp_dir().join(format!(
+            "vanta-backup-e2ee-test-{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let paths = AppPaths::resolve(dir.clone()).unwrap();
+        let store = MockStore::default();
+        let device_id = "devicee2ee01";
+        let pass = "correct-horse-battery-staple";
+
+        let payload = export_snapshot(&paths, device_id, "0.4.1").unwrap();
+        let plain = upload_snapshot(device_id, 5, &store, &payload)
+            .await
+            .unwrap();
+        assert!(plain.file_name.ends_with(".json"));
+
+        let raw_json = zeroize::Zeroizing::new(snapshot::encode_snapshot(&payload).unwrap());
+        let encrypted_bytes =
+            super::crypto::encrypt_bytes_async(raw_json, zeroize::Zeroizing::new(pass.to_string()))
+                .await
+                .unwrap();
+        let enc =
+            super::upload_snapshot_bytes(device_id, 5, &store, &payload, &encrypted_bytes, true)
+                .await
+                .unwrap();
+        assert!(enc.file_name.ends_with(".vantaenc"));
+
+        let list = list_snapshots_from_store(&store, device_id).await.unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list
+            .iter()
+            .any(|s| s.encrypted && s.file_name == enc.file_name));
+        assert!(list
+            .iter()
+            .any(|s| !s.encrypted && s.file_name == plain.file_name));
+
+        // Encrypted restore succeeds with right passphrase and fails with wrong / missing.
+        assert!(download_snapshot(
+            None,
+            &store,
+            &enc.file_name,
+            true,
+            false,
+            Some(zeroize::Zeroizing::new(pass.to_string()))
+        )
+        .await
+        .is_ok());
+        assert!(download_snapshot(
+            None,
+            &store,
+            &enc.file_name,
+            true,
+            false,
+            Some(zeroize::Zeroizing::new("wrong-passphrase".to_string()))
+        )
+        .await
+        .is_err());
+        assert!(
+            download_snapshot(None, &store, &enc.file_name, true, false, None)
+                .await
+                .is_err()
+        );
+
+        // Plaintext restore is blocked when E2EE is enabled unless explicitly allowed.
+        assert!(
+            download_snapshot(None, &store, &plain.file_name, true, false, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            download_snapshot(None, &store, &plain.file_name, true, true, None)
+                .await
+                .is_ok()
+        );
 
         let _ = fs::remove_dir_all(dir);
     }

@@ -11,6 +11,7 @@ import {
   isTauriRuntime,
   listProfiles as ipcListProfiles,
   refreshProfile as ipcRefreshProfile,
+  rollbackProfileToPrevious as ipcRollbackProfileToPrevious,
   saveProfileYaml as ipcSaveProfileYaml,
   updateComposition as ipcUpdateComposition,
   updateProfileMeta as ipcUpdateProfileMeta,
@@ -190,11 +191,11 @@ export const createProfileSlice: StateCreator<AppState, [], [], ProfileSliceStat
       showErrorToast(get().pushToast, i18n.t("store.profiles.activateFailed"), err);
     }
   },
-  addProfile: async (name, url, yaml, headers) => {
+  addProfile: async (name, url, yaml, headers, fetchMode) => {
     try {
       if (isTauriRuntime()) {
         const created = url?.trim()
-          ? await ipcImportProfileUrl(url.trim(), name.trim() || undefined, headers)
+          ? await ipcImportProfileUrl(url.trim(), name.trim() || undefined, headers, fetchMode)
           : await ipcImportProfileLocal(
               name.trim() || i18n.t("store.profiles.localConfigName"),
               yaml?.trim() || "mixed-port: 7897\nmode: rule\nrules:\n  - MATCH,DIRECT\n"
@@ -232,6 +233,7 @@ export const createProfileSlice: StateCreator<AppState, [], [], ProfileSliceStat
           ),
         url: url?.trim() || undefined,
         headers: url?.trim() ? headers : undefined,
+        fetchMode: url?.trim() ? (fetchMode ?? "auto") : undefined,
         type: url?.trim() ? "remote" : "local",
         updatedAt: Date.now(),
         usedBytes: url?.trim() ? 12.4 * 1024 * 1024 * 1024 : 0,
@@ -298,10 +300,10 @@ export const createProfileSlice: StateCreator<AppState, [], [], ProfileSliceStat
       showErrorToast(get().pushToast, i18n.t("store.profiles.saveAsLocalFailed"), err);
     }
   },
-  updateProfileMeta: async (id, name, url, headers) => {
+  updateProfileMeta: async (id, name, url, headers, fetchMode) => {
     try {
       if (isTauriRuntime()) {
-        const updated = await ipcUpdateProfileMeta(id, name, url, headers);
+        const updated = await ipcUpdateProfileMeta(id, name, url, headers, fetchMode);
         if (updated) {
           set((s) => ({
             profiles: s.profiles.map((p) =>
@@ -318,6 +320,7 @@ export const createProfileSlice: StateCreator<AppState, [], [], ProfileSliceStat
                   name: name.trim(),
                   url: p.type === "remote" ? url?.trim() : undefined,
                   headers: p.type === "remote" ? headers : undefined,
+                  fetchMode: p.type === "remote" ? (fetchMode ?? p.fetchMode ?? "auto") : undefined,
                 }
               : p
           ),
@@ -362,6 +365,39 @@ export const createProfileSlice: StateCreator<AppState, [], [], ProfileSliceStat
       });
     } catch (err) {
       showErrorToast(get().pushToast, i18n.t("store.profiles.refreshFailed"), err);
+    }
+  },
+  rollbackProfile: async (id, disableAutoUpdate) => {
+    const profile = get().profiles.find((p) => p.id === id);
+    if (!profile) return false;
+    try {
+      if (isTauriRuntime()) {
+        const updated = await ipcRollbackProfileToPrevious(id, disableAutoUpdate);
+        if (updated) {
+          set((s) => ({
+            profiles: s.profiles.map((p) => (p.id === id ? updated : p)),
+            autoUpdateProfiles: disableAutoUpdate ? false : s.autoUpdateProfiles,
+          }));
+          if (get().composition.sources.some((source) => source.profileId === id)) {
+            void get().syncMihomoData();
+            void get().refreshCompositionDiagnostics();
+          }
+        }
+      } else {
+        set((s) => ({
+          profiles: s.profiles.map((p) => (p.id === id ? { ...p, hasPreviousVersion: false } : p)),
+          autoUpdateProfiles: disableAutoUpdate ? false : s.autoUpdateProfiles,
+        }));
+      }
+      get().pushToast({
+        title: i18n.t("store.profiles.rolledBack"),
+        description: profile.name,
+        variant: "success",
+      });
+      return true;
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.profiles.rollbackFailed"), err);
+      return false;
     }
   },
   reloadProfiles: async () => {

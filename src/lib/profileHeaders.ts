@@ -20,3 +20,39 @@ export function formatHeaderLines(headers?: Record<string, string> | null): stri
     .map(([name, value]) => `${name}: ${value}`)
     .join("\n");
 }
+
+/** Extract `User-Agent` (case-insensitive) separately from all other custom headers. */
+export function splitUserAgentHeader(headers?: Record<string, string> | null): {
+  userAgent: string;
+  otherHeadersText: string;
+} {
+  if (!headers) return { userAgent: "", otherHeadersText: "" };
+  let userAgent = "";
+  const rest: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === "user-agent") {
+      userAgent = value;
+    } else {
+      rest[key] = value;
+    }
+  }
+  return { userAgent, otherHeadersText: formatHeaderLines(rest) };
+}
+
+/** Combine custom headers text with an optional dedicated `User-Agent` field. */
+export function mergeUserAgentHeader(
+  otherHeadersText: string,
+  userAgent: string
+): Record<string, string> {
+  const merged = parseHeaderLines(otherHeadersText);
+  for (const key of Object.keys(merged)) {
+    if (key.toLowerCase() === "user-agent") {
+      delete merged[key];
+    }
+  }
+  const trimmedUa = userAgent.trim();
+  if (trimmedUa) {
+    merged["User-Agent"] = trimmedUa;
+  }
+  return merged;
+}

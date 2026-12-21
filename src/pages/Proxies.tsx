@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownUp, EyeOff } from "lucide-react";
+import { ArrowDownUp, EyeOff, RefreshCw, Activity } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DiagnosticsDrawer } from "@/components/proxies/DiagnosticsDrawer";
 import {
@@ -14,6 +14,9 @@ import {
   Button,
   EmptyState,
   Icon,
+  ListGroup,
+  ListRow,
+  Num,
   PageContainer,
   PageHeader,
   SearchInput,
@@ -27,6 +30,7 @@ import {
   resolveDefaultEntryGroup,
   resolveEffectiveRoute,
 } from "@/lib/proxyGroupGraph";
+import { formatBytes, formatExpireDate, formatRelativeTime } from "@/lib/format";
 import { PROXY_MODE_OPTIONS } from "@/lib/proxyModes";
 import { useAppStore } from "@/stores/useAppStore";
 import type { ProxyGroup } from "@/types/vanta";
@@ -81,6 +85,9 @@ export function ProxiesPage() {
   const { t } = useTranslation();
   const groups = useAppStore((s) => s.groups);
   const nodes = useAppStore((s) => s.nodes);
+  const proxyProviders = useAppStore((s) => s.proxyProviders);
+  const updateProxyProvider = useAppStore((s) => s.updateProxyProvider);
+  const healthcheckProxyProvider = useAppStore((s) => s.healthcheckProxyProvider);
   const rules = useAppStore((s) => s.rules);
   const mode = useAppStore((s) => s.mode);
   const setMode = useAppStore((s) => s.setMode);
@@ -146,6 +153,19 @@ export function ProxiesPage() {
   const [sortMode, setSortMode] = useState<SortMode>("default");
   const [hideTimeout, setHideTimeout] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const openTargetDiagnostics = useAppStore((s) => s.openTargetDiagnostics);
+  const [busyProviders, setBusyProviders] = useState<Set<string>>(() => new Set());
+  const setProviderBusy = (name: string, busy: boolean) =>
+    setBusyProviders((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(name);
+      else next.delete(name);
+      return next;
+    });
+  const runProviderAction = (name: string, action: (name: string) => Promise<void>) => {
+    setProviderBusy(name, true);
+    void action(name).finally(() => setProviderBusy(name, false));
+  };
   const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({});
   const [highlightedGroup, setHighlightedGroup] = useState<string | null>(null);
 
@@ -356,6 +376,9 @@ export function ProxiesPage() {
         title={t("proxies.pageTitle")}
         actions={
           <ToolbarGroup>
+            <Button size="sm" variant="ghost" onClick={() => openTargetDiagnostics()}>
+              {t("targetDiagnostics.openButton")}
+            </Button>
             <Button size="sm" variant="ghost" onClick={() => setDiagnosticsOpen(true)}>
               {t("proxies.diagnostics.button")}
               {(diagnosticsBadgeCount > 0 || hasPinFailure) && (
@@ -468,6 +491,75 @@ export function ProxiesPage() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {coreRunning && proxyProviders.length > 0 && (
+        <div className="space-y-2">
+          <SectionLabel>{t("proxies.sections.proxyProviders")}</SectionLabel>
+          <ListGroup>
+            {proxyProviders.map((provider) => {
+              const info = provider.subscriptionInfo;
+              const isBusy = busyProviders.has(provider.name);
+              const isInline = provider.vehicleType.toLowerCase() === "inline";
+              return (
+                <ListRow key={provider.name} dense>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-body font-medium text-fg">
+                        {provider.name}
+                      </span>
+                      <Badge variant="neutral">{provider.vehicleType}</Badge>
+                      <Num className="text-caption text-fg-muted">
+                        {t("proxies.providers.nodeCount", { count: provider.proxyCount })}
+                      </Num>
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-caption text-fg-muted">
+                      {provider.updatedAt && <span>{formatRelativeTime(provider.updatedAt)}</span>}
+                      {info && info.total > 0 && (
+                        <Num>
+                          {formatBytes(info.upload + info.download)} / {formatBytes(info.total)}
+                        </Num>
+                      )}
+                      {info?.expire && info.expire > 0 && (
+                        <Num>
+                          {t("proxies.providers.expireAt", {
+                            date: formatExpireDate(info.expire),
+                          })}
+                        </Num>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={isBusy}
+                      aria-label={t("proxies.providers.healthcheckAria", {
+                        name: provider.name,
+                      })}
+                      onClick={() => runProviderAction(provider.name, healthcheckProxyProvider)}
+                    >
+                      <Icon icon={Activity} />
+                      {t("proxies.providers.healthcheck")}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      disabled={isBusy || isInline}
+                      aria-label={t("proxies.providers.refreshAria", {
+                        name: provider.name,
+                      })}
+                      onClick={() => runProviderAction(provider.name, updateProxyProvider)}
+                    >
+                      <Icon icon={RefreshCw} />
+                      {t("proxies.providers.refresh")}
+                    </Button>
+                  </div>
+                </ListRow>
+              );
+            })}
+          </ListGroup>
         </div>
       )}
 

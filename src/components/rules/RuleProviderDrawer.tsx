@@ -1,7 +1,11 @@
-import { Info } from "lucide-react";
+import { Info, Loader2, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { Badge, Icon, Num, RightDrawer } from "@/components/ui";
+import { Badge, Button, Icon, Num, RightDrawer } from "@/components/ui";
+import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { formatDateTime, formatRelativeTime } from "@/lib/format";
+import { showErrorToast } from "@/lib/toast";
+import { updateMihomoRuleProvider } from "@/services/tauri";
+import { useAppStore } from "@/stores/useAppStore";
 import type { RuleProviderSummary } from "@/types/vanta";
 
 const PREVIEW_LIMIT = 500;
@@ -11,17 +15,40 @@ export function RuleProviderDrawer({
   provider,
   providerUnavailable,
   fetchedAt,
+  onUpdated,
   onClose,
 }: {
   name: string | null;
   provider: RuleProviderSummary | undefined;
   providerUnavailable: boolean;
   fetchedAt: number | null;
+  onUpdated?: () => Promise<void> | void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const pushToast = useAppStore((s) => s.pushToast);
+  const { pending: updating, run } = useAsyncAction();
   if (!name) return null;
   const payload = provider?.payload;
+  const isInline =
+    provider?.vehicleType.toLowerCase() === "inline" || provider?.type.toLowerCase() === "inline";
+
+  const handleUpdate = () => {
+    if (!provider || isInline) return;
+    void run(async () => {
+      try {
+        await updateMihomoRuleProvider(provider.name);
+        pushToast({
+          title: t("rules.providerDrawer.updated"),
+          description: provider.name,
+          variant: "success",
+        });
+        await onUpdated?.();
+      } catch (err) {
+        showErrorToast(pushToast, t("rules.providerDrawer.updateFailed"), err);
+      }
+    });
+  };
 
   return (
     <RightDrawer
@@ -32,6 +59,18 @@ export function RuleProviderDrawer({
       closeLabel={t("rules.providerDrawer.closeLabel")}
       ariaLabel={t("rules.providerDrawer.ariaLabel", { name })}
       className="max-w-[480px]"
+      footer={
+        provider ? (
+          <Button variant="secondary" disabled={isInline || updating} onClick={handleUpdate}>
+            {updating ? (
+              <Icon icon={Loader2} className="animate-spin" />
+            ) : (
+              <Icon icon={RefreshCw} />
+            )}
+            {updating ? t("rules.providerDrawer.updating") : t("rules.providerDrawer.updateNow")}
+          </Button>
+        ) : undefined
+      }
     >
       {!provider ? (
         <div className="mt-1 rounded-md border border-line bg-subtle/30 p-3 text-xs text-fg-muted">

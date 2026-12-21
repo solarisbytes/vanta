@@ -20,7 +20,6 @@ use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 
-const DEFAULT_PROBE_URL: &str = "https://www.gstatic.com/generate_204";
 const MAX_POLICY_NAME_CHARS: usize = 128;
 
 fn policy_id_regex() -> &'static Regex {
@@ -256,7 +255,7 @@ fn validate_scheduler(scheduler: &Scheduler) -> Result<ValidatedScheduler, Strin
             let validated_url = validate_optional_http_url(url.as_deref())?;
             Ok((
                 "url-test".to_string(),
-                Some(validated_url.unwrap_or_else(|| DEFAULT_PROBE_URL.to_string())),
+                validated_url,
                 Some(*interval),
                 Some(*tolerance),
             ))
@@ -266,12 +265,7 @@ fn validate_scheduler(scheduler: &Scheduler) -> Result<ValidatedScheduler, Strin
                 return Err("interval must be > 0".to_string());
             }
             let validated_url = validate_optional_http_url(url.as_deref())?;
-            Ok((
-                "fallback".to_string(),
-                Some(validated_url.unwrap_or_else(|| DEFAULT_PROBE_URL.to_string())),
-                Some(*interval),
-                None,
-            ))
+            Ok(("fallback".to_string(), validated_url, Some(*interval), None))
         }
         Scheduler::LoadBalance { interval, url } => {
             if *interval == 0 {
@@ -280,7 +274,7 @@ fn validate_scheduler(scheduler: &Scheduler) -> Result<ValidatedScheduler, Strin
             let validated_url = validate_optional_http_url(url.as_deref())?;
             Ok((
                 "load-balance".to_string(),
-                Some(validated_url.unwrap_or_else(|| DEFAULT_PROBE_URL.to_string())),
+                validated_url,
                 Some(*interval),
                 None,
             ))
@@ -352,7 +346,7 @@ pub fn compile(
 
     let mut group_names = topology.group_names.clone();
     let mut valid_targets = topology.valid_targets.clone();
-    let mut diags: Vec<Diagnostic> = Vec::new();
+    let mut diags: Vec<Diagnostic> = topology.source_diagnostics.clone();
 
     // Step 2: Validate IDs & build identity table
     validate_ids(overrides, &mut diags);
@@ -1277,7 +1271,7 @@ fn detect_policy_cycles(
     policy_id_by_name: &HashMap<String, String>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    if policy_id_by_name.is_empty() {
+    if policy_id_by_name.is_empty() && topology.dialer_proxy_edges.is_empty() {
         return;
     }
 
@@ -1288,10 +1282,24 @@ fn detect_policy_cycles(
             entry.push(member.clone());
         }
     }
+    for (group_name, dialer_targets) in &topology.dialer_proxy_edges {
+        let entry = adj.entry(group_name.clone()).or_default();
+        for target in dialer_targets {
+            entry.push(target.clone());
+        }
+    }
     for group in compiled_groups {
         let entry = adj.entry(group.name.clone()).or_default();
         for member in &group.proxies {
             entry.push(member.clone());
+            if let Some(dialer) = topology.proxy_dialer_proxies.get(member) {
+                entry.push(dialer.clone());
+            }
+        }
+        for provider in &group.use_providers {
+            if let Some(dialer) = topology.provider_dialer_proxies.get(provider) {
+                entry.push(dialer.clone());
+            }
         }
     }
     for placement in placements {
@@ -1304,6 +1312,7 @@ fn detect_policy_cycles(
         adj: &'a BTreeMap<String, Vec<String>>,
         compiled_groups: &'a [CompiledPolicyGroup],
         policy_id_by_name: &'a HashMap<String, String>,
+        topology: &'a ComposedTopology,
         // 0 = unvisited, 1 = visiting, 2 = done
         color: HashMap<String, u8>,
         stack: Vec<String>,
@@ -1331,6 +1340,11 @@ fn detect_policy_cycles(
                                     group.name == *node
                                         && group.proxies.iter().any(|member| member == next)
                                 });
+                                let is_dialer_edge = self
+                                    .topology
+                                    .dialer_proxy_edges
+                                    .get(node)
+                                    .is_some_and(|targets| targets.iter().any(|t| t == next));
                                 // Prefer the policy declaring the closing edge: `node` for
                                 // `egress.nodes`, or the child (`next`) for `placements`.
                                 let preferred_candidates = if is_egress_edge {
@@ -1348,14 +1362,14 @@ fn detect_policy_cycles(
                                             self.policy_id_by_name.contains_key(*candidate)
                                         })
                                     });
+                                let mut path: Vec<String> = cycle_nodes.to_vec();
+                                path.push(next.clone());
                                 if let Some(owner_name) = owner_name {
                                     // Ignore direct self-loop if already reported by step 4/5.
                                     if cycle_nodes.len() == 1 && cycle_nodes[0] == *next {
                                         continue;
                                     }
                                     let owner_id = &self.policy_id_by_name[owner_name];
-                                    let mut path: Vec<String> = cycle_nodes.to_vec();
-                                    path.push(next.clone());
                                     let key = format!("{owner_id}:{}", path.join("->"));
                                     if self.reported.insert(key) {
                                         let field = if is_egress_edge {
@@ -1367,6 +1381,30 @@ fn detect_policy_cycles(
                                             diagnostics::POLICY_CYCLE,
                                             diagnostics::policy_owner(owner_id),
                                             Some(field),
+                                            diagnostics::params(&[("cycle", path.join(" -> "))]),
+                                        ));
+                                    }
+                                } else if is_dialer_edge
+                                    || cycle_nodes.iter().any(|n| {
+                                        self.topology
+                                            .dialer_proxy_edges
+                                            .get(n)
+                                            .is_some_and(|targets| !targets.is_empty())
+                                    })
+                                {
+                                    let key = format!("source:{}", path.join("->"));
+                                    if self.reported.insert(key) {
+                                        let owner_profile = self
+                                            .topology
+                                            .synthetic_groups
+                                            .iter()
+                                            .find(|g| cycle_nodes.contains(&g.name))
+                                            .and_then(|g| g.profile_id.as_deref())
+                                            .unwrap_or("composition");
+                                        self.diags.push(diagnostics::error(
+                                            diagnostics::SOURCE_DIALER_PROXY_CYCLE,
+                                            diagnostics::source_owner(owner_profile),
+                                            Some("dialerProxy"),
                                             diagnostics::params(&[("cycle", path.join(" -> "))]),
                                         ));
                                     }
@@ -1388,6 +1426,7 @@ fn detect_policy_cycles(
         adj: &adj,
         compiled_groups,
         policy_id_by_name,
+        topology,
         color: HashMap::new(),
         stack: Vec::new(),
         reported: HashSet::new(),

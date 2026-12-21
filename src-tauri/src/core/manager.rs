@@ -205,9 +205,33 @@ fn render_startup_warning(warning: &StartupWarning) -> String {
 struct ComposeCacheKey {
     composition: ProfileComposition,
     profiles: Vec<(String, String, CompositionSourceMode, i64, u64, u64)>,
+    policy_names: std::collections::BTreeMap<String, String>,
+    probe_url: String,
 }
 
-fn build_compose_cache_key(paths: &AppPaths, composition: &ProfileComposition) -> ComposeCacheKey {
+fn enabled_policy_names(overrides: &OverrideFileV2) -> std::collections::BTreeMap<String, String> {
+    overrides
+        .policies
+        .iter()
+        .filter(|p| p.enabled && !p.name.trim().is_empty())
+        .map(|p| (p.id.clone(), p.name.trim().to_string()))
+        .collect()
+}
+
+fn load_enabled_policy_names(paths: &AppPaths) -> std::collections::BTreeMap<String, String> {
+    let overrides = match profile_store::load_global_overrides_outcome(paths) {
+        LoadOutcome::Ok(o) | LoadOutcome::Recovered { value: o, .. } => o,
+        LoadOutcome::Missing | LoadOutcome::Corrupt { .. } => OverrideFileV2::default(),
+    };
+    enabled_policy_names(&overrides)
+}
+
+fn build_compose_cache_key(
+    paths: &AppPaths,
+    composition: &ProfileComposition,
+    policy_names: &std::collections::BTreeMap<String, String>,
+    probe_url: &str,
+) -> ComposeCacheKey {
     let all_profiles = profile_store::load_profiles(paths);
     let mut entries = Vec::with_capacity(composition.sources.len());
     for source in &composition.sources {
@@ -239,6 +263,8 @@ fn build_compose_cache_key(paths: &AppPaths, composition: &ProfileComposition) -
     ComposeCacheKey {
         composition: composition.clone(),
         profiles: entries,
+        policy_names: policy_names.clone(),
+        probe_url: probe_url.to_string(),
     }
 }
 
@@ -248,6 +274,8 @@ fn compose_sources_with_mode(
     yaml_overrides: &std::collections::HashMap<String, String>,
     label_overrides: &std::collections::HashMap<String, String>,
     strict_missing: bool,
+    policy_names: &std::collections::BTreeMap<String, String>,
+    probe_url: &str,
 ) -> Result<Option<ComposeOutput>, String> {
     if composition.is_empty() {
         return Ok(None);
@@ -258,8 +286,13 @@ fn compose_sources_with_mode(
         .map(|p| (p.id.as_str(), p.name.as_str()))
         .collect();
 
-    let mut loaded: Vec<(String, String, CompositionSourceMode, String)> =
-        Vec::with_capacity(composition.sources.len());
+    let mut loaded: Vec<(
+        String,
+        String,
+        CompositionSourceMode,
+        String,
+        Option<crate::core::models::GroupTargetRef>,
+    )> = Vec::with_capacity(composition.sources.len());
     for source in &composition.sources {
         let label = label_overrides
             .get(&source.profile_id)
@@ -278,20 +311,34 @@ fn compose_sources_with_mode(
                 }
             }
         };
-        loaded.push((source.profile_id.clone(), label, source.mode, raw));
+        loaded.push((
+            source.profile_id.clone(),
+            label,
+            source.mode,
+            raw,
+            source.dialer_proxy.clone(),
+        ));
     }
 
     let inputs: Vec<SourceInput<'_>> = loaded
         .iter()
-        .map(|(id, label, mode, raw)| SourceInput {
+        .map(|(id, label, mode, raw, dialer_proxy)| SourceInput {
             profile_id: id.as_str(),
             label: label.as_str(),
             mode: *mode,
             raw_yaml: raw.as_str(),
+            dialer_proxy: dialer_proxy.as_ref(),
         })
         .collect();
 
-    composer::compose_sources(&inputs, &ComposeOptions::default()).map(Some)
+    composer::compose_sources(
+        &inputs,
+        &ComposeOptions::with_policy_names_and_probe_url(
+            policy_names.clone(),
+            probe_url.to_string(),
+        ),
+    )
+    .map(Some)
 }
 
 fn perform_v1_migration(
@@ -441,6 +488,8 @@ impl CoreManager {
                         &std::collections::HashMap::new(),
                         &std::collections::HashMap::new(),
                         true,
+                        &std::collections::BTreeMap::new(),
+                        crate::core::models::effective_delay_test_url(&settings),
                     )
                     .and_then(|opt| {
                         opt.map(|out| out.topology)
@@ -677,30 +726,39 @@ impl CoreManager {
         *self.pending_v1_migration.lock().await = None;
     }
 
-    pub fn compose_for(
+    pub fn compose_for_with_overrides(
         &self,
         composition: &ProfileComposition,
         yaml_overrides: &std::collections::HashMap<String, String>,
+        overrides: &OverrideFileV2,
     ) -> Result<Option<ComposeOutput>, String> {
-        self.compose_for_with_labels(
+        self.compose_for_with_labels_and_overrides(
             composition,
             yaml_overrides,
             &std::collections::HashMap::new(),
+            Some(overrides),
         )
     }
 
-    pub fn compose_for_with_labels(
+    pub fn compose_for_with_labels_and_overrides(
         &self,
         composition: &ProfileComposition,
         yaml_overrides: &std::collections::HashMap<String, String>,
         label_overrides: &std::collections::HashMap<String, String>,
+        overrides: Option<&OverrideFileV2>,
     ) -> Result<Option<ComposeOutput>, String> {
+        let policy_names = match overrides {
+            Some(overrides) => enabled_policy_names(overrides),
+            None => load_enabled_policy_names(&self.paths),
+        };
         compose_sources_with_mode(
             &self.paths,
             composition,
             yaml_overrides,
             label_overrides,
             false,
+            &policy_names,
+            crate::core::models::DEFAULT_DELAY_TEST_URL,
         )
     }
 
@@ -709,10 +767,32 @@ impl CoreManager {
         settings: &AppSettings,
         strict_missing: bool,
     ) -> Result<Option<ComposeOutput>, String> {
+        let policy_names = load_enabled_policy_names(&self.paths);
+        self.compose_current_cached_with_policy_names(settings, &policy_names, strict_missing)
+    }
+
+    pub fn compose_current_with_overrides(
+        &self,
+        settings: &AppSettings,
+        overrides: &OverrideFileV2,
+        strict_missing: bool,
+    ) -> Result<Option<ComposeOutput>, String> {
+        let policy_names = enabled_policy_names(overrides);
+        self.compose_current_cached_with_policy_names(settings, &policy_names, strict_missing)
+    }
+
+    fn compose_current_cached_with_policy_names(
+        &self,
+        settings: &AppSettings,
+        policy_names: &std::collections::BTreeMap<String, String>,
+        strict_missing: bool,
+    ) -> Result<Option<ComposeOutput>, String> {
         if settings.composition.is_empty() {
             return Ok(None);
         }
-        let cache_key = build_compose_cache_key(&self.paths, &settings.composition);
+        let probe_url = crate::core::models::effective_delay_test_url(settings);
+        let cache_key =
+            build_compose_cache_key(&self.paths, &settings.composition, policy_names, probe_url);
         if let Ok(guard) = self.compose_cache.lock() {
             if let Some((cached_key, cached_output)) = guard.as_ref() {
                 if *cached_key == cache_key {
@@ -726,6 +806,8 @@ impl CoreManager {
             &std::collections::HashMap::new(),
             &std::collections::HashMap::new(),
             strict_missing,
+            policy_names,
+            probe_url,
         )?;
         if let Some(ref value) = output {
             if let Ok(mut guard) = self.compose_cache.lock() {
@@ -733,10 +815,6 @@ impl CoreManager {
             }
         }
         Ok(output)
-    }
-
-    pub fn compose_current(&self, settings: &AppSettings) -> Result<Option<ComposeOutput>, String> {
-        self.compose_current_cached(settings, false)
     }
 
     pub async fn set_observed_mode(&self, mode: String) {
@@ -922,6 +1000,7 @@ impl CoreManager {
             observed_mode,
             desired_mode: settings.mode,
             system_proxy: observed_system_proxy,
+            desired_system_proxy: settings.system_proxy,
             tun_enabled: settings.tun_enabled,
             leak_protection_enabled: settings.leak_protection_enabled,
             service_installed,
@@ -929,7 +1008,7 @@ impl CoreManager {
             service_version,
             service_compatible,
             service_core_outdated,
-            tun_supported: cfg!(target_os = "macos"),
+            tun_supported: service::is_supported(),
             mixed_port: settings.mixed_port,
             controller_addr,
             controller_secret: settings.controller_secret,
@@ -952,7 +1031,7 @@ impl CoreManager {
         settings: &AppSettings,
     ) -> Result<String, String> {
         let overrides = self.overrides.lock().await.clone();
-        let composed = self.compose_current(settings)?;
+        let composed = self.compose_current_with_overrides(settings, &overrides, false)?;
         merge_config_yaml(composed.as_ref(), settings, &overrides)
     }
 
@@ -999,6 +1078,71 @@ impl CoreManager {
     pub async fn update_geodata_auto(&self, app: &AppHandle) -> Result<GeodataStatus, String> {
         self.download_geodata_inner(app, GeodataUpdateMode::Auto)
             .await
+    }
+
+    /// Import a local Geo database file with `.prev` backup and automatic rollback
+    /// if validation or hot reload fails.
+    pub async fn import_local_geodata(
+        &self,
+        app: &AppHandle,
+        file_name: &str,
+        source_path: &Path,
+    ) -> Result<GeodataStatus, String> {
+        let _guard = self.geodata_lock.lock().await;
+        let was_running = self.status().await.core_running;
+        let swap = geodata::stage_local_geodata(&self.paths.root, file_name, source_path)?;
+        let yaml = match self.synthesize_active_config().await {
+            Ok(yaml) => yaml,
+            Err(err) => {
+                swap.rollback();
+                return Err(err);
+            }
+        };
+        match self.validate_candidate_yaml(&yaml).await {
+            Ok(true) => {}
+            Ok(false) => {
+                swap.rollback();
+                return Err(t!("core.manager.coreValidationUnavailable"));
+            }
+            Err(err) => {
+                swap.rollback();
+                return Err(err);
+            }
+        }
+        if was_running {
+            if let Err(err) = self.reload_or_start(app).await {
+                swap.rollback();
+                // The failed reload fallback may have stopped the previously healthy
+                // core. Restore the old database on disk, rebuild runtime.yaml from it,
+                // and bring the core back before reporting the import failure.
+                self.recover_after_geodata_rollback(app, was_running).await;
+                return Err(t!("core.manager.reloadFailedAfterUpdate", err = err));
+            }
+        }
+        swap.commit();
+        let status = self.geodata_status().await;
+        let _ = app.emit("geodata-updated", &status);
+        Ok(status)
+    }
+
+    async fn recover_after_geodata_rollback(&self, app: &AppHandle, was_running: bool) {
+        if let Err(err) = self.build_and_validate_runtime().await {
+            eprintln!("[vanta] 回滚 Geo 数据后重建配置失败: {err}");
+            *self.last_error.lock().await = Some(err);
+            return;
+        }
+        let status = self.status().await;
+        let result = if status.core_running {
+            self.reload_or_start(app).await.map(|_| ())
+        } else if was_running && !self.is_user_stopped() {
+            self.start(app).await.map(|_| ())
+        } else {
+            Ok(())
+        };
+        if let Err(err) = result {
+            eprintln!("[vanta] 回滚 Geo 数据后恢复内核失败: {err}");
+            *self.last_error.lock().await = Some(err);
+        }
     }
 
     async fn download_geodata_inner(
@@ -1584,6 +1728,26 @@ impl CoreManager {
         result
     }
 
+    /// Validate a standalone candidate YAML string via `mihomo -t` without
+    /// mutating `runtime.yaml` or live state.
+    pub async fn validate_candidate_yaml(&self, yaml: &str) -> Result<bool, String> {
+        let temp_path = self.paths.root.join(format!(
+            "candidate.{}.validate.yaml",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let result = self
+            .write_and_validate_synthesized(
+                yaml,
+                &temp_path,
+                &t!("core.manager.writeCandidateConfigFailed"),
+                &t!("core.manager.candidateConfigInvalid"),
+            )
+            .await
+            .map(|outcome| outcome.validated_by_core);
+        let _ = fs::remove_file(&temp_path);
+        result
+    }
+
     /// Validate a hypothetical multi-profile composition without touching runtime.yaml or live state.
     pub async fn validate_candidate_composition(
         &self,
@@ -1608,8 +1772,16 @@ impl CoreManager {
         overrides: &OverrideFileV2,
     ) -> Result<bool, String> {
         let settings = self.settings.lock().await.clone();
-        let composed =
-            self.compose_for_with_labels(composition, yaml_overrides, label_overrides)?;
+        let policy_names = enabled_policy_names(overrides);
+        let composed = compose_sources_with_mode(
+            &self.paths,
+            composition,
+            yaml_overrides,
+            label_overrides,
+            false,
+            &policy_names,
+            crate::core::models::effective_delay_test_url(&settings),
+        )?;
         let synthesized = merge_config_yaml(composed.as_ref(), &settings, overrides)?;
         let temp_path = self.paths.root.join("candidate.validate.yaml");
         let result = self
@@ -1627,41 +1799,121 @@ impl CoreManager {
 
     /// Refresh a remote profile and validate it against `active_composition` when present.
     /// Rolls back both YAML and profile metadata and notifies the frontend if validation fails.
-    /// Caller must hold `self.state_lock`.
+    ///
+    /// When `reload_if_active` is true, active compositions are hot-reloaded immediately
+    /// under the same `state_lock` (and rolled back on reload failure).
+    ///
+    /// Performs the HTTP fetch **without** holding `self.state_lock`, then locks
+    /// `self.state_lock` only for commit + validation + rollback.
     pub async fn refresh_remote_profile_validated(
         &self,
         app: &AppHandle,
         profile_id: &str,
         profile_name: &str,
-        active_composition: Option<&crate::core::models::ProfileComposition>,
-    ) -> Result<crate::core::models::ProfileMeta, String> {
-        let previous_yaml = active_composition
-            .and_then(|_| profile_store::read_profile_yaml(&self.paths, profile_id).ok());
-        let previous_meta = active_composition.and_then(|_| {
-            profile_store::load_profiles(&self.paths)
-                .into_iter()
-                .find(|item| item.id == profile_id)
-        });
-        let updated = profile_store::refresh_remote_profile(&self.paths, profile_id).await?;
-        if let (Some(composition), Some(previous)) = (active_composition, previous_yaml) {
-            let overrides = self.overrides.lock().await.clone();
-            if let Err(err) = self
-                .validate_candidate_composition(
+        reload_if_active: bool,
+    ) -> Result<(bool, crate::core::models::ProfileMeta), String> {
+        profile_store::validate_profile_id(profile_id)?;
+        let profile = profile_store::load_profiles(&self.paths)
+            .into_iter()
+            .find(|item| item.id == profile_id)
+            .ok_or_else(|| t!("commands.profileNotFound"))?;
+        let url = profile
+            .url
+            .clone()
+            .ok_or_else(|| t!("core.profile.localProfileNoRemoteUpdate"))?;
+        let status = self.status().await;
+        let (body, userinfo) = profile_store::fetch_remote_profile(
+            &url,
+            &profile.headers,
+            profile_store::RemoteFetchContext {
+                mode: profile.fetch_mode,
+                core_running: status.core_running,
+                mixed_port: status.mixed_port,
+            },
+        )
+        .await?;
+
+        let _state = self.state_lock.lock().await;
+        // The profile may have been edited or deleted while the request was in
+        // flight; never commit a stale response over newer metadata.
+        let previous_snapshot = profile_store::load_profiles(&self.paths)
+            .into_iter()
+            .find(|item| item.id == profile_id)
+            .ok_or_else(|| t!("commands.profileNotFound"))?;
+        if !profile_store::same_fetch_source(&profile, &previous_snapshot) {
+            return Err(t!("core.profile.changedDuringRefresh"));
+        }
+        let active_composition = {
+            let comp = self.settings.lock().await.composition.clone();
+            comp.contains(profile_id).then_some(comp)
+        };
+        let is_active = active_composition.is_some();
+        let previous_yaml = profile_store::read_profile_yaml(&self.paths, profile_id).ok();
+        let new_yaml = body.clone();
+        let mut updated = profile_store::commit_refreshed_remote_profile(
+            &self.paths,
+            profile_id,
+            body,
+            userinfo,
+        )?;
+        self.invalidate_compose_cache();
+
+        let validation_err = if let Some(composition) = active_composition.as_ref() {
+            if reload_if_active {
+                self.reload_or_start(app).await.err()
+            } else if previous_yaml.is_some() {
+                let overrides = self.overrides.lock().await.clone();
+                self.validate_candidate_composition(
                     composition,
                     &std::collections::HashMap::new(),
                     &overrides,
                 )
                 .await
-            {
-                let _ = profile_store::write_profile_yaml(&self.paths, profile_id, &previous);
-                if let Some(meta) = &previous_meta {
-                    let _ = profile_store::restore_profile_meta(&self.paths, meta);
-                }
+                .err()
+            } else {
+                None
+            }
+        } else {
+            self.validate_candidate_yaml(&new_yaml).await.err()
+        };
+
+        if let Some(err) = validation_err {
+            if let Some(previous) = previous_yaml.as_deref() {
+                let _ = profile_store::write_profile_yaml(&self.paths, profile_id, previous);
+            }
+            let _ = profile_store::restore_profile_meta(&self.paths, &previous_snapshot);
+            self.invalidate_compose_cache();
+            if !reload_if_active {
                 let _ = app.emit("profile-refresh-blocked", format!("{profile_name}: {err}"));
-                return Err(err);
+            }
+            return Err(err);
+        }
+        if let Some(prev) = previous_yaml.as_deref() {
+            if prev != new_yaml.as_str() {
+                match profile_store::write_profile_backup(
+                    &self.paths,
+                    profile_id,
+                    prev,
+                    &previous_snapshot,
+                ) {
+                    Ok(()) => updated.has_previous_version = true,
+                    Err(err) => {
+                        eprintln!("[vanta] failed to save profile backup for {profile_id}: {err}");
+                        updated.has_previous_version =
+                            profile_store::has_profile_yaml_backup(&self.paths, profile_id);
+                    }
+                }
+                let diff =
+                    profile_store::compute_profile_diff(profile_id, profile_name, prev, &new_yaml);
+                if diff.has_changes() {
+                    let _ = app.emit("profile-diff", &diff);
+                }
+            } else {
+                updated.has_previous_version =
+                    profile_store::has_profile_yaml_backup(&self.paths, profile_id);
             }
         }
-        Ok(updated)
+        Ok((is_active, updated))
     }
 
     /// Discover a binary when none is cached yet, invalidating the service-core
@@ -1754,7 +2006,7 @@ impl CoreManager {
             // older service core) so an app upgrade does not strand TUN users on
             // "please reinstall the service". A cancelled authorization prompt
             // falls through to the actionable errors below.
-            if cfg!(target_os = "macos") && service::is_service_installed() {
+            if service::is_supported() && service::is_service_installed() {
                 let (available, _, version) = tokio::task::spawn_blocking(service::probe)
                     .await
                     .unwrap_or((false, false, None));
@@ -1807,7 +2059,7 @@ impl CoreManager {
                 spawn_service_log_tail(app.clone(), self.logs.clone(), Some(tail_ready_tx));
             let _ = tail_ready_rx.await;
             let start_res = match tokio::task::spawn_blocking(move || {
-                if !cfg!(target_os = "macos") {
+                if !service::is_supported() {
                     return Err(t!("core.manager.tunServiceModeUnsupported"));
                 }
                 // A running daemon is only reusable when its protocol matches:

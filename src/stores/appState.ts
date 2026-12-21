@@ -8,6 +8,8 @@ import type {
   CoreUpdateStatus,
   FindProcessMode,
   GeodataStatus,
+  GlobalShortcutSettings,
+  ImportPreview,
   CoreLogLevel,
   LanguagePreference,
   LocalizedDiagnostic,
@@ -16,17 +18,22 @@ import type {
   OverrideFileV2,
   OverridesUpdatedEvent,
   PageId,
+  PendingDeepLink,
   PolicyWorkspace,
   ProfileComposition,
+  ProfileFetchMode,
   ProfileMeta,
   ProxyGroup,
   ProxyMode,
   ProxyNode,
+  ProxyProviderSummary,
   RuleItem,
   RuntimeStatus,
   SettingsPatch,
   ThemeMode,
   TunDnsPolicy,
+  TunStack,
+  BypassEntry,
   ToastItem,
   TrafficPoint,
 } from "@/types/vanta";
@@ -41,6 +48,12 @@ export interface UiSliceState {
   settingsSectionFocus: SettingsSectionId | null;
   sidebarCollapsed: boolean;
   commandOpen: boolean;
+  targetDiagnostics: { open: boolean; target: string; probeNode: string | null };
+  addProfileModal: {
+    open: boolean;
+    initialDeepLink: PendingDeepLink | null;
+    initialImportPreview: ImportPreview | null;
+  };
   theme: ThemeMode;
   language: LanguagePreference;
   hydrated: boolean;
@@ -52,6 +65,13 @@ export interface UiSliceState {
   clearSettingsSectionFocus: () => void;
   toggleSidebar: () => void;
   setCommandOpen: (open: boolean) => void;
+  openTargetDiagnostics: (target?: string, probeNode?: string | null) => void;
+  closeTargetDiagnostics: () => void;
+  openAddProfileModal: (options?: {
+    initialDeepLink?: PendingDeepLink | null;
+    initialImportPreview?: ImportPreview | null;
+  }) => void;
+  closeAddProfileModal: () => void;
   setTheme: (theme: ThemeMode) => void;
   setLanguage: (language: LanguagePreference) => void;
   pushToast: (toast: Omit<ToastItem, "id">) => void;
@@ -68,6 +88,7 @@ export interface CoreSliceState {
   mode: ProxyMode;
   desiredMode: ProxyMode;
   systemProxy: boolean;
+  desiredSystemProxy: boolean;
   tunEnabled: boolean;
   tunSupported: boolean;
   leakProtectionEnabled: boolean;
@@ -104,6 +125,12 @@ export interface CoreSliceState {
   autoSelectFastest: boolean;
   tunDnsPolicy: TunDnsPolicy;
   tunDnsNameservers: string;
+  tunStack: TunStack;
+  tunStrictRoute: boolean;
+  bypassEntries: BypassEntry[];
+  delayTestUrl: string;
+  pinnedTrayGroups: string[];
+  globalShortcuts: GlobalShortcutSettings;
   geodataStatus: GeodataStatus | null;
   geodataUpdating: boolean;
   coreUpdateStatus: CoreUpdateStatus | null;
@@ -147,6 +174,7 @@ export interface TelemetrySliceState {
   totalDownload: number;
   nodes: Record<string, ProxyNode>;
   groups: ProxyGroup[];
+  proxyProviders: ProxyProviderSummary[];
   connections: ConnectionItem[];
   rules: RuleItem[];
   logs: LogEntry[];
@@ -160,6 +188,9 @@ export interface TelemetrySliceState {
   ingestConnections: (snapshot: MihomoConnectionsSnapshot) => void;
   appendCoreLog: (line: string) => void;
   selectProxy: (groupName: string, nodeName: string) => Promise<void>;
+  unfixProxyGroup: (groupName: string) => Promise<void>;
+  updateProxyProvider: (name: string) => Promise<void>;
+  healthcheckProxyProvider: (name: string) => Promise<void>;
   testNodeDelay: (nodeName: string) => Promise<void>;
   testGroupDelay: (groupName: string, options?: { silent?: boolean }) => Promise<void>;
   runAutoDelayTest: (reason?: AutoDelayTestReason) => Promise<void>;
@@ -187,16 +218,19 @@ export interface ProfileSliceState {
     name: string,
     url?: string,
     yaml?: string,
-    headers?: Record<string, string>
+    headers?: Record<string, string>,
+    fetchMode?: ProfileFetchMode
   ) => Promise<{ ok: boolean; error?: string }>;
   cloneProfileToLocal: (id: string) => Promise<void>;
   updateProfileMeta: (
     id: string,
     name: string,
     url?: string,
-    headers?: Record<string, string>
+    headers?: Record<string, string>,
+    fetchMode?: ProfileFetchMode
   ) => Promise<{ ok: boolean; error?: string }>;
   refreshProfile: (id: string) => Promise<void>;
+  rollbackProfile: (id: string, disableAutoUpdate: boolean) => Promise<boolean>;
   reloadProfiles: () => Promise<void>;
   deleteProfile: (id: string) => Promise<void>;
   updateProfileYaml: (id: string, yaml: string) => Promise<boolean>;

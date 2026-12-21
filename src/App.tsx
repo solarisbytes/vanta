@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import { applyLanguagePreference } from "@/i18n";
 import { AppShell } from "@/components/layout/AppShell";
 import { AppErrorBoundary } from "@/components/ErrorBoundary";
+import { TargetDiagnosticsDrawer } from "@/components/diagnostics/TargetDiagnosticsDrawer";
+import { AddProfileModal } from "@/components/profiles/AddProfileModal";
 import { ToastViewport } from "@/components/ui";
 import { CommandPalette } from "@/components/ui/CommandPalette";
 import { DashboardPage } from "@/pages/Dashboard";
@@ -26,16 +28,22 @@ const SettingsPage = lazy(() =>
   import("@/pages/Settings").then((m) => ({ default: m.SettingsPage }))
 );
 import {
+  inspectImportFile,
   isTauriRuntime,
   listenAppUpdateProgress,
   listenAppUpdateStatus,
+  listenBackupFailed,
   listenConnectionsSnapshot,
   listenCoreLogs,
   listenCoreUpdateStatus,
+  listenDeepLinkImport,
+  listenFileDrop,
   listenGeodataUpdated,
   listenMihomoMemory,
   listenMihomoTraffic,
   listenOverridesUpdated,
+  listenProfileAlert,
+  listenProfileDiff,
   listenProfilesUpdated,
   listenRuntimeStatus,
   listenProfileRefreshBlocked,
@@ -43,10 +51,17 @@ import {
   listenTrayError,
   reconcileRuntime,
   syncTraySummary,
+  takePendingDeepLink,
 } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
 import { EMPTY_TRAY_SUMMARY, resolveTrayProxySummary } from "@/lib/traySummary";
 import { isMainWindowActive } from "@/lib/windowActivity";
+
+function formatRuleCountDelta(delta: number): string {
+  if (delta === 0) return "0";
+  if (delta > 0) return `+${delta}`;
+  return String(delta);
+}
 
 export default function App() {
   const { t } = useTranslation();
@@ -74,6 +89,9 @@ export default function App() {
   const applyAppUpdateProgress = useAppStore((s) => s.applyAppUpdateProgress);
   const appendCoreLog = useAppStore((s) => s.appendCoreLog);
   const coreRunning = useAppStore((s) => s.coreRunning);
+  const addProfileModal = useAppStore((s) => s.addProfileModal);
+  const openAddProfileModal = useAppStore((s) => s.openAddProfileModal);
+  const closeAddProfileModal = useAppStore((s) => s.closeAddProfileModal);
 
   // Hydrate persisted settings, profiles, overrides, and core status from Rust
   useEffect(() => {
@@ -194,7 +212,46 @@ export default function App() {
             description: t("app.tray.copiedEnvDescription"),
             variant: "success",
           });
+        } else if (action === "proxy-selected") {
+          void syncMihomoData();
         }
+      })
+    );
+
+    const checkPendingDeepLink = () => {
+      if (!isTauriRuntime()) return;
+      void takePendingDeepLink()
+        .then((item) => {
+          if (!disposed && item) {
+            openAddProfileModal({ initialDeepLink: item });
+          }
+        })
+        .catch(() => {
+          // Ignore transient deep-link pull errors.
+        });
+    };
+    // Register first, then pull once the listener is live so a link arriving
+    // during startup cannot fall between the initial take and registration.
+    track(listenDeepLinkImport(checkPendingDeepLink).finally(checkPendingDeepLink));
+
+    track(
+      listenFileDrop((paths) => {
+        const path = paths[0];
+        if (!path) return;
+        void inspectImportFile(path)
+          .then((preview) => {
+            if (!disposed && preview) {
+              openAddProfileModal({ initialImportPreview: preview });
+            }
+          })
+          .catch((err) => {
+            if (disposed) return;
+            pushToast({
+              title: t("profiles.errors.fileReadFailed"),
+              description: typeof err === "string" ? err : undefined,
+              variant: "error",
+            });
+          });
       })
     );
 
@@ -252,6 +309,46 @@ export default function App() {
       })
     );
 
+    track(
+      listenProfileAlert((alert) => {
+        pushToast({
+          title: alert.title,
+          description: alert.body,
+          variant: "warning",
+        });
+      })
+    );
+
+    track(
+      listenBackupFailed((message) => {
+        pushToast({
+          title: t("settings.backup.toast.backupFailed"),
+          description: message,
+          variant: "warning",
+        });
+      })
+    );
+
+    track(
+      listenProfileDiff((diff) => {
+        const deltaText = formatRuleCountDelta(diff.ruleCountDelta);
+        const summary = t("store.profileDiff.summary", {
+          addedNodes: diff.addedNodes.length,
+          removedNodes: diff.removedNodes.length,
+          addedGroups: diff.addedGroups.length,
+          removedGroups: diff.removedGroups.length,
+          ruleDelta: deltaText,
+        });
+        pushToast({
+          title: diff.nodeDropWarning
+            ? t("store.profileDiff.dropWarningTitle", { name: diff.profileName })
+            : t("store.profileDiff.title", { name: diff.profileName }),
+          description: summary,
+          variant: diff.nodeDropWarning ? "warning" : "default",
+        });
+      })
+    );
+
     return () => {
       disposed = true;
       cleanups.forEach((fn) => fn());
@@ -269,6 +366,8 @@ export default function App() {
     applyAppUpdateProgress,
     appendCoreLog,
     reloadProfiles,
+    syncMihomoData,
+    openAddProfileModal,
     t,
   ]);
 
@@ -352,6 +451,13 @@ export default function App() {
         </AppErrorBoundary>
       </AppShell>
       <CommandPalette />
+      <TargetDiagnosticsDrawer />
+      <AddProfileModal
+        open={addProfileModal.open}
+        initialDeepLink={addProfileModal.initialDeepLink}
+        initialImportPreview={addProfileModal.initialImportPreview}
+        onClose={closeAddProfileModal}
+      />
       <ToastViewport />
     </>
   );

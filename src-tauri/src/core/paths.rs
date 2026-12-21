@@ -17,6 +17,7 @@ pub struct AppPaths {
     pub backup_file: PathBuf,
     pub restore_journal_file: PathBuf,
     pub local_backup_dir: PathBuf,
+    pub alert_state_file: PathBuf,
 }
 
 impl AppPaths {
@@ -38,6 +39,7 @@ impl AppPaths {
             backup_file: app_data_dir.join("backup.json"),
             restore_journal_file: app_data_dir.join("restore-journal.json"),
             local_backup_dir: app_data_dir.join("backup-local"),
+            alert_state_file: app_data_dir.join("alert-state.json"),
             profiles_dir,
             root: app_data_dir,
         })
@@ -45,6 +47,14 @@ impl AppPaths {
 
     pub fn profile_yaml(&self, id: &str) -> PathBuf {
         self.profiles_dir.join(format!("{id}.yaml"))
+    }
+
+    pub fn profile_yaml_backup(&self, id: &str) -> PathBuf {
+        self.profiles_dir.join(format!("{id}.yaml.bak"))
+    }
+
+    pub fn profile_yaml_backup_meta(&self, id: &str) -> PathBuf {
+        self.profiles_dir.join(format!("{id}.yaml.bak.meta.json"))
     }
 
     pub fn profile_overrides(&self, id: &str) -> PathBuf {

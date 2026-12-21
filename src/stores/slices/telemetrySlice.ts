@@ -7,11 +7,15 @@ import {
   closeAllMihomoConnections,
   closeMihomoConnection,
   getMihomoProxies,
+  getMihomoProxyProviders,
   getMihomoRules,
+  healthcheckMihomoProxyProvider,
   isTauriRuntime,
   selectMihomoProxy,
   testMihomoGroupDelay,
   testMihomoNodeDelay,
+  unfixMihomoProxyGroup,
+  updateMihomoProxyProvider,
 } from "@/services/tauri";
 import type { ConnectionItem, LogEntry } from "@/types/vanta";
 import type { AppState, TelemetrySliceState } from "../appState";
@@ -71,6 +75,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
         totalDownload: 3.62 * 1024 * 1024 * 1024,
         nodes: INITIAL_NODES,
         groups: INITIAL_GROUPS,
+        proxyProviders: [],
         connections: INITIAL_CONNECTIONS,
         rules: INITIAL_RULES,
         logs: INITIAL_LOGS,
@@ -89,6 +94,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
         totalDownload: 0,
         nodes: {},
         groups: [],
+        proxyProviders: [],
         connections: [],
         rules: [],
         logs: [],
@@ -102,10 +108,15 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     const seq = ++syncMihomoSeq;
 
     const attempt = async () => {
-      const [proxies, rules] = await Promise.all([getMihomoProxies(), getMihomoRules()]);
+      const [proxies, rules, proxyProviders] = await Promise.all([
+        getMihomoProxies(),
+        getMihomoRules(),
+        getMihomoProxyProviders().catch(() => null),
+      ]);
       if (seq !== syncMihomoSeq || !get().coreRunning) return;
       if (proxies) set({ groups: proxies.groups, nodes: proxies.nodes });
       if (rules) set({ rules });
+      if (proxyProviders) set({ proxyProviders });
     };
 
     try {
@@ -198,6 +209,51 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
       description: `${groupName} → ${nodeName}`,
       variant: "success",
     });
+  },
+  unfixProxyGroup: async (groupName) => {
+    if (isTauriRuntime() && !get().coreRunning) return;
+    try {
+      await unfixMihomoProxyGroup(groupName);
+      set((s) => ({
+        groups: s.groups.map((g) => (g.name === groupName ? { ...g, fixed: null } : g)),
+      }));
+      void get().syncMihomoData();
+      get().pushToast({
+        title: i18n.t("store.telemetry.groupUnfixed"),
+        description: groupName,
+        variant: "success",
+      });
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.telemetry.groupUnfixFailed"), err);
+    }
+  },
+  updateProxyProvider: async (name) => {
+    if (isTauriRuntime() && !get().coreRunning) return;
+    try {
+      await updateMihomoProxyProvider(name);
+      void get().syncMihomoData();
+      get().pushToast({
+        title: i18n.t("store.telemetry.proxyProviderUpdated"),
+        description: name,
+        variant: "success",
+      });
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.telemetry.proxyProviderUpdateFailed"), err);
+    }
+  },
+  healthcheckProxyProvider: async (name) => {
+    if (isTauriRuntime() && !get().coreRunning) return;
+    try {
+      await healthcheckMihomoProxyProvider(name);
+      void get().syncMihomoData();
+      get().pushToast({
+        title: i18n.t("store.telemetry.proxyProviderChecked"),
+        description: name,
+        variant: "success",
+      });
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("store.telemetry.proxyProviderCheckFailed"), err);
+    }
   },
   testNodeDelay: async (nodeName) => {
     set((s) => {

@@ -8,12 +8,13 @@ import {
   Modal,
   ModalFooter,
   ModalHeader,
+  SegmentedControl,
   Textarea,
 } from "@/components/ui";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
-import { formatHeaderLines, parseHeaderLines } from "@/lib/profileHeaders";
+import { mergeUserAgentHeader, splitUserAgentHeader } from "@/lib/profileHeaders";
 import { useAppStore } from "@/stores/useAppStore";
-import type { ProfileMeta } from "@/types/vanta";
+import type { ProfileFetchMode, ProfileMeta } from "@/types/vanta";
 
 export function ProfileMetaModal({
   profile,
@@ -26,6 +27,8 @@ export function ProfileMetaModal({
   const updateProfileMeta = useAppStore((s) => s.updateProfileMeta);
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
+  const [fetchMode, setFetchMode] = useState<ProfileFetchMode>("auto");
+  const [userAgent, setUserAgent] = useState("");
   const [headersText, setHeadersText] = useState("");
   const { pending: saving, run } = useAsyncAction();
   const [error, setError] = useState<string | null>(null);
@@ -34,7 +37,10 @@ export function ProfileMetaModal({
     if (!profile) return;
     setName(profile.name);
     setUrl(profile.url ?? "");
-    setHeadersText(formatHeaderLines(profile.headers));
+    setFetchMode(profile.fetchMode ?? "auto");
+    const split = splitUserAgentHeader(profile.headers);
+    setUserAgent(split.userAgent);
+    setHeadersText(split.otherHeadersText);
     setError(null);
   }, [profile]);
 
@@ -54,7 +60,8 @@ export function ProfileMetaModal({
         profile.id,
         name,
         isRemote ? url : undefined,
-        isRemote ? parseHeaderLines(headersText) : undefined
+        isRemote ? mergeUserAgentHeader(headersText, userAgent) : undefined,
+        isRemote ? fetchMode : undefined
       );
       if (result.ok) {
         onClose();
@@ -93,6 +100,31 @@ export function ProfileMetaModal({
                 disabled={saving}
                 onChange={(e) => setUrl(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleSave()}
+                size="lg"
+                mono
+              />
+            </FormField>
+            <FormField label={t("profiles.fields.fetchMode")}>
+              <SegmentedControl<ProfileFetchMode>
+                value={fetchMode}
+                disabled={saving}
+                ariaLabel={t("profiles.fields.fetchModeAria")}
+                options={[
+                  { id: "auto", label: t("profiles.fields.fetchModes.auto") },
+                  { id: "proxy", label: t("profiles.fields.fetchModes.proxy") },
+                  { id: "direct", label: t("profiles.fields.fetchModes.direct") },
+                ]}
+                onChange={setFetchMode}
+              />
+            </FormField>
+            <FormField label={t("profiles.fields.userAgent")} htmlFor="profile-meta-ua">
+              <Input
+                id="profile-meta-ua"
+                value={userAgent}
+                disabled={saving}
+                onChange={(e) => setUserAgent(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && handleSave()}
+                placeholder={t("profiles.fields.userAgentPlaceholder")}
                 size="lg"
                 mono
               />

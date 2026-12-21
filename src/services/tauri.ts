@@ -5,10 +5,19 @@ import type {
   AppUpdateProgress,
   AppUpdateStatus,
   CoreUpdateStatus,
+  DnsQueryResponse,
   EffectiveConfigPreview,
+  DiagnosticEgressIpStage,
   GeodataStatus,
+  GlobalShortcutActionStatus,
+  ImportPreview,
+  LanAddress,
   LeakCheckReport,
   LeakProtectionStatus,
+  NetworkDiagnosticsReport,
+  PendingDeepLink,
+  ProfileAlertEvent,
+  ProfileDiffSummary,
   ProtectionOverview,
   LogExport,
   MihomoConnectionsSnapshot,
@@ -17,10 +26,12 @@ import type {
   PolicyWorkspace,
   ComposeDiagnostics,
   ProfileComposition,
+  ProfileFetchMode,
   ProfileMeta,
   ProxyGroup,
   ProxyMode,
   ProxyNode,
+  ProxyProviderSummary,
   RemoteSnapshotInfo,
   RestorePreview,
   RestoreResult,
@@ -31,6 +42,7 @@ import type {
   RuleTestResult,
   RuleVerifyReport,
   RuleWorkspace,
+  RunningAppInfo,
   TargetRef,
   MihomoTrafficRate,
   MihomoMemoryUsage,
@@ -51,6 +63,12 @@ import type {
   GDriveAuthResult,
 } from "@/types/vanta";
 import { localDateKey, parseLocalDateKey } from "@/lib/date";
+import {
+  CLASH_LINK_RE,
+  REMOTE_URL_RE,
+  decodeBase64Lines,
+  summarizeNodeLines,
+} from "@/lib/importPreview";
 import type { TrayProxySummary } from "@/lib/traySummary";
 
 export function isTauriRuntime(): boolean {
@@ -160,6 +178,19 @@ export async function getGeodataStatus(): Promise<GeodataStatus | null> {
 export async function updateGeodata(): Promise<GeodataStatus | null> {
   if (!isTauriRuntime()) return import.meta.env.DEV ? demoGeodataStatus() : null;
   return invokeCmd<GeodataStatus>("update_geodata");
+}
+
+export async function importLocalGeodata(
+  fileName: string,
+  sourcePath: string
+): Promise<GeodataStatus | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<GeodataStatus>("import_local_geodata", { fileName, sourcePath });
+}
+
+export async function getGlobalShortcutStatus(): Promise<GlobalShortcutActionStatus[]> {
+  if (!isTauriRuntime()) return [];
+  return invokeCmd<GlobalShortcutActionStatus[]>("get_global_shortcut_status");
 }
 
 function demoLeakCheckReport(): LeakCheckReport {
@@ -328,16 +359,113 @@ export async function listProfiles(): Promise<ProfileMeta[] | null> {
   return rows.map((row) => withYamlPreview(row));
 }
 
+export async function inspectImportInput(text: string): Promise<ImportPreview | null> {
+  if (!isTauriRuntime()) {
+    const trimmed = text.trim();
+    const invalid = (error: string): ImportPreview => ({
+      kind: "invalid",
+      nodeCount: 0,
+      groupCount: 0,
+      ruleCount: 0,
+      protocolCounts: {},
+      error,
+    });
+    const redact = (raw: string): string | null => {
+      try {
+        return new URL(raw).origin;
+      } catch {
+        return null;
+      }
+    };
+    if (!trimmed) return invalid("Import input cannot be empty");
+    if (CLASH_LINK_RE.test(trimmed)) {
+      try {
+        const parsed = new URL(trimmed);
+        const target = parsed.searchParams.get("url");
+        const sourceLabel = target ? redact(target) : null;
+        if (target && REMOTE_URL_RE.test(target) && sourceLabel) {
+          return {
+            kind: "remoteUrl",
+            remoteUrl: target,
+            suggestedName: parsed.searchParams.get("name")?.trim() || undefined,
+            sourceLabel,
+            nodeCount: 0,
+            groupCount: 0,
+            ruleCount: 0,
+            protocolCounts: {},
+          };
+        }
+      } catch {
+        // fall through to invalid
+      }
+      return invalid("Invalid clash:// deep link");
+    }
+    if (REMOTE_URL_RE.test(trimmed)) {
+      const sourceLabel = redact(trimmed);
+      if (!sourceLabel) return invalid("Invalid profile URL");
+      return {
+        kind: "remoteUrl",
+        remoteUrl: trimmed,
+        sourceLabel,
+        nodeCount: 0,
+        groupCount: 0,
+        ruleCount: 0,
+        protocolCounts: {},
+      };
+    }
+    const nodeList = (lines: string[]): ImportPreview | null => {
+      const summary = summarizeNodeLines(lines);
+      if (!summary) return null;
+      return {
+        kind: "nodeList",
+        nodeCount: summary.nodeCount,
+        groupCount: 0,
+        ruleCount: 0,
+        protocolCounts: summary.protocolCounts,
+      };
+    };
+    const base64NodeList = nodeList(decodeBase64Lines(trimmed));
+    if (base64NodeList) return base64NodeList;
+    const rawLines = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const rawNodeList = nodeList(rawLines);
+    if (rawNodeList) return rawNodeList;
+    return {
+      kind: "clashYaml",
+      yamlContent: text,
+      nodeCount: 0,
+      groupCount: 0,
+      ruleCount: 0,
+      protocolCounts: {},
+    };
+  }
+  return invokeCmd<ImportPreview>("inspect_import_input", { text });
+}
+
+export async function inspectImportFile(path: string): Promise<ImportPreview | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<ImportPreview>("inspect_import_file", { path });
+}
+
+export async function takePendingDeepLink(): Promise<PendingDeepLink | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<PendingDeepLink | null>("take_pending_deep_link");
+}
+
 export async function importProfileUrl(
   url: string,
   name?: string,
-  headers?: Record<string, string>
+  headers?: Record<string, string>,
+  fetchMode?: ProfileFetchMode
 ): Promise<ProfileMeta | null> {
   if (!isTauriRuntime()) return null;
   const row = await invokeCmd<RawProfileMeta>("import_profile_url", {
     url,
     name: name ?? null,
     headers: headers ?? null,
+    fetchMode: fetchMode ?? null,
   });
   return withYamlPreview(row);
 }
@@ -351,10 +479,41 @@ export async function importProfileLocal(name: string, yaml: string): Promise<Pr
   return withYamlPreview(row, yaml);
 }
 
+export async function importNodesAsProfile(
+  name: string,
+  input?: string,
+  importToken?: string
+): Promise<ProfileMeta | null> {
+  if (!isTauriRuntime()) return null;
+  const row = await invokeCmd<RawProfileMeta>("import_nodes_as_profile", {
+    name,
+    input: input && input.length > 0 ? input : null,
+    importToken: importToken && importToken.length > 0 ? importToken : null,
+  });
+  return withYamlPreview(row);
+}
+
 export async function refreshProfile(id: string): Promise<ProfileMeta | null> {
   if (!isTauriRuntime()) return null;
   const row = await invokeCmd<RawProfileMeta>("refresh_profile", { id });
   return withYamlPreview(row);
+}
+
+export async function rollbackProfileToPrevious(
+  id: string,
+  disableAutoUpdate = false
+): Promise<ProfileMeta | null> {
+  if (!isTauriRuntime()) return null;
+  const row = await invokeCmd<RawProfileMeta>("rollback_profile_to_previous", {
+    id,
+    disableAutoUpdate,
+  });
+  return withYamlPreview(row);
+}
+
+export async function listLanAddresses(): Promise<LanAddress[]> {
+  if (!isTauriRuntime()) return [];
+  return invokeCmd<LanAddress[]>("list_lan_addresses");
 }
 
 export async function activateProfile(id: string): Promise<RuntimeStatus | null> {
@@ -406,7 +565,8 @@ export async function updateProfileMeta(
   id: string,
   name: string,
   url?: string,
-  headers?: Record<string, string>
+  headers?: Record<string, string>,
+  fetchMode?: ProfileFetchMode
 ): Promise<ProfileMeta | null> {
   if (!isTauriRuntime()) return null;
   const row = await invokeCmd<RawProfileMeta>("update_profile_meta", {
@@ -414,6 +574,7 @@ export async function updateProfileMeta(
     name,
     url: url ?? null,
     headers: headers ?? null,
+    fetchMode: fetchMode ?? null,
   });
   return withYamlPreview(row);
 }
@@ -607,6 +768,16 @@ function demoTrafficStats(days: number): TrafficStats {
       ["DIRECT", 0.13],
       ["Node C · Los Angeles", 0.09],
     ]),
+    rule: dimensionRows([
+      ["DOMAIN-SUFFIX,example.com", 0.44],
+      ["DOMAIN-SUFFIX,example.net", 0.21],
+      ["MATCH", 0.25],
+    ]),
+    process: dimensionRows([
+      ["Google Chrome", 0.52],
+      ["Terminal", 0.19],
+      ["curl", 0.09],
+    ]),
   };
 }
 
@@ -658,9 +829,16 @@ export async function getTrafficStats(days = 30): Promise<TrafficStats> {
   if (!isTauriRuntime()) {
     return import.meta.env.DEV
       ? demoTrafficStats(days)
-      : { days: [], host: [], egress: [], totalUpload: 0, totalDownload: 0 };
+      : { days: [], host: [], egress: [], rule: [], process: [], totalUpload: 0, totalDownload: 0 };
   }
   return invokeCmd<TrafficStats>("get_traffic_stats", { days });
+}
+
+export async function listRunningApps(): Promise<RunningAppInfo[]> {
+  if (!isTauriRuntime()) {
+    return [];
+  }
+  return invokeCmd<RunningAppInfo[]>("list_running_apps");
 }
 
 export async function getTrafficQuarters(day?: string): Promise<TrafficQuarters> {
@@ -711,6 +889,74 @@ export async function getMihomoRules(): Promise<RuleItem[] | null> {
 export async function getMihomoRuleProviders(): Promise<RuleProviderSummary[] | null> {
   if (!isTauriRuntime()) return null;
   return invokeCmd<RuleProviderSummary[]>("get_mihomo_rule_providers");
+}
+
+export async function getMihomoProxyProviders(): Promise<ProxyProviderSummary[] | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<ProxyProviderSummary[]>("get_mihomo_proxy_providers");
+}
+
+export async function updateMihomoProxyProvider(name: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeCmd<void>("update_mihomo_proxy_provider", { name });
+}
+
+export async function healthcheckMihomoProxyProvider(name: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeCmd<void>("healthcheck_mihomo_proxy_provider", { name });
+}
+
+export async function updateMihomoRuleProvider(name: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeCmd<void>("update_mihomo_rule_provider", { name });
+}
+
+export async function unfixMihomoProxyGroup(groupName: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeCmd<void>("unfix_mihomo_proxy_group", { groupName });
+}
+
+export async function flushMihomoFakeipCache(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeCmd<void>("flush_mihomo_fakeip_cache");
+}
+
+export async function queryMihomoDns(
+  name: string,
+  recordType = "A"
+): Promise<DnsQueryResponse | null> {
+  if (!isTauriRuntime()) {
+    return import.meta.env.DEV
+      ? {
+          name,
+          recordType,
+          status: 0,
+          isFakeIp: false,
+          answers: [{ name, type: 1, ttl: 60, data: "1.1.1.1" }],
+        }
+      : null;
+  }
+  return invokeCmd<DnsQueryResponse>("query_mihomo_dns", { name, recordType });
+}
+
+export async function runNetworkDiagnostics(params: {
+  target: string;
+  probeNode?: string | null;
+  skipDns?: boolean;
+  skipRules?: boolean;
+}): Promise<NetworkDiagnosticsReport | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<NetworkDiagnosticsReport>("run_network_diagnostics", {
+    target: params.target,
+    probeNode: params.probeNode ?? null,
+    skipDns: params.skipDns ?? false,
+    skipRules: params.skipRules ?? false,
+  });
+}
+
+export async function runEgressDiagnostics(): Promise<DiagnosticEgressIpStage | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<DiagnosticEgressIpStage>("run_egress_diagnostics");
 }
 
 export async function selectMihomoProxy(groupName: string, nodeName: string): Promise<void> {
@@ -772,10 +1018,14 @@ export async function signInGoogleDrive(
   });
 }
 
-export async function backupNow(channelId?: string): Promise<BackupResult | null> {
+export async function backupNow(
+  channelId?: string,
+  passphrase?: string
+): Promise<BackupResult | null> {
   if (!isTauriRuntime()) return null;
   return invokeCmd<BackupResult>("backup_now", {
     channelId: channelId && channelId.length > 0 ? channelId : null,
+    passphrase: passphrase && passphrase.length > 0 ? passphrase : null,
   });
 }
 
@@ -787,26 +1037,30 @@ export async function listBackupSnapshots(channelId: string): Promise<RemoteSnap
 export async function previewBackupRestore(
   channelId: string,
   fileName: string,
-  overwriteExisting: boolean
+  overwriteExisting: boolean,
+  passphrase?: string
 ): Promise<RestorePreview | null> {
   if (!isTauriRuntime()) return null;
   return invokeCmd<RestorePreview>("backup_preview_restore", {
     channelId,
     fileName,
     overwriteExisting,
+    passphrase: passphrase && passphrase.length > 0 ? passphrase : null,
   });
 }
 
 export async function restoreBackupSnapshot(
   channelId: string,
   fileName: string,
-  overwriteExisting: boolean
+  overwriteExisting: boolean,
+  passphrase?: string
 ): Promise<RestoreResult | null> {
   if (!isTauriRuntime()) return null;
   return invokeCmd<RestoreResult>("backup_restore", {
     channelId,
     fileName,
     overwriteExisting,
+    passphrase: passphrase && passphrase.length > 0 ? passphrase : null,
   });
 }
 
@@ -821,6 +1075,10 @@ async function listenEvent<T>(
 
 export function listenBackupStatus(handler: (config: BackupConfig) => void): Promise<() => void> {
   return listenEvent("backup-status-changed", handler);
+}
+
+export function listenBackupFailed(handler: (message: string) => void): Promise<() => void> {
+  return listenEvent("backup-failed", handler);
 }
 
 export function listenTrayActions(handler: (action: string) => void): Promise<() => void> {
@@ -861,10 +1119,37 @@ export function listenProfilesUpdated(handler: () => void): Promise<() => void> 
   return listenEvent("profiles-updated", () => handler());
 }
 
+export function listenDeepLinkImport(handler: () => void): Promise<() => void> {
+  return listenEvent("deep-link-import", () => handler());
+}
+
+/** Subscribe to native file drops; the handler receives dropped filesystem paths. */
+export async function listenFileDrop(handler: (paths: string[]) => void): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  return getCurrentWebview().onDragDropEvent((event) => {
+    if (event.payload.type === "drop" && event.payload.paths.length > 0) {
+      handler(event.payload.paths);
+    }
+  });
+}
+
 export function listenProfileRefreshBlocked(
   handler: (message: string) => void
 ): Promise<() => void> {
   return listenEvent("profile-refresh-blocked", handler);
+}
+
+export function listenProfileAlert(
+  handler: (alert: ProfileAlertEvent) => void
+): Promise<() => void> {
+  return listenEvent("profile-alert", handler);
+}
+
+export function listenProfileDiff(
+  handler: (diff: ProfileDiffSummary) => void
+): Promise<() => void> {
+  return listenEvent("profile-diff", handler);
 }
 
 export function listenGeodataUpdated(

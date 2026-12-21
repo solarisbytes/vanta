@@ -86,6 +86,12 @@ mod tests {
         object.remove("traySpeed");
         object.remove("findProcessMode");
         object.remove("coreLogLevel");
+        object.remove("tunStack");
+        object.remove("tunStrictRoute");
+        object.remove("bypassEntries");
+        object.remove("delayTestUrl");
+        object.remove("pinnedTrayGroups");
+        object.remove("globalShortcuts");
 
         let parsed: AppSettings = serde_json::from_value(value).expect("deserialize settings");
         assert!(parsed.app_auto_check);
@@ -96,6 +102,116 @@ mod tests {
         assert_eq!(parsed.find_process_mode, "strict");
         assert_eq!(parsed.core_log_level, "warning");
         assert_eq!(parsed.auto_test_interval_min, 60);
+        assert_eq!(parsed.tun_stack, "mixed");
+        assert!(parsed.tun_strict_route);
+        assert!(parsed.bypass_entries.is_empty());
+        assert_eq!(parsed.delay_test_url, super::DEFAULT_DELAY_TEST_URL);
+        assert!(parsed.pinned_tray_groups.is_empty());
+    }
+
+    #[test]
+    fn settings_validate_and_sanitize_p0_fields() {
+        use super::{normalize_and_validate_bypass_entry, BypassEntry, SettingsPatch};
+
+        assert!(SettingsPatch {
+            tun_stack: Some("gvisor".into()),
+            ..SettingsPatch::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(SettingsPatch {
+            tun_stack: Some("invalid".into()),
+            ..SettingsPatch::default()
+        }
+        .validate()
+        .is_err());
+
+        assert_eq!(
+            normalize_and_validate_bypass_entry(&BypassEntry::Cidr("100.64.0.1/10".into()))
+                .unwrap(),
+            BypassEntry::Cidr("100.64.0.0/10".into())
+        );
+        assert_eq!(
+            normalize_and_validate_bypass_entry(&BypassEntry::Cidr("fd7a:115c:a1e0::1/48".into()))
+                .unwrap(),
+            BypassEntry::Cidr("fd7a:115c:a1e0::/48".into())
+        );
+        assert!(
+            normalize_and_validate_bypass_entry(&BypassEntry::Cidr("10.0.0.0/33".into())).is_err()
+        );
+        assert!(
+            normalize_and_validate_bypass_entry(&BypassEntry::Cidr("0.0.0.0/0".into())).is_err()
+        );
+        assert!(normalize_and_validate_bypass_entry(&BypassEntry::Cidr("::/0".into())).is_err());
+        assert_eq!(
+            normalize_and_validate_bypass_entry(&BypassEntry::DomainSuffix("+.TS.Net".into()))
+                .unwrap(),
+            BypassEntry::DomainSuffix("ts.net".into())
+        );
+        assert!(
+            normalize_and_validate_bypass_entry(&BypassEntry::DomainSuffix("192.168.1.1".into()))
+                .is_err()
+        );
+        assert!(
+            normalize_and_validate_bypass_entry(&BypassEntry::DomainSuffix("bad domain".into()))
+                .is_err()
+        );
+
+        let merged_bypass = super::effective_system_proxy_bypass(&AppSettings {
+            bypass_list: "127.0.0.1, *.local, 192.168.0.0/16".into(),
+            bypass_entries: vec![
+                BypassEntry::Cidr("192.168.0.0/16".into()),
+                BypassEntry::Cidr("100.64.0.1/10".into()),
+                BypassEntry::Cidr("fd7a:115c:a1e0::/48".into()),
+                BypassEntry::DomainSuffix("local".into()),
+                BypassEntry::DomainSuffix("ts.net".into()),
+            ],
+            ..AppSettings::default()
+        });
+        assert_eq!(
+            merged_bypass,
+            "127.0.0.1, *.local, 192.168.0.0/16, 100.64.0.0/10, fd7a:115c:a1e0::/48, *.ts.net"
+        );
+
+        assert!(SettingsPatch {
+            delay_test_url: Some("http://example.com/204".into()),
+            ..SettingsPatch::default()
+        }
+        .validate()
+        .is_err());
+        assert!(SettingsPatch {
+            pinned_tray_groups: Some(vec!["A".into(), "B".into(), "C".into(), "D".into()]),
+            ..SettingsPatch::default()
+        }
+        .validate()
+        .is_err());
+
+        let corrupt = AppSettings {
+            tun_stack: "bogus".into(),
+            delay_test_url: "not-https".into(),
+            bypass_entries: vec![
+                BypassEntry::DomainSuffix("+.Ts.Net".into()),
+                BypassEntry::DomainSuffix("ts.net".into()),
+                BypassEntry::Cidr("invalid".into()),
+            ],
+            pinned_tray_groups: vec![
+                "PROXY".into(),
+                " ".into(),
+                "PROXY".into(),
+                "G2".into(),
+                "G3".into(),
+                "G4".into(),
+            ],
+            ..AppSettings::default()
+        }
+        .sanitized();
+        assert_eq!(corrupt.tun_stack, "mixed");
+        assert_eq!(corrupt.delay_test_url, super::DEFAULT_DELAY_TEST_URL);
+        assert_eq!(
+            corrupt.bypass_entries,
+            vec![BypassEntry::DomainSuffix("ts.net".into())]
+        );
+        assert_eq!(corrupt.pinned_tray_groups, vec!["PROXY", "G2", "G3"]);
     }
 
     #[test]

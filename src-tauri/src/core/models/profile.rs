@@ -1,3 +1,4 @@
+use super::policy::{GroupTargetRef, LocalizedDiagnostic};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -13,6 +14,8 @@ pub enum CompositionSourceMode {
 pub struct CompositionSource {
     pub profile_id: String,
     pub mode: CompositionSourceMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialer_proxy: Option<GroupTargetRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -77,6 +80,60 @@ pub struct ComposeDiagnostics {
     /// Groups that exist only because the composer synthesized them.
     #[serde(default)]
     pub synthetic_groups: Vec<SyntheticGroup>,
+    /// Non-blocking warnings produced while compiling source-level directives (e.g. `dialer-proxy`).
+    #[serde(default)]
+    pub warnings: Vec<LocalizedDiagnostic>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ProfileFetchMode {
+    Direct,
+    Proxy,
+    #[default]
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ImportKind {
+    RemoteUrl,
+    ClashYaml,
+    NodeList,
+    Invalid,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreview {
+    pub kind: ImportKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yaml_content: Option<String>,
+    /// Opaque one-shot token referencing raw node-list input kept in Rust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_token: Option<String>,
+    pub node_count: usize,
+    pub group_count: usize,
+    pub rule_count: usize,
+    #[serde(default)]
+    pub protocol_counts: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingDeepLink {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub source_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +145,9 @@ pub struct ProfileMeta {
     /// Optional custom HTTP headers for remote profile requests.
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// Network fetch strategy for remote profiles (`direct` / `proxy` / `auto`).
+    #[serde(default)]
+    pub fetch_mode: ProfileFetchMode,
     #[serde(rename = "type")]
     pub profile_type: String, // "remote" | "local"
     pub updated_at: i64, // epoch ms
@@ -96,6 +156,34 @@ pub struct ProfileMeta {
     pub expire_at: Option<i64>, // epoch ms
     pub node_count: usize,
     pub rule_count: usize,
+    /// Runtime-derived indicator for `<id>.yaml.bak` existence (enables one-click rollback).
+    #[serde(default)]
+    pub has_previous_version: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileDiffSummary {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub added_nodes: Vec<String>,
+    pub removed_nodes: Vec<String>,
+    pub added_groups: Vec<String>,
+    pub removed_groups: Vec<String>,
+    pub previous_node_count: usize,
+    pub current_node_count: usize,
+    pub rule_count_delta: i64,
+    pub node_drop_warning: bool,
+}
+
+impl ProfileDiffSummary {
+    pub fn has_changes(&self) -> bool {
+        !self.added_nodes.is_empty()
+            || !self.removed_nodes.is_empty()
+            || !self.added_groups.is_empty()
+            || !self.removed_groups.is_empty()
+            || self.rule_count_delta != 0
+    }
 }
 
 /// A group that exists only because the composer synthesized it.

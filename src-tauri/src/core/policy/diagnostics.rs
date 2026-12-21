@@ -27,6 +27,9 @@ pub const RULE_CONDITION_INVALID: &str = "rule-condition-invalid";
 pub const RULE_MATCH_NOT_LAST: &str = "rule-match-not-last";
 pub const POLICY_UNUSED: &str = "policy-unused";
 pub const POLICY_DISABLED_REFERENCED: &str = "policy-disabled-referenced";
+pub const SOURCE_DIALER_PROXY_MISSING: &str = "source-dialer-proxy-missing";
+pub const SOURCE_DIALER_PROXY_OVERWRITTEN: &str = "source-dialer-proxy-overwritten";
+pub const SOURCE_DIALER_PROXY_CYCLE: &str = "source-dialer-proxy-cycle";
 
 // ---------- Migration Diagnostic Codes (§八.1) ----------
 pub const MIGRATION_REGEX_FALLBACK: &str = "migration-regex-fallback";
@@ -49,6 +52,13 @@ pub fn rule_owner(id: &str) -> DiagnosticOwner {
     DiagnosticOwner {
         kind: "rule".to_string(),
         id: id.to_string(),
+    }
+}
+
+pub fn source_owner(profile_id: &str) -> DiagnosticOwner {
+    DiagnosticOwner {
+        kind: "source".to_string(),
+        id: profile_id.to_string(),
     }
 }
 
@@ -200,6 +210,21 @@ pub fn format_diagnostic_message(diag: &Diagnostic) -> String {
                 name = param(diag, "name")
             )
         }
+        SOURCE_DIALER_PROXY_MISSING => t!(
+            "policy.diagnostics.sourceDialerProxyMissing",
+            source = param(diag, "source"),
+            target = param(diag, "target")
+        ),
+        SOURCE_DIALER_PROXY_OVERWRITTEN => t!(
+            "policy.diagnostics.sourceDialerProxyOverwritten",
+            source = param(diag, "source"),
+            count = param(diag, "count"),
+            target = param(diag, "target")
+        ),
+        SOURCE_DIALER_PROXY_CYCLE => t!(
+            "policy.diagnostics.sourceDialerProxyCycle",
+            cycle = param(diag, "cycle")
+        ),
         // Migration diagnostics
         MIGRATION_REGEX_FALLBACK => t!(
             "policy.diagnostics.policyRegexPreserved",

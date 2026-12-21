@@ -1,10 +1,22 @@
 import { useState } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuleDraftInput, RulePreflight } from "@/lib/ruleMatching";
 import type { Policy, PolicyTopology, TargetRef } from "@/types/vanta";
 import { AddRuleDialog, type AddRuleInitialRule, type AddRuleInitialValues } from "./AddRuleDialog";
+
+const { listRunningApps } = vi.hoisted(() => ({ listRunningApps: vi.fn() }));
+
+vi.mock("@/services/tauri", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/tauri")>();
+  return { ...actual, listRunningApps };
+});
+
+beforeEach(() => {
+  listRunningApps.mockReset();
+  listRunningApps.mockResolvedValue([]);
+});
 
 const defaultTopology: PolicyTopology = {
   mainGroup: "PROXY",
@@ -343,5 +355,42 @@ describe("AddRuleDialog", () => {
   it("hides the close-existing option when not offered", () => {
     render(<Harness onAdd={vi.fn()} />);
     expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("warns and links to settings when process detection is off for process rules", async () => {
+    const user = userEvent.setup();
+    const { useAppStore } = await import("@/stores/useAppStore");
+    const openSettingsSection = vi.fn();
+    useAppStore.setState({ findProcessMode: "off", openSettingsSection });
+
+    render(<Harness onAdd={vi.fn()} initialValues={{ type: "PROCESS-NAME", payload: "" }} />);
+
+    expect(screen.getByText(/进程识别当前已关闭/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "前往开启" }));
+    expect(openSettingsSection).toHaveBeenCalledWith("find-process-mode");
+
+    useAppStore.setState({ findProcessMode: "strict" });
+  });
+
+  it("only offers apps with a verified path for PROCESS-PATH rules", async () => {
+    const user = userEvent.setup();
+    const { useAppStore } = await import("@/stores/useAppStore");
+    useAppStore.setState({ findProcessMode: "strict" });
+    listRunningApps.mockResolvedValue([
+      { processName: "PathlessApp", connectionCount: 3 },
+      { processName: "PathedApp", processPath: "/usr/bin/pathed", connectionCount: 1 },
+    ]);
+
+    render(
+      <Harness
+        onAdd={vi.fn()}
+        initialValues={{ type: "PROCESS-PATH", payload: "", target: "PROXY" }}
+      />
+    );
+
+    const pathed = await screen.findByRole("button", { name: /PathedApp/ });
+    expect(screen.queryByText("PathlessApp")).toBeNull();
+    await user.click(pathed);
+    expect((screen.getByLabelText("匹配内容") as HTMLInputElement).value).toBe("/usr/bin/pathed");
   });
 });

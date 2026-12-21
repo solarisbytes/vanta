@@ -7,6 +7,7 @@ import {
   EmptyState,
   FormField,
   InlineAlert,
+  Input,
   ListGroup,
   ListRow,
   Select,
@@ -48,16 +49,19 @@ export function BackupRestoreTab({
     snapshotsError,
     selectedFile,
     overwriteExisting,
+    passphrase,
     preview,
     previewLoading,
     appliedCount,
     skippedCount,
+    setPassphrase,
     setConfirmRestoreOpen,
     loadSnapshots,
     selectFile,
     chooseOverwrite,
     handlePreview,
   } = restore;
+  const selectedSnapshot = snapshots?.find((item) => item.fileName === selectedFile) ?? null;
 
   // Preview results render below the trigger, which can sit below the drawer
   // fold: bring them into view so the click always has visible feedback.
@@ -150,6 +154,11 @@ export function BackupRestoreTab({
                   </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-2">
+                  <Badge variant={snapshot.encrypted ? "success" : "neutral"} className="shrink-0">
+                    {snapshot.encrypted
+                      ? t("settings.backup.restore.encryptedBadge")
+                      : t("settings.backup.restore.plaintextBadge")}
+                  </Badge>
                   {snapshot.isCurrentDevice && (
                     <Badge variant="neutral" className="shrink-0">
                       {t("settings.backup.restore.currentDevice")}
@@ -176,6 +185,16 @@ export function BackupRestoreTab({
                 label={t("settings.backup.restore.overwriteTitle")}
               />
             </div>
+            {selectedSnapshot?.encrypted && (
+              <FormField label={t("settings.backup.restore.passphraseLabel")}>
+                <Input
+                  type="password"
+                  value={passphrase}
+                  onChange={(event) => setPassphrase(event.target.value)}
+                  placeholder={t("settings.backup.restore.passphrasePlaceholder")}
+                />
+              </FormField>
+            )}
             <div className="flex items-center gap-2">
               <Button
                 variant="primary"

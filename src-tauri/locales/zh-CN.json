@@ -58,7 +58,8 @@
       "waitValidationProcessFailed": "等待校验进程结束失败: {{err}}",
       "geoDataNeedsConnectedProxy": "请先启动并连接代理后再下载 Geo 数据",
       "readProfileFailed": "读取订阅「{{arg0}}」失败: {{e}}",
-      "corruptFileBackedUp": "，损坏文件已备份为 {{n}}"
+      "corruptFileBackedUp": "，损坏文件已备份为 {{n}}",
+      "coreValidationUnavailable": "Mihomo 内核不可用，无法校验配置"
     },
     "mihomoStream": {
       "streamHandshakeFailed": "Mihomo 事件流握手失败: {{status}}",
@@ -71,9 +72,45 @@
       "invalidResponse": "Mihomo 响应解析失败: {{e}}",
       "invalidApiUrl": "Mihomo 接口地址无效",
       "apiRequestFailed": "Mihomo 接口请求失败: {{e}}",
-      "apiReturnedError": "Mihomo 接口返回错误 ({{status}}): {{body}}"
+      "apiReturnedError": "Mihomo 接口返回错误 ({{status}}): {{body}}",
+      "coreNotRunning": "Mihomo 内核未运行",
+      "invalidDnsQueryName": "请输入有效的域名",
+      "invalidDnsRecordType": "不支持的 DNS 记录类型: {{kind}}"
+    },
+    "diagnostics": {
+      "invalidTarget": "请输入有效的域名、IP 或 http(s) 地址",
+      "probeTimeout": "目标探测超时或不可达",
+      "egressFetchFailed": "出口 IP 查询失败: {{e}}",
+      "egressInvalidIp": "出口 IP 响应格式无效"
+    },
+    "import": {
+      "invalidDeepLink": "无效的 clash:// 深链接",
+      "unsupportedDeepLinkAction": "不支持的 clash:// 操作类型",
+      "deepLinkMissingUrl": "clash:// 链接缺少 url 参数",
+      "emptyInput": "导入内容不能为空",
+      "unrecognizedInput": "无法识别的导入格式，请输入订阅链接或 Clash YAML",
+      "readFileFailed": "读取导入文件失败: {{e}}",
+      "notRegularFile": "仅支持导入普通文件",
+      "unsupportedFileType": "仅支持导入 .yaml、.yml 或 .txt 文件",
+      "pendingNodeImportExpired": "节点导入预览已失效，请重新粘贴或选择文件"
+    },
+    "nodeParser": {
+      "invalidUri": "{{scheme}} 节点链接格式无效",
+      "invalidAddress": "节点服务器地址或端口无效",
+      "missingCredentials": "{{scheme}} 节点缺少认证信息",
+      "unsupportedScheme": "不支持的节点协议",
+      "inputTooLarge": "节点导入内容超过 1 MB 上限",
+      "tooManyNodes": "单次最多导入 {{max}} 个节点",
+      "noValidNodes": "未解析到任何有效节点",
+      "serializeFailed": "生成配置 YAML 失败: {{e}}",
+      "lineInvalid": "第 {{line}} 行节点解析失败: {{error}}",
+      "unsupportedTransport": "不支持的传输方式: {{network}}",
+      "unsupportedParameter": "{{scheme}} 节点参数 {{param}} 的值不受支持: {{value}}",
+      "coreValidationUnavailable": "Mihomo 内核不可用，无法校验节点配置"
     },
     "profile": {
+      "proxyFetchCoreNotRunning": "当前选择仅通过代理拉取，请先启动内核",
+      "changedDuringRefresh": "配置在刷新期间已更改，请重试",
       "invalidYaml": "YAML 格式错误: {{e}}",
       "localCopyName": "{{arg0}} (本地副本)",
       "unsupportedProfileScheme": "不支持的订阅地址协议: {{other}}",
@@ -85,6 +122,7 @@
       "sourceProfileNotFound": "未找到源订阅配置",
       "localProfile": "本地配置",
       "localProfileNoRemoteUpdate": "本地配置不支持远程更新",
+      "noPreviousBackup": "没有可恢复的上一版本备份",
       "customHeadersMax": "自定义请求头最多 20 个",
       "invalidProfileUrl": "订阅 URL 格式无效: {{e}}",
       "profileTooLarge": "订阅内容超过大小限制 ({{max}} MB)",
@@ -95,7 +133,9 @@
       "redirectMissingLocation": "订阅重定向缺少 Location 头",
       "invalidHeaderValue": "请求头值无效: {{name}}",
       "invalidHeaderName": "请求头名称无效: {{name}}",
+      "duplicateHeaderName": "请求头名称重复（不区分大小写）: {{name}}",
       "readProfileYamlFailed": "读取订阅 YAML 失败: {{e}}",
+      "writeProfileYamlFailed": "写入订阅备份元数据失败: {{e}}",
       "readProfileContentFailed": "读取订阅内容失败: {{e}}",
       "remoteProfile": "远程订阅",
       "remoteProfileUrlEmpty": "远程订阅链接不能为空",
@@ -112,8 +152,28 @@
         "logRetentionRange": "日志保留天数需在 1 - 365 天之间",
         "dnsUpstreamEmpty": "自定义 DNS 上游不能为空",
         "dnsUpstreamMustBeEncrypted": "自定义 DNS 上游必须使用加密传输（https:// / tls:// / quic:// / h3://）: {{server}}",
-        "dnsUpstreamMax": "自定义 DNS 上游最多 8 个"
+        "dnsUpstreamMax": "自定义 DNS 上游最多 8 个",
+        "unsupportedTunStack": "不支持的 TUN 网络栈: {{stack}}",
+        "invalidBypassCidr": "无效的绕过 CIDR 网段: {{value}}",
+        "invalidBypassDomain": "无效的绕过域名后缀: {{value}}",
+        "bypassEntriesMax": "绕过直连条目最多 {{max}} 条",
+        "invalidDelayTestUrl": "测速 URL 必须为有效的 https:// 地址",
+        "pinnedTrayGroupsMax": "托盘固定策略组最多 {{max}} 个",
+        "invalidPinnedTrayGroup": "托盘固定策略组名称不能为空",
+        "invalidGlobalShortcut": "无效的全局快捷键: {{value}}",
+        "duplicateGlobalShortcut": "全局快捷键重复: {{value}}"
       }
+    },
+    "alerts": {
+      "usageTitle": "订阅流量即将用尽 · {{name}}",
+      "usageBody": "当前已使用 {{percent}}% 额度",
+      "expiryTitle": "订阅即将到期 · {{name}}",
+      "expirySoonBody": "距离到期不足 {{days}} 天",
+      "expiredBody": "该订阅已到期，请及时续费"
+    },
+    "shortcuts": {
+      "invalidShortcut": "快捷键格式无效: {{e}}",
+      "registerFailed": "注册快捷键失败（可能已被其他应用占用）: {{e}}"
     },
     "snapshot": {
       "unsupportedBackupVersion": "不支持的备份格式版本: {{arg0}}",
@@ -164,6 +224,7 @@
       "commitTrafficClearFailed": "提交清空流量统计失败: {{e}}",
       "invalid15mStatsKey": "无效的 15 分钟统计键: {{key}}",
       "unknown": "未知",
+      "other": "其他",
       "invalidTrafficDate": "流量走势日期格式无效，应为 YYYY-MM-DD",
       "clear15mTrafficFailed": "清空 15 分钟流量失败: {{e}}",
       "clearDailyTrafficFailed": "清空每日流量失败: {{e}}",
@@ -191,7 +252,23 @@
     }
   },
   "backup": {
+    "crypto": {
+      "passphraseTooShort": "加密口令至少需要 {{min}} 个字符",
+      "passphraseTooLong": "加密口令不能超过 {{max}} 个字符",
+      "passphraseRequired": "需要提供加密口令才能继续",
+      "kdfFailed": "派生加密密钥失败: {{e}}",
+      "compressFailed": "压缩备份数据失败: {{e}}",
+      "encryptFailed": "加密备份数据失败",
+      "invalidEnvelope": "无效或已损坏的加密备份文件",
+      "unsupportedVersion": "不支持的加密备份格式版本: {{version}}",
+      "decryptFailed": "解密失败：口令错误或备份文件已被篡改",
+      "decompressFailed": "解压备份数据失败: {{e}}",
+      "decompressedTooLarge": "解压后的备份内容超过大小上限",
+      "taskFailed": "加解密任务异常: {{e}}"
+    },
     "config": {
+      "savePassphraseKeyringFailed": "保存加密口令到系统钥匙串失败: {{e}}",
+      "encryptionRequiresPassphrase": "启用端到端加密前请先设置口令",
       "autoBackupNeedsGdriveAuth": "开启自动备份前请先连接 Google 账号",
       "gdriveInvalidFolderId": "Google Drive 目录 ID 格式无效",
       "gdriveInvalidClientId": "Google OAuth Client ID 格式无效",
@@ -358,7 +435,9 @@
       "backupChannelIncomplete": "该备份渠道尚未配置完整",
       "addBackupChannelFirst": "请先添加并保存备份渠道",
       "rollbackFilesFailedSuffix": "；回滚文件失败: {{rollback_err}}",
-      "reloadPreviousConfigFailedSuffix": "；重新加载旧配置失败: {{reload_err}}"
+      "reloadPreviousConfigFailedSuffix": "；重新加载旧配置失败: {{reload_err}}",
+      "encryptionPassphraseMissing": "已启用端到端加密，但未找到系统钥匙串口令，已中止本次备份（不会降级为明文）",
+      "plaintextRestoreBlocked": "当前已启用端到端加密，已阻止恢复明文备份；如需恢复旧明文快照，请在加密设置中允许明文恢复"
     }
   },
   "policy": {
@@ -395,7 +474,10 @@
       "ruleTargetUnresolved": "规则「{{condition}}」的原目标「{{target}}」无法解析，已停用并保留原目标备注",
       "invalidRuleCondition": "规则条件无效或不支持: {{condition}}",
       "ruleTargetUnavailable": "规则目标不可用: {{target}}",
-      "invalidSchedulerParams": "调度参数无效: {{reason}}"
+      "invalidSchedulerParams": "调度参数无效: {{reason}}",
+      "sourceDialerProxyMissing": "配置源「{{source}}」的前置中转目标「{{target}}」不存在，已跳过链式注入",
+      "sourceDialerProxyOverwritten": "配置源「{{source}}」有 {{count}} 个节点/订阅集已自带前置代理，已覆盖为「{{target}}」",
+      "sourceDialerProxyCycle": "检测到链式前置代理循环引用: {{cycle}}"
     }
   },
   "service": {
@@ -466,16 +548,20 @@
       "resolveAppDataDirFailed": "解析应用数据目录失败: {{e}}",
       "parseServiceResponseFailed": "解析服务响应失败: {{e}}",
       "readServiceResponseFailed": "读取服务响应失败: {{e}}",
-      "macosAuthPromptFailed": "调用 macOS 授权弹窗失败: {{e}}"
+      "macosAuthPromptFailed": "调用 macOS 授权弹窗失败: {{e}}",
+      "linuxAuthPromptFailed": "调用 Linux 提权授权失败: {{e}}",
+      "pkexecMissing": "未找到 pkexec，请先安装 polkit 后再启用服务模式"
     }
   },
   "commands": {
+    "listLanAddressesFailed": "枚举局域网地址失败: {{e}}",
     "yamlSyntaxError": "YAML 语法错误: {{e}}",
     "restoreSettingsFailed": "{{error}}；恢复原设置失败: {{rollback_err}}",
     "listSeparator": "、",
     "unsupportedProxyMode": "不支持的代理模式: {{mode}}",
     "proxyPortEqualsController": "代理端口 ({{arg0}}) 不能与控制端口相同",
     "profileStillReferenced": "以下规则或自定义策略组仍引用该订阅，请先修改或删除：{{owners}}",
+    "profileReferencedByDialer": "以下配置源仍将该订阅作为前置中转目标：{{owners}}",
     "savePreviousSettingsFailed": "保存原设置失败: {{error}}",
     "switchProxyModeHttpError": "切换代理模式失败: Mihomo 返回 HTTP {{arg0}}",
     "switchProxyModeFailed": "切换代理模式失败: {{err}}",
@@ -593,6 +679,8 @@
       "configKeyNotObject": "配置中的 {{key}} 必须是对象"
     },
     "composer": {
+      "sourceDialerProxyMissing": "无法应用链式代理：配置源「{{source}}」的前置中转目标「{{target}}」不存在",
+      "sourceDialerProxyCycle": "无法应用链式代理：检测到循环引用（{{cycle}}）",
       "synthesizeRuntimeFailed": "合成运行时 YAML 失败: {{e}}",
       "profileYamlRootNotMappingLabel": "订阅「{{label}}」YAML 根节点必须为 Mapping 对象",
       "parseYamlForProfileFailed": "订阅「{{label}}」YAML 解析失败: {{e}}",
@@ -618,6 +706,10 @@
     "createTempDownloadDirFailed": "创建下载临时目录失败: {{e}}",
     "createDataDirFailed": "创建数据目录失败: {{e}}",
     "replaceFileFailed": "替换 {{name}} 失败: {{e}}",
+    "invalidLocalFileName": "不支持的 Geo 数据文件名: {{name}}",
+    "readLocalSourceFailed": "读取本地 {{name}} 文件失败: {{e}}",
+    "localSourceNotRegularFile": "本地 {{name}} 必须是普通文件",
+    "localSourceEmpty": "本地 {{name}} 文件为空",
     "stripTempGeoRulesFailed": "移除临时 Geo 规则失败: {{e}}",
     "missingGeoDatabases": "缺少 Geo 数据库（{{arg0}}）。请检查网络后重试，或在 设置 → Geo 数据 中手动更新。",
     "readResponseFailed": "读取 {{name}} 响应失败: {{e}}",
@@ -649,7 +741,14 @@
     "modeGlobal": "全局模式 (Global)",
     "modeDirect": "直连模式 (Direct)",
     "systemProxy": "系统代理",
+    "systemProxyMismatch": "系统代理（已变更，点击恢复）",
     "copyProxyEnv": "复制终端代理命令",
+    "copyProxyEnvSh": "zsh / bash",
+    "copyProxyEnvFish": "fish",
+    "copyProxyEnvPowerShell": "PowerShell",
+    "copyProxyEnvGit": "git",
+    "copyProxyEnvNpm": "npm / pnpm",
+    "copyProxyEnvCurl": "curl",
     "testDelay": "测试节点延迟",
     "refreshProfile": "更新当前订阅",
     "restartCore": "重启 Mihomo 内核",
@@ -664,9 +763,7 @@
     "allLocalProfiles": "当前生效订阅均为本地配置，无需远程刷新",
     "coreNotRunning": "Mihomo 内核未运行",
     "selectedNodeMissing": "未找到当前选择的节点",
-    "readProxiesFailed": "读取代理节点失败: {{e}}",
-    "parseProxiesFailed": "解析代理节点失败: {{e}}",
-    "delayTestRequestFailed": "测速请求失败: {{e}}"
+    "readProxiesFailed": "读取代理节点失败: {{e}}"
   },
   "common": {
     "tunInterface": "TUN 虚拟网卡"

@@ -123,4 +123,32 @@ describe("RuleProviderDrawer", () => {
     await user.click(screen.getByRole("button", { name: "关闭规则集详情" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("disables update button for Inline providers and enables it for HTTP providers", () => {
+    const { rerender } = render(
+      <RuleProviderDrawer
+        name="inline-set"
+        provider={makeProvider({ type: "RuleSet", vehicleType: "Inline" })}
+        providerUnavailable={false}
+        fetchedAt={null}
+        onClose={vi.fn()}
+      />
+    );
+    expect((screen.getByRole("button", { name: "立即更新" }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+
+    rerender(
+      <RuleProviderDrawer
+        name="remote-set"
+        provider={makeProvider({ type: "RuleSet", vehicleType: "HTTP" })}
+        providerUnavailable={false}
+        fetchedAt={null}
+        onClose={vi.fn()}
+      />
+    );
+    expect((screen.getByRole("button", { name: "立即更新" }) as HTMLButtonElement).disabled).toBe(
+      false
+    );
+  });
 });

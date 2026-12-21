@@ -306,7 +306,7 @@ pub async fn trusted_managed_binary_sha(root: &Path) -> Option<String> {
         .and_then(|info| info.binary_sha256)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;

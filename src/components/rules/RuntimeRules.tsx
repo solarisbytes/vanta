@@ -334,6 +334,7 @@ export function RuntimeRules({
         provider={selectedProvider}
         providerUnavailable={providerUnavailable}
         fetchedAt={runtime.providerFetchedAt}
+        onUpdated={onRefresh}
         onClose={() => setProviderName(null)}
       />
     </div>

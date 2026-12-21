@@ -1,7 +1,9 @@
 use crate::core::composer::ComposeOutput;
 use crate::core::models::{
-    is_supported_core_log_level, is_supported_find_process_mode, AppSettings, OverrideFileV2,
-    PlacementPosition, PlannedRule, RuleSource, DEFAULT_CORE_LOG_LEVEL, DEFAULT_FIND_PROCESS_MODE,
+    effective_delay_test_url, is_supported_core_log_level, is_supported_find_process_mode,
+    is_supported_tun_stack, normalize_and_validate_bypass_entry, AppSettings, BypassEntry,
+    OverrideFileV2, PlacementPosition, PlannedRule, RuleSource, DEFAULT_CORE_LOG_LEVEL,
+    DEFAULT_FIND_PROCESS_MODE, DEFAULT_TUN_STACK,
 };
 use crate::core::policy::{self, CompiledPlacement, CompiledPolicyGroup, CompiledPolicyPlan};
 use crate::core::runtime_dns::{resolve_tun_dns_policy, TUN_DNS_POLICY_PROFILE};
@@ -91,26 +93,118 @@ fn controller_allowed_origins() -> Vec<Value> {
         .collect()
 }
 
+fn split_leak_guard_rules() -> (Vec<&'static str>, Vec<&'static str>) {
+    LEAK_GUARD_RULES
+        .iter()
+        .copied()
+        .partition(|rule| rule.starts_with("DOMAIN-SUFFIX,"))
+}
+
 /// Rule lines that `merge_config_yaml` injects ahead of custom and profile rules.
 ///
 /// - Split-DNS DoH upstreams get explicit DIRECT routes whenever TUN hardening
 ///   replaces the profile DNS policy, so `respect-rules` cannot proxy them.
-/// - Leak protection adds the encrypted-DNS / QUIC / WebRTC guard rules.
-fn injected_rule_lines(settings: &AppSettings) -> Vec<&'static str> {
+/// - Public DoH domain blocks stay ahead of coexistence bypass entries.
+/// - Coexistence bypass entries sit ahead of port-based QUIC/STUN guard rules
+///   so explicitly bypassed internal/Tailscale domains are not disrupted.
+fn injected_rule_lines(settings: &AppSettings) -> Vec<String> {
     let mut lines = Vec::new();
-    if !settings.tun_enabled {
-        return lines;
-    }
-    if resolve_tun_dns_policy(settings).policy != TUN_DNS_POLICY_PROFILE {
-        lines.extend_from_slice(&LOCAL_DOH_DIRECT_RULES);
-    }
-    if settings.leak_protection_enabled {
-        lines.extend_from_slice(LEAK_GUARD_RULES);
-        if settings.leak_protection_strict {
-            lines.extend_from_slice(LEAK_GUARD_STRICT_RULES);
+    let mut port_guard_lines = Vec::new();
+    if settings.tun_enabled {
+        if resolve_tun_dns_policy(settings).policy != TUN_DNS_POLICY_PROFILE {
+            lines.extend(LOCAL_DOH_DIRECT_RULES.iter().map(|s| (*s).to_string()));
+        }
+        if settings.leak_protection_enabled {
+            let (domain_guards, port_guards) = split_leak_guard_rules();
+            lines.extend(domain_guards.into_iter().map(str::to_string));
+            port_guard_lines.extend(port_guards.into_iter().map(str::to_string));
+            if settings.leak_protection_strict {
+                port_guard_lines.extend(LEAK_GUARD_STRICT_RULES.iter().map(|s| (*s).to_string()));
+            }
         }
     }
+    for entry in &settings.bypass_entries {
+        let Ok(normalized) = normalize_and_validate_bypass_entry(entry) else {
+            continue;
+        };
+        match normalized {
+            BypassEntry::Cidr(cidr) => {
+                let rule_type = if cidr.contains(':') {
+                    "IP-CIDR6"
+                } else {
+                    "IP-CIDR"
+                };
+                lines.push(format!("{rule_type},{cidr},DIRECT,no-resolve"));
+            }
+            BypassEntry::DomainSuffix(suffix) => {
+                lines.push(format!("DOMAIN-SUFFIX,{suffix},DIRECT"));
+            }
+        }
+    }
+    lines.extend(port_guard_lines);
     lines
+}
+
+fn apply_builtin_safe_defaults(root_map: &mut Mapping) {
+    if !root_map.contains_key(Value::from("tcp-concurrent")) {
+        set_key(root_map, "tcp-concurrent", Value::from(true));
+    }
+    if !root_map.contains_key(Value::from("unified-delay")) {
+        set_key(root_map, "unified-delay", Value::from(true));
+    }
+    let mut profile = root_map
+        .get(Value::from("profile"))
+        .and_then(Value::as_mapping)
+        .cloned()
+        .unwrap_or_default();
+    if !profile.contains_key(Value::from("store-selected")) {
+        profile.insert(Value::from("store-selected"), Value::from(true));
+    }
+    if !profile.contains_key(Value::from("store-fake-ip")) {
+        profile.insert(Value::from("store-fake-ip"), Value::from(true));
+    }
+    set_key(root_map, "profile", Value::Mapping(profile));
+}
+
+fn merge_bypass_fake_ip_filter(root_map: &mut Mapping, settings: &AppSettings) {
+    let mut additions = Vec::new();
+    for entry in &settings.bypass_entries {
+        if let Ok(BypassEntry::DomainSuffix(suffix)) = normalize_and_validate_bypass_entry(entry) {
+            additions.push(format!("+.{suffix}"));
+        }
+    }
+    if additions.is_empty() {
+        return;
+    }
+    if !settings.tun_enabled
+        && !root_map
+            .get(Value::from("dns"))
+            .is_some_and(Value::is_mapping)
+    {
+        return;
+    }
+    let mut dns = root_map
+        .get(Value::from("dns"))
+        .and_then(Value::as_mapping)
+        .cloned()
+        .unwrap_or_default();
+    let mut filters = dns
+        .get(Value::from("fake-ip-filter"))
+        .and_then(Value::as_sequence)
+        .cloned()
+        .unwrap_or_default();
+    let mut seen: HashSet<String> = filters
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    for item in additions {
+        if seen.insert(item.to_ascii_lowercase()) {
+            filters.push(Value::from(item));
+        }
+    }
+    dns.insert(Value::from("fake-ip-filter"), Value::Sequence(filters));
+    set_key(root_map, "dns", Value::Mapping(dns));
 }
 
 pub fn merge_config_yaml(
@@ -139,7 +233,8 @@ pub fn merge_config_yaml_with_plan(
         .as_mapping_mut()
         .ok_or_else(|| t!("config.engine.profileYamlRootNotMapping"))?;
 
-    // 1. Inject runtime settings
+    // 1. Inject runtime settings & safe built-in defaults
+    apply_builtin_safe_defaults(root_map);
     set_key(root_map, "mixed-port", Value::from(settings.mixed_port));
     set_key(root_map, "allow-lan", Value::from(settings.allow_lan));
     set_key(root_map, "ipv6", Value::from(settings.ipv6));
@@ -190,12 +285,34 @@ pub fn merge_config_yaml_with_plan(
     set_key(root_map, "external-controller-cors", Value::Mapping(cors));
 
     if settings.tun_enabled {
+        let tun_stack = if is_supported_tun_stack(&settings.tun_stack) {
+            settings.tun_stack.as_str()
+        } else {
+            DEFAULT_TUN_STACK
+        };
         let mut tun = Mapping::new();
         tun.insert(Value::from("enable"), Value::from(true));
-        tun.insert(Value::from("stack"), Value::from("mixed"));
+        tun.insert(Value::from("stack"), Value::from(tun_stack));
         tun.insert(Value::from("auto-route"), Value::from(true));
         tun.insert(Value::from("auto-detect-interface"), Value::from(true));
-        tun.insert(Value::from("strict-route"), Value::from(true));
+        tun.insert(
+            Value::from("strict-route"),
+            Value::from(settings.tun_strict_route),
+        );
+        let exclude_cidrs: Vec<Value> = settings
+            .bypass_entries
+            .iter()
+            .filter_map(|entry| match normalize_and_validate_bypass_entry(entry) {
+                Ok(BypassEntry::Cidr(cidr)) => Some(Value::from(cidr)),
+                _ => None,
+            })
+            .collect();
+        if !exclude_cidrs.is_empty() {
+            tun.insert(
+                Value::from("route-exclude-address"),
+                Value::Sequence(exclude_cidrs),
+            );
+        }
         // macOS/Linux default `dns-mode` is disabled, leaving the OS on the LAN/router DNS
         // (which TUN cannot hijack). Make Mihomo take over system DNS and intercept port 53.
         tun.insert(Value::from("dns-mode"), Value::from("hijack"));
@@ -208,6 +325,7 @@ pub fn merge_config_yaml_with_plan(
         // TUN mode must not rely on profile/domestic DNS: fake-ip answers local resolver
         // queries, while Mihomo's own upstream lookups also follow proxy rules to avoid leaks.
         harden_tun_dns(root_map, settings);
+        merge_bypass_fake_ip_filter(root_map, settings);
 
         // Enable domain sniffer so TUN mode overrides poisoned LAN-router DNS IPs via TLS/HTTP/QUIC SNI
         if !root_map.contains_key(Value::from("sniffer")) {
@@ -247,6 +365,7 @@ pub fn merge_config_yaml_with_plan(
         let mut tun = Mapping::new();
         tun.insert(Value::from("enable"), Value::from(false));
         set_key(root_map, "tun", Value::Mapping(tun));
+        merge_bypass_fake_ip_filter(root_map, settings);
     }
 
     // 2. Prepend compiled policy groups (deduplicating by group name)
@@ -263,8 +382,12 @@ pub fn merge_config_yaml_with_plan(
             Some(_) => return Err(t!("config.engine.proxyGroupsNotList")),
         };
 
-        let mut merged_groups: Vec<Value> =
-            compiled.groups.iter().map(build_group_yaml_value).collect();
+        let default_probe_url = effective_delay_test_url(settings);
+        let mut merged_groups: Vec<Value> = compiled
+            .groups
+            .iter()
+            .map(|group| build_group_yaml_value(group, default_probe_url))
+            .collect();
 
         for group_val in existing_groups {
             let name = group_val
@@ -573,7 +696,7 @@ pub fn build_rule_plan_from_compiled(
         .enumerate()
         .map(|(index, line)| PlannedRule {
             id: format!("guard:{index}"),
-            line: line.to_string(),
+            line,
             source: RuleSource::Guard,
             source_profile_id: None,
             source_profile_name: None,
@@ -723,7 +846,7 @@ fn normalize_probe_group_intervals(root_map: &mut Mapping, custom_group_names: &
     }
 }
 
-fn build_group_yaml_value(group: &CompiledPolicyGroup) -> Value {
+fn build_group_yaml_value(group: &CompiledPolicyGroup, default_probe_url: &str) -> Value {
     let mut group_map = Mapping::new();
     group_map.insert(Value::from("name"), Value::from(group.name.as_str()));
     group_map.insert(Value::from("type"), Value::from(group.group_type.as_str()));
@@ -773,7 +896,7 @@ fn build_group_yaml_value(group: &CompiledPolicyGroup) -> Value {
             .as_deref()
             .map(str::trim)
             .filter(|entry| !entry.is_empty())
-            .unwrap_or("https://www.gstatic.com/generate_204");
+            .unwrap_or(default_probe_url);
         group_map.insert(Value::from("url"), Value::from(url));
         group_map.insert(
             Value::from("interval"),
@@ -987,6 +1110,12 @@ mod tests {
         OVERRIDES_VERSION_V2,
     };
 
+    fn expected_leak_guard_rules() -> Vec<&'static str> {
+        let (mut domain_guards, port_guards) = split_leak_guard_rules();
+        domain_guards.extend(port_guards);
+        domain_guards
+    }
+
     fn raw_composed(raw: Option<&str>) -> Option<crate::core::composer::ComposeOutput> {
         let raw = raw
             .filter(|value| !value.trim().is_empty())
@@ -998,6 +1127,7 @@ mod tests {
                     label: "P",
                     mode: CompositionSourceMode::Full,
                     raw_yaml: raw,
+                    dialer_proxy: None,
                 }],
                 &crate::core::composer::ComposeOptions::default(),
             )
@@ -1239,15 +1369,19 @@ rules:
             interval: Some(300),
             tolerance: Some(80),
         };
-        let url_test = build_group_yaml_value(&url_test_group);
+        let url_test =
+            build_group_yaml_value(&url_test_group, crate::core::models::DEFAULT_DELAY_TEST_URL);
         assert_eq!(url_test["tolerance"].as_u64(), Some(80));
 
-        let fallback = build_group_yaml_value(&CompiledPolicyGroup {
-            name: "Fallback".into(),
-            group_type: "fallback".into(),
-            tolerance: None,
-            ..url_test_group
-        });
+        let fallback = build_group_yaml_value(
+            &CompiledPolicyGroup {
+                name: "Fallback".into(),
+                group_type: "fallback".into(),
+                tolerance: None,
+                ..url_test_group
+            },
+            crate::core::models::DEFAULT_DELAY_TEST_URL,
+        );
         assert!(fallback["tolerance"].is_null());
     }
 
@@ -1649,7 +1783,7 @@ rules:
         assert_eq!(plan.len(), injected_count + 2);
         assert_eq!(plan[0].source, RuleSource::Guard);
         assert_eq!(plan[0].line, LOCAL_DOH_DIRECT_RULES[0]);
-        assert_eq!(plan[direct_count].line, LEAK_GUARD_RULES[0]);
+        assert_eq!(plan[direct_count].line, expected_leak_guard_rules()[0]);
         assert_eq!(plan[injected_count].source, RuleSource::Custom);
         assert_eq!(plan[injected_count + 1].line, "MATCH,PROXY");
 
@@ -2108,9 +2242,10 @@ rules:
             &protected_rules[..LOCAL_DOH_DIRECT_RULES.len()],
             LOCAL_DOH_DIRECT_RULES
         );
+        let expected_guards = expected_leak_guard_rules();
         assert_eq!(
             &protected_rules[LOCAL_DOH_DIRECT_RULES.len()..guard_len],
-            LEAK_GUARD_RULES
+            expected_guards.as_slice()
         );
         assert_eq!(
             &protected_rules[guard_len..],
@@ -2139,7 +2274,10 @@ rules:
         let direct_len = LOCAL_DOH_DIRECT_RULES.len();
         let strict_guard_len = guard_len + LEAK_GUARD_STRICT_RULES.len();
         assert_eq!(&strict_rules[..direct_len], LOCAL_DOH_DIRECT_RULES);
-        assert_eq!(&strict_rules[direct_len..guard_len], LEAK_GUARD_RULES);
+        assert_eq!(
+            &strict_rules[direct_len..guard_len],
+            expected_guards.as_slice()
+        );
         assert_eq!(
             &strict_rules[guard_len..strict_guard_len],
             LEAK_GUARD_STRICT_RULES
@@ -2764,5 +2902,220 @@ rules:
         );
         assert!(!rules[1].is_string());
         assert_eq!(rules[2].as_str(), Some("MATCH,节点选择"));
+    }
+
+    #[test]
+    fn builtin_safe_defaults_do_not_override_explicit_profile_values() {
+        let raw = r#"
+tcp-concurrent: false
+profile:
+  store-selected: false
+rules:
+  - MATCH,DIRECT
+"#;
+        let merged = merge_config_yaml(
+            raw_composed(Some(raw)).as_ref(),
+            &AppSettings::default(),
+            &OverrideFileV2::default(),
+        )
+        .unwrap();
+        let parsed: Value = serde_yaml_ng::from_str(&merged).unwrap();
+        assert_eq!(parsed["tcp-concurrent"].as_bool(), Some(false));
+        assert_eq!(parsed["unified-delay"].as_bool(), Some(true));
+        assert_eq!(parsed["profile"]["store-selected"].as_bool(), Some(false));
+        assert_eq!(parsed["profile"]["store-fake-ip"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn bypass_entries_derive_to_tun_dns_and_guard_rules() {
+        let raw = r#"
+dns:
+  enable: true
+  fake-ip-filter:
+    - "+.lan"
+    - "geosite:cn"
+rules:
+  - MATCH,DIRECT
+"#;
+        let settings = AppSettings {
+            tun_enabled: true,
+            tun_stack: "gvisor".into(),
+            tun_strict_route: false,
+            bypass_entries: vec![
+                BypassEntry::Cidr("100.64.0.0/10".into()),
+                BypassEntry::Cidr("fd7a:115c:a1e0::/48".into()),
+                BypassEntry::DomainSuffix("+.TS.Net".into()),
+                BypassEntry::DomainSuffix("lan".into()),
+            ],
+            ..AppSettings::default()
+        };
+        let merged = merge_config_yaml(
+            raw_composed(Some(raw)).as_ref(),
+            &settings,
+            &OverrideFileV2::default(),
+        )
+        .unwrap();
+        let parsed: Value = serde_yaml_ng::from_str(&merged).unwrap();
+        assert_eq!(parsed["tun"]["stack"].as_str(), Some("gvisor"));
+        assert_eq!(parsed["tun"]["strict-route"].as_bool(), Some(false));
+        assert_eq!(
+            string_sequence(&parsed["tun"]["route-exclude-address"]),
+            vec!["100.64.0.0/10", "fd7a:115c:a1e0::/48"]
+        );
+        assert_eq!(
+            string_sequence(&parsed["dns"]["fake-ip-filter"]),
+            vec!["+.lan", "geosite:cn", "+.ts.net"]
+        );
+        let rules = string_sequence(&parsed["rules"]);
+        assert!(rules.contains(&"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve"));
+        assert!(rules.contains(&"IP-CIDR6,fd7a:115c:a1e0::/48,DIRECT,no-resolve"));
+        assert!(rules.contains(&"DOMAIN-SUFFIX,ts.net,DIRECT"));
+        assert!(rules.contains(&"DOMAIN-SUFFIX,lan,DIRECT"));
+
+        let plan = build_rule_plan_from_composed(
+            raw_composed(Some(raw)).as_ref(),
+            &settings,
+            &OverrideFileV2::default(),
+        )
+        .unwrap();
+        assert!(plan
+            .iter()
+            .any(|rule| rule.source == RuleSource::Guard
+                && rule.line == "DOMAIN-SUFFIX,ts.net,DIRECT"));
+    }
+
+    #[test]
+    fn non_tun_without_dns_block_does_not_force_enable_dns() {
+        let raw = r#"
+rules:
+  - MATCH,DIRECT
+"#;
+        let settings = AppSettings {
+            tun_enabled: false,
+            bypass_entries: vec![BypassEntry::DomainSuffix("corp.internal".into())],
+            ..AppSettings::default()
+        };
+        let merged = merge_config_yaml(
+            raw_composed(Some(raw)).as_ref(),
+            &settings,
+            &OverrideFileV2::default(),
+        )
+        .unwrap();
+        let parsed: Value = serde_yaml_ng::from_str(&merged).unwrap();
+        assert!(parsed
+            .as_mapping()
+            .unwrap()
+            .get(Value::from("dns"))
+            .is_none());
+        let rules = string_sequence(&parsed["rules"]);
+        assert_eq!(rules[0], "DOMAIN-SUFFIX,corp.internal,DIRECT");
+    }
+
+    #[test]
+    fn custom_delay_test_url_flows_to_probe_groups_without_overriding_explicit_url() {
+        let raw = r#"
+proxies:
+  - { name: "HK-01", type: ss, server: 1.1.1.1, port: 443 }
+rules:
+  - MATCH,DIRECT
+"#;
+        let settings = AppSettings {
+            delay_test_url: "https://cp.cloudflare.com/generate_204".into(),
+            ..AppSettings::default()
+        };
+        let overrides = OverrideFileV2 {
+            version: OVERRIDES_VERSION_V2,
+            policies: vec![
+                Policy {
+                    id: "pol-defaulturl1".into(),
+                    name: "AutoDefault".into(),
+                    enabled: true,
+                    egress: Egress::Filter {
+                        include: vec!["HK".into()],
+                        exclude: vec![],
+                        custom_filter: None,
+                        custom_exclude: None,
+                    },
+                    scheduler: Scheduler::UrlTest {
+                        interval: 300,
+                        tolerance: 100,
+                        url: None,
+                    },
+                    merged_groups: vec![],
+                    matched_rules: vec![],
+                    placements: vec![],
+                },
+                Policy {
+                    id: "pol-expliciturl".into(),
+                    name: "FallbackExplicit".into(),
+                    enabled: true,
+                    egress: Egress::Filter {
+                        include: vec!["HK".into()],
+                        exclude: vec![],
+                        custom_filter: None,
+                        custom_exclude: None,
+                    },
+                    scheduler: Scheduler::Fallback {
+                        interval: 300,
+                        url: Some("https://custom.example.com/probe".into()),
+                    },
+                    merged_groups: vec![],
+                    matched_rules: vec![],
+                    placements: vec![],
+                },
+            ],
+            rules: vec![],
+        };
+        let merged =
+            merge_config_yaml(raw_composed(Some(raw)).as_ref(), &settings, &overrides).unwrap();
+        let parsed: Value = serde_yaml_ng::from_str(&merged).unwrap();
+        let groups = parsed["proxy-groups"].as_sequence().unwrap();
+        let auto_default = groups
+            .iter()
+            .find(|g| g["name"].as_str() == Some("AutoDefault"))
+            .unwrap();
+        let fallback_explicit = groups
+            .iter()
+            .find(|g| g["name"].as_str() == Some("FallbackExplicit"))
+            .unwrap();
+        assert_eq!(
+            auto_default["url"].as_str(),
+            Some("https://cp.cloudflare.com/generate_204")
+        );
+        assert_eq!(
+            fallback_explicit["url"].as_str(),
+            Some("https://custom.example.com/probe")
+        );
+    }
+
+    #[test]
+    fn bypass_entries_sit_between_doh_domain_blocks_and_port_guards() {
+        let settings = AppSettings {
+            tun_enabled: true,
+            leak_protection_enabled: true,
+            leak_protection_strict: true,
+            bypass_entries: vec![BypassEntry::DomainSuffix("ts.net".into())],
+            ..AppSettings::default()
+        };
+        let lines = injected_rule_lines(&settings);
+        let doh_pos = lines
+            .iter()
+            .position(|l| l == "DOMAIN-SUFFIX,dns.google,REJECT")
+            .unwrap();
+        let bypass_pos = lines
+            .iter()
+            .position(|l| l == "DOMAIN-SUFFIX,ts.net,DIRECT")
+            .unwrap();
+        let quic_pos = lines
+            .iter()
+            .position(|l| l == "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT")
+            .unwrap();
+        let stun_pos = lines
+            .iter()
+            .position(|l| l == "DST-PORT,3478,REJECT")
+            .unwrap();
+        assert!(doh_pos < bypass_pos);
+        assert!(bypass_pos < quic_pos);
+        assert!(bypass_pos < stun_pos);
     }
 }

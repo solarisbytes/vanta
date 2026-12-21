@@ -18,6 +18,12 @@ tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-pn
 tauri-plugin-os = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-dialog = "=2.8.4"
+tauri-plugin-deep-link = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+zeroize = "1"
 async-trait = "0.1"
 hmac = "0.13"
 hex = "0.4"
@@ -39,10 +45,15 @@ sha2 = "0.11"
 sha1 = "0.10"
 regex = "1"
 base64 = "0.22"
+maxminddb = "0.24"
+if-addrs = "0.13"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # # Must match the `muda` major/minor version used by `tauri` so `muda::MenuEvent`

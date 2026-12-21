@@ -44,7 +44,7 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
 
             // Recover a crashed TUN service core while the app is hidden in the tray,
             // unless the user explicitly stopped the core.
-            if cfg!(target_os = "macos")
+            if crate::platform::service::is_supported()
                 && settings.tun_enabled
                 && !core.is_user_stopped()
                 && backoff_elapsed(tun_recover_failed_at, now)
@@ -153,7 +153,8 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                 )
                 && backoff_elapsed(backup_failed_at, now)
             {
-                match crate::core::backup::service::backup_now(&core, None).await {
+                let mut alert_error: Option<String> = None;
+                match crate::core::backup::service::backup_now(&core, None, None).await {
                     Ok(result) if result.failed_channels.is_empty() => {
                         backup_failed_at = None;
                     }
@@ -165,11 +166,26 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                                 failure.channel_id, failure.error
                             );
                         }
+                        alert_error = Some(
+                            result
+                                .failed_channels
+                                .iter()
+                                .map(|failure| failure.error.clone())
+                                .collect::<Vec<_>>()
+                                .join("; "),
+                        );
                     }
                     Err(err) => {
                         backup_failed_at = Some(now);
                         eprintln!("[vanta] 自动备份失败: {err}");
+                        let mut guard = core.backup.lock().await;
+                        guard.last_error = Some(err.clone());
+                        let _ = crate::core::backup::config::save_config(&core.paths, &mut guard);
+                        alert_error = Some(err);
                     }
+                }
+                if let Some(error) = alert_error {
+                    let _ = app.emit("backup-failed", error);
                 }
                 let view = {
                     let guard = core.backup.lock().await;
@@ -177,6 +193,10 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                 };
                 let _ = app.emit("backup-status-changed", &view);
             }
+
+            // Evaluate quota/expiry alerts every tick, independent of whether any
+            // profile was refreshed this tick (expiry is time-based).
+            crate::core::alerts::check_and_notify_profile_alerts(&app, &core.paths);
 
             if !settings.auto_update_profiles || settings.profile_update_interval_hours == 0 {
                 continue;
@@ -201,22 +221,11 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                     continue;
                 }
 
-                let (is_active, refresh_result) = {
-                    let _state = core.state_lock.lock().await;
-                    let active_composition = core.settings.lock().await.composition.clone();
-                    let is_active = active_composition.contains(&profile.id);
-                    let outcome = core
-                        .refresh_remote_profile_validated(
-                            &app,
-                            &profile.id,
-                            &profile.name,
-                            is_active.then_some(&active_composition),
-                        )
-                        .await;
-                    (is_active, outcome)
-                };
+                let refresh_result = core
+                    .refresh_remote_profile_validated(&app, &profile.id, &profile.name, false)
+                    .await;
                 match refresh_result {
-                    Ok(_) => {
+                    Ok((is_active, _)) => {
                         failed_at.remove(&profile.id);
                         updated_any = true;
                         if is_active {

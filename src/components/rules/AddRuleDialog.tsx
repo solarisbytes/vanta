@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Loader2, RefreshCw } from "lucide-react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
+  Badge,
   Button,
   FormField,
   Icon,
@@ -35,7 +36,9 @@ import {
   RULE_TYPE_GROUPS,
   canUseRuleBuilder as canUseBuilderFor,
 } from "@/components/policies/RuleConditionBuilder";
-import type { Policy, PolicyTopology, TargetRef } from "@/types/vanta";
+import { listRunningApps } from "@/services/tauri";
+import { useAppStore } from "@/stores/useAppStore";
+import type { Policy, PolicyTopology, RunningAppInfo, TargetRef } from "@/types/vanta";
 import { RuleTargetSelect } from "./RuleTargetSelect";
 
 type AddMode = "builder" | "raw";
@@ -120,6 +123,8 @@ export function AddRuleDialog({
   closeExistingOption?: boolean;
 }) {
   const { t } = useTranslation();
+  const findProcessMode = useAppStore((s) => s.findProcessMode);
+  const openSettingsSection = useAppStore((s) => s.openSettingsSection);
   const initialReplaceId = initialRule?.id ?? initialValues?.replaceId;
   const candidates = useMemo(() => initialValues?.candidates ?? [], [initialValues?.candidates]);
   const [addMode, setAddMode] = useState<AddMode>("builder");
@@ -132,8 +137,39 @@ export function AddRuleDialog({
   const [closeExisting, setCloseExisting] = useState(true);
   const [checking, setChecking] = useState(false);
   const [preflightResult, setPreflightResult] = useState<RulePreflight | null>(null);
+  const [runningApps, setRunningApps] = useState<RunningAppInfo[]>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [appsLoaded, setAppsLoaded] = useState(false);
   const builderPayloadRef = useRef<HTMLInputElement>(null);
   const rawLineRef = useRef<HTMLInputElement>(null);
+
+  const isProcessRuleType = builderType === "PROCESS-NAME" || builderType === "PROCESS-PATH";
+  const selectableApps = useMemo(
+    () =>
+      builderType === "PROCESS-PATH"
+        ? runningApps.filter((app) => Boolean(app.processPath))
+        : runningApps,
+    [builderType, runningApps]
+  );
+
+  const refreshRunningApps = useCallback(async () => {
+    setAppsLoading(true);
+    try {
+      const items = await listRunningApps();
+      setRunningApps(items);
+    } catch {
+      setRunningApps([]);
+    } finally {
+      setAppsLoading(false);
+      setAppsLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open || addMode !== "builder" || !isProcessRuleType) return;
+    if (findProcessMode === "off") return;
+    void refreshRunningApps();
+  }, [open, addMode, isProcessRuleType, findProcessMode, refreshRunningApps]);
 
   useEffect(() => {
     if (!open) return;
@@ -381,6 +417,77 @@ export function AddRuleDialog({
                 mono
               />
             </FormField>
+            {isProcessRuleType && (
+              <div className="space-y-2 sm:col-span-2">
+                {findProcessMode === "off" ? (
+                  <InlineAlert variant="warning">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>{t("rules.addRule.processPicker.disabledWarning")}</span>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          onClose();
+                          openSettingsSection("find-process-mode");
+                        }}
+                      >
+                        {t("rules.addRule.processPicker.openSettings")}
+                      </Button>
+                    </div>
+                  </InlineAlert>
+                ) : (
+                  <div className="rounded-md border border-line bg-subtle/30 p-2.5">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <span className="text-caption font-medium text-fg-secondary">
+                        {t("rules.addRule.processPicker.title")}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={appsLoading}
+                        onClick={() => void refreshRunningApps()}
+                      >
+                        <Icon
+                          icon={appsLoading ? Loader2 : RefreshCw}
+                          size="xs"
+                          className={appsLoading ? "animate-spin" : undefined}
+                        />
+                        {t("rules.addRule.processPicker.refresh")}
+                      </Button>
+                    </div>
+                    {selectableApps.length > 0 ? (
+                      <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
+                        {selectableApps.map((app) => {
+                          const processPath = app.processPath;
+                          const targetValue =
+                            builderType === "PROCESS-PATH" && processPath
+                              ? processPath
+                              : app.processName;
+                          const selected = builderPayload.trim() === targetValue;
+                          return (
+                            <Button
+                              key={`${app.processName}-${processPath ?? ""}`}
+                              size="sm"
+                              variant={selected ? "primary" : "secondary"}
+                              className="max-w-full"
+                              title={processPath ?? app.processName}
+                              onClick={() => setBuilderPayload(targetValue)}
+                            >
+                              <span className="truncate">{app.processName}</span>
+                              <Badge variant="neutral">{app.connectionCount}</Badge>
+                            </Button>
+                          );
+                        })}
+                      </div>
+                    ) : appsLoaded && !appsLoading ? (
+                      <p className="text-caption text-fg-muted">
+                        {t("rules.addRule.processPicker.empty")}
+                      </p>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            )}
             <FormField label={t("rules.addRule.extraLabel")} className="sm:col-span-2">
               <Input
                 value={builderExtra}

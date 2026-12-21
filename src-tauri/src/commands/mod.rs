@@ -11,11 +11,11 @@ use crate::core::manager::CoreManager;
 use crate::core::models::{
     AppMeta, AppSettings, AppSettingsView, AppUpdateStatus, ApplyOverridesResult,
     ApplyRuntimeError, CompiledPolicySummary, ComposeDiagnostics, CompositionSource,
-    CompositionSourceMode, CoreUpdateStatus, GeodataStatus, LeakCheckReport, LeakProtectionStatus,
-    LocalizedDiagnostic, LogExport, LogRecord, OverrideFileV2, OverridesUpdatedEvent,
-    PolicyWorkspace, ProfileComposition, ProfileMeta, Rule, RuleSource, RuleTestPair,
-    RuleTestResult, RuleWorkspace, RuntimeStatus, SettingsPatch, TrafficQuarters, TrafficStats,
-    UiState, UiStatePatch,
+    CompositionSourceMode, CoreUpdateStatus, GeodataStatus, GroupTargetRef, ImportPreview,
+    LanAddress, LeakCheckReport, LeakProtectionStatus, LocalizedDiagnostic, LogExport, LogRecord,
+    OverrideFileV2, OverridesUpdatedEvent, PendingDeepLink, PolicyWorkspace, ProfileComposition,
+    ProfileFetchMode, ProfileMeta, Rule, RuleSource, RuleTestPair, RuleTestResult, RuleWorkspace,
+    RuntimeStatus, SettingsPatch, TrafficQuarters, TrafficStats, UiState, UiStatePatch,
 };
 use crate::core::policy;
 use crate::core::profile_store;
@@ -108,28 +108,28 @@ fn service_ready_blocking() -> bool {
     )
 }
 
-async fn macos_service_ready() -> bool {
+async fn privileged_service_ready() -> bool {
     tokio::task::spawn_blocking(service_ready_blocking)
         .await
         .unwrap_or(false)
 }
 
-/// Ensure the macOS privileged service is installed, running and responsive.
+/// Ensure the privileged service is installed, running and responsive.
 /// When it is missing or stale, install/refresh it on demand (which triggers the
 /// system authorization prompt) so enabling TUN / leak protection is one click.
-async fn ensure_macos_service(core: &CoreManager, feature_label: &str) -> Result<(), String> {
-    if !cfg!(target_os = "macos") {
+async fn ensure_privileged_service(core: &CoreManager, feature_label: &str) -> Result<(), String> {
+    if !service::is_supported() {
         return Err(t!(
             "commands.serviceModeUnsupportedFeature",
             feature_label = feature_label
         ));
     }
     // Reinstall when the service is missing/stale or still runs an older core.
-    if macos_service_ready().await && !core.service_core_outdated().await {
+    if privileged_service_ready().await && !core.service_core_outdated().await {
         return Ok(());
     }
     core.install_service_verified().await?;
-    if !macos_service_ready().await {
+    if !privileged_service_ready().await {
         return Err(t!(
             "commands.serviceModeRequiredForFeature",
             feature_label = feature_label
@@ -141,8 +141,9 @@ async fn ensure_macos_service(core: &CoreManager, feature_label: &str) -> Result
 fn compose_active_yaml(
     core: &CoreManager,
     settings: &AppSettings,
+    overrides: &OverrideFileV2,
 ) -> Result<Option<crate::core::composer::ComposeOutput>, String> {
-    core.compose_current(settings)
+    core.compose_current_with_overrides(settings, overrides, false)
 }
 
 async fn auto_activate_if_empty(
@@ -157,6 +158,7 @@ async fn auto_activate_if_empty(
                 sources: vec![CompositionSource {
                     profile_id: profile_id.to_string(),
                     mode: CompositionSourceMode::Full,
+                    dialer_proxy: None,
                 }],
             });
             profile_store::save_settings(&core.paths, &guard)?;
@@ -166,7 +168,9 @@ async fn auto_activate_if_empty(
         }
     };
     if should_activate {
-        let _ = core.reload_or_start(app).await;
+        if let Err(err) = core.reload_or_start(app).await {
+            eprintln!("[vanta] auto-activate reload failed for {profile_id}: {err}");
+        }
     }
     Ok(())
 }
@@ -178,7 +182,7 @@ pub async fn set_leak_protection(
     enabled: bool,
 ) -> Result<RuntimeStatus, String> {
     if enabled {
-        ensure_macos_service(core.inner(), &t!("commands.leakProtection")).await?;
+        ensure_privileged_service(core.inner(), &t!("commands.leakProtection")).await?;
     }
 
     let previous = {
@@ -371,7 +375,7 @@ pub async fn get_protection_overview(
 ) -> Result<ProtectionOverview, String> {
     let settings = core.settings.lock().await.clone();
     let overrides = core.overrides.lock().await.clone();
-    let composed = compose_active_yaml(&core, &settings)?;
+    let composed = compose_active_yaml(&core, &settings, &overrides)?;
     let dns = crate::core::effective_config::preview(composed.as_ref(), &settings, &overrides)?;
     let protection = crate::core::leak_protection::status(&core).await;
     Ok(ProtectionOverview { dns, protection })
@@ -428,7 +432,7 @@ pub async fn get_effective_config(
 ) -> Result<crate::core::effective_config::EffectiveConfigPreview, String> {
     let settings = core.settings.lock().await.clone();
     let overrides = core.overrides.lock().await.clone();
-    let composed = compose_active_yaml(&core, &settings)?;
+    let composed = compose_active_yaml(&core, &settings, &overrides)?;
     crate::core::effective_config::preview_full(composed.as_ref(), &settings, &overrides)
 }
 
@@ -446,8 +450,9 @@ async fn apply_system_proxy_transition(
     previous: &AppSettings,
     next: &AppSettings,
 ) -> Result<(), String> {
-    let endpoint_changed =
-        previous.mixed_port != next.mixed_port || previous.bypass_list != next.bypass_list;
+    let prev_bypass = crate::core::models::effective_system_proxy_bypass(previous);
+    let next_bypass = crate::core::models::effective_system_proxy_bypass(next);
+    let endpoint_changed = previous.mixed_port != next.mixed_port || prev_bypass != next_bypass;
     // The only same-state change that needs an OS write is refreshing an active
     // proxy endpoint (e.g. mixed port or bypass list changed).
     if previous.system_proxy == next.system_proxy && (!next.system_proxy || !endpoint_changed) {
@@ -457,7 +462,7 @@ async fn apply_system_proxy_transition(
     let mut manager = core.system_proxy.lock().await;
     // When turning off, `apply(false, ...)` only undoes what Vanta applied and
     // leaves proxies owned by other apps intact.
-    manager.apply(next.system_proxy, next.mixed_port, &next.bypass_list)?;
+    manager.apply(next.system_proxy, next.mixed_port, &next_bypass)?;
     Ok(())
 }
 
@@ -482,19 +487,27 @@ async fn apply_settings_change(
     if previous.tray_speed != next.tray_speed {
         crate::core::tray::set_tray_speed_enabled(app, next.tray_speed);
     }
+    let pinned_tray_changed = previous.pinned_tray_groups != next.pinned_tray_groups;
     apply_system_proxy_transition(core, previous, next).await?;
 
     core.invalidate_observed_caches().await;
 
     // The privileged helper reads rotation settings when it starts Mihomo.
     // In TUN mode restart only the core so the helper picks up the new policy.
-    if log_policy_changed && next.tun_enabled && core.status().await.core_running {
+    let status = if log_policy_changed && next.tun_enabled && core.status().await.core_running {
         core.start(app).await
     } else if runtime_changed {
         core.reload_or_start(app).await
     } else {
         Ok(core.publish_status(app).await)
+    }?;
+    if pinned_tray_changed {
+        crate::core::tray::spawn_refresh_tray_proxy_groups(app);
     }
+    if previous.global_shortcuts != next.global_shortcuts {
+        crate::core::shortcuts::sync_shortcuts(app, &next.global_shortcuts);
+    }
+    Ok(status)
 }
 
 /// Restore the last known-good settings after a failed apply. The persisted
@@ -529,6 +542,9 @@ async fn rollback_settings_change(
     }
     if failed.tray_speed != previous.tray_speed {
         crate::core::tray::set_tray_speed_enabled(app, previous.tray_speed);
+    }
+    if failed.global_shortcuts != previous.global_shortcuts {
+        crate::core::shortcuts::sync_shortcuts(app, &previous.global_shortcuts);
     }
     if let Err(error) = apply_system_proxy_transition(core, failed, previous).await {
         if first_error.is_none() {
@@ -594,6 +610,10 @@ fn runtime_config_changed(previous: &AppSettings, next: &AppSettings) -> bool {
         || previous.composition != next.composition
         || previous.tun_dns_policy != next.tun_dns_policy
         || previous.tun_dns_nameservers != next.tun_dns_nameservers
+        || previous.tun_stack != next.tun_stack
+        || previous.tun_strict_route != next.tun_strict_route
+        || previous.bypass_entries != next.bypass_entries
+        || previous.delay_test_url != next.delay_test_url
         || previous.core_log_level != next.core_log_level
         || previous.find_process_mode != next.find_process_mode
 }
@@ -651,7 +671,8 @@ pub async fn set_proxy_mode(
 }
 
 /// Re-check runtime side effects after sleep/wake or window resume.
-/// Re-applies the OS proxy if Vanta owns it but the OS dropped it.
+/// Recovers a crashed TUN service core when not explicitly stopped, and
+/// refreshes observed OS proxy state without overwriting user/external changes.
 #[tauri::command]
 pub async fn reconcile_runtime(
     app: AppHandle,
@@ -659,7 +680,7 @@ pub async fn reconcile_runtime(
 ) -> Result<RuntimeStatus, String> {
     core.invalidate_observed_caches().await;
     let settings = core.settings.lock().await.clone();
-    let mut status = core.status().await;
+    let status = core.status().await;
     // Recover a TUN service core that died while the app was hidden/asleep,
     // but never fight an explicit user stop.
     if !status.core_running
@@ -667,18 +688,7 @@ pub async fn reconcile_runtime(
         && !core.is_user_stopped()
         && status.service_installed
     {
-        if let Ok(next) = core.start(&app).await {
-            status = next;
-        }
-    }
-    if status.core_running && settings.system_proxy {
-        let mut manager = core.system_proxy.lock().await;
-        let owned = manager.is_endpoint_owned();
-        if owned && !status.system_proxy {
-            manager.apply(true, settings.mixed_port, &settings.bypass_list)?;
-            drop(manager);
-            core.invalidate_observed_caches().await;
-        }
+        let _ = core.start(&app).await;
     }
     Ok(core.publish_status(&app).await)
 }
@@ -723,10 +733,11 @@ pub(crate) async fn set_system_proxy_inner(
     }
 
     let settings = core.settings.lock().await.clone();
+    let bypass = crate::core::models::effective_system_proxy_bypass(&settings);
     core.system_proxy
         .lock()
         .await
-        .apply(enabled, settings.mixed_port, &settings.bypass_list)?;
+        .apply(enabled, settings.mixed_port, &bypass)?;
     // `apply` remembers the state it asked for; drop the cache so the next
     // status read verifies the real OS state instead.
     core.invalidate_observed_caches().await;
@@ -748,7 +759,7 @@ pub(crate) async fn set_tun_enabled_inner(
     enabled: bool,
 ) -> Result<RuntimeStatus, String> {
     if enabled {
-        ensure_macos_service(core, &t!("common.tunInterface")).await?;
+        ensure_privileged_service(core, &t!("common.tunInterface")).await?;
     }
 
     let (prev_tun, prev_leak_protection) = {
@@ -850,6 +861,50 @@ pub async fn list_profiles(core: State<'_, SharedCore>) -> Result<Vec<ProfileMet
     Ok(profile_store::load_profiles(&core.paths))
 }
 
+async fn inspect_import_source(
+    slot: &crate::core::import::PendingNodeImportSlot,
+    source: crate::core::import::ImportSource,
+) -> Result<ImportPreview, String> {
+    // Parsing up to 16 MB of YAML/Base64 is CPU-bound; keep it off the async
+    // worker so other IPC/tray tasks are not stalled.
+    let (preview, pending_node_raw) = tokio::task::spawn_blocking(move || {
+        crate::core::import::inspect_import_source_with_pending(source)
+    })
+    .await
+    .map_err(|e| t!("core.import.readFileFailed", e = e))?;
+    if let (Some(token), Some(raw)) = (preview.import_token.as_deref(), pending_node_raw) {
+        slot.set(token.to_string(), raw);
+    }
+    Ok(preview)
+}
+
+#[tauri::command]
+pub async fn inspect_import_input(
+    slot: State<'_, crate::core::import::PendingNodeImportSlot>,
+    text: String,
+) -> Result<ImportPreview, String> {
+    inspect_import_source(&slot, crate::core::import::ImportSource::Text(text)).await
+}
+
+#[tauri::command]
+pub async fn inspect_import_file(
+    slot: State<'_, crate::core::import::PendingNodeImportSlot>,
+    path: String,
+) -> Result<ImportPreview, String> {
+    inspect_import_source(
+        &slot,
+        crate::core::import::ImportSource::Path(std::path::PathBuf::from(path)),
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn take_pending_deep_link(
+    slot: State<'_, crate::core::import::PendingDeepLinkSlot>,
+) -> Option<PendingDeepLink> {
+    slot.take()
+}
+
 #[tauri::command]
 pub async fn import_profile_url(
     app: AppHandle,
@@ -857,13 +912,41 @@ pub async fn import_profile_url(
     url: String,
     name: Option<String>,
     headers: Option<std::collections::BTreeMap<String, String>>,
+    fetch_mode: Option<ProfileFetchMode>,
 ) -> Result<ProfileMeta, String> {
+    let trimmed_url = url.trim().to_string();
+    let headers = headers.unwrap_or_default();
+    let mode = fetch_mode.unwrap_or_default();
+    profile_store::validate_remote_url(&trimmed_url)?;
+    profile_store::validate_profile_headers(&headers)?;
+
+    // Perform network I/O without holding `state_lock`.
+    let status = core.status().await;
+    let (body, userinfo) = profile_store::fetch_remote_profile(
+        &trimmed_url,
+        &headers,
+        profile_store::RemoteFetchContext {
+            mode,
+            core_running: status.core_running,
+            mixed_port: status.mixed_port,
+        },
+    )
+    .await?;
+    let _validated_by_core = core.validate_candidate_yaml(&body).await?;
+
     let _state = core.state_lock.lock().await;
-    let meta =
-        profile_store::import_remote_profile(&core.paths, url, name, headers.unwrap_or_default())
-            .await?;
+    let meta = profile_store::save_fetched_remote_profile(
+        &core.paths,
+        trimmed_url,
+        name,
+        headers,
+        mode,
+        body,
+        userinfo,
+    )?;
     core.invalidate_compose_cache();
     auto_activate_if_empty(&app, core.inner(), &meta.id).await?;
+    crate::core::alerts::check_and_notify_profile_alerts(&app, &core.paths);
     Ok(meta)
 }
 
@@ -874,6 +957,41 @@ pub async fn import_profile_local(
     name: String,
     yaml: String,
 ) -> Result<ProfileMeta, String> {
+    let _validated_by_core = core.validate_candidate_yaml(&yaml).await?;
+    let _state = core.state_lock.lock().await;
+    let meta = profile_store::import_local_profile(&core.paths, name, yaml)?;
+    core.invalidate_compose_cache();
+    auto_activate_if_empty(&app, core.inner(), &meta.id).await?;
+    Ok(meta)
+}
+
+#[tauri::command]
+pub async fn import_nodes_as_profile(
+    app: AppHandle,
+    core: State<'_, SharedCore>,
+    node_slot: State<'_, crate::core::import::PendingNodeImportSlot>,
+    name: String,
+    input: Option<String>,
+    import_token: Option<String>,
+) -> Result<ProfileMeta, String> {
+    let resolved_input = match import_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        Some(token) => node_slot
+            .take(token)
+            .ok_or_else(|| t!("core.import.pendingNodeImportExpired"))?,
+        None => input
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| t!("core.import.pendingNodeImportExpired"))?,
+    };
+    let batch = crate::core::node_parser::parse_node_list(&resolved_input)?;
+    let yaml = crate::core::node_parser::synthesize_profile_yaml(&batch)?;
+    if !core.validate_candidate_yaml(&yaml).await? {
+        return Err(t!("core.nodeParser.coreValidationUnavailable"));
+    }
+
     let _state = core.state_lock.lock().await;
     let meta = profile_store::import_local_profile(&core.paths, name, yaml)?;
     core.invalidate_compose_cache();
@@ -887,36 +1005,139 @@ pub async fn refresh_profile(
     core: State<'_, SharedCore>,
     id: String,
 ) -> Result<ProfileMeta, String> {
-    let _state = core.state_lock.lock().await;
-    let previous_yaml = profile_store::read_profile_yaml(&core.paths, &id).ok();
-    let previous_meta = profile_store::load_profiles(&core.paths)
+    profile_store::validate_profile_id(&id)?;
+    let profile = profile_store::load_profiles(&core.paths)
         .into_iter()
-        .find(|profile| profile.id == id);
-    let updated = profile_store::refresh_remote_profile(&core.paths, &id).await?;
+        .find(|p| p.id == id)
+        .ok_or_else(|| t!("commands.profileNotFound"))?;
+    let (_, updated) = core
+        .refresh_remote_profile_validated(&app, &id, &profile.name, true)
+        .await?;
+    crate::core::alerts::check_and_notify_profile_alerts(&app, &core.paths);
+    Ok(updated)
+}
+
+async fn restore_auto_update_setting(app: &AppHandle, core: &CoreManager, changed: bool) {
+    if !changed {
+        return;
+    }
+    let mut settings_guard = core.settings.lock().await;
+    if !settings_guard.auto_update_profiles {
+        settings_guard.auto_update_profiles = true;
+        let _ = profile_store::save_settings(&core.paths, &settings_guard);
+    }
+    drop(settings_guard);
+    core.publish_status(app).await;
+}
+
+#[tauri::command]
+pub async fn rollback_profile_to_previous(
+    app: AppHandle,
+    core: State<'_, SharedCore>,
+    id: String,
+    disable_auto_update: Option<bool>,
+) -> Result<ProfileMeta, String> {
+    profile_store::validate_profile_id(&id)?;
+    let _state = core.state_lock.lock().await;
+    let current_meta = profile_store::load_profiles(&core.paths)
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| t!("commands.profileNotFound"))?;
+    let backup_yaml = profile_store::read_profile_yaml_backup(&core.paths, &id)?;
+    let backup_meta = profile_store::read_profile_backup_meta(&core.paths, &id);
+    let current_yaml = profile_store::read_profile_yaml(&core.paths, &id)?;
+    let active_composition = {
+        let comp = core.settings.lock().await.composition.clone();
+        comp.contains(&id).then_some(comp)
+    };
+    if let Some(ref composition) = active_composition {
+        let overrides = core.overrides.lock().await.clone();
+        let mut yaml_overrides = std::collections::HashMap::new();
+        yaml_overrides.insert(id.clone(), backup_yaml.clone());
+        core.validate_candidate_composition(composition, &yaml_overrides, &overrides)
+            .await?;
+    } else {
+        core.validate_candidate_yaml(&backup_yaml).await?;
+    }
+
+    let disable_auto_update = disable_auto_update.unwrap_or(false);
+    let auto_update_changed = {
+        let mut settings_guard = core.settings.lock().await;
+        let previous = settings_guard.auto_update_profiles;
+        if disable_auto_update && previous {
+            settings_guard.auto_update_profiles = false;
+            if let Err(err) = profile_store::save_settings(&core.paths, &settings_guard) {
+                settings_guard.auto_update_profiles = previous;
+                return Err(err);
+            }
+            true
+        } else {
+            false
+        }
+    };
+    let updated = match profile_store::commit_rolled_back_profile(&core.paths, &id, &backup_yaml) {
+        Ok(updated) => updated,
+        Err(err) => {
+            restore_auto_update_setting(&app, core.inner().as_ref(), auto_update_changed).await;
+            return Err(err);
+        }
+    };
     core.invalidate_compose_cache();
-    let is_active = core.settings.lock().await.composition.contains(&id);
-    if is_active {
+    if active_composition.is_some() {
         if let Err(err) = core.reload_or_start(&app).await {
-            if let Some(previous) = previous_yaml {
-                let _ = profile_store::write_profile_yaml(&core.paths, &id, &previous);
+            let _ = profile_store::write_profile_yaml(&core.paths, &id, &current_yaml);
+            let _ = profile_store::restore_profile_meta(&core.paths, &current_meta);
+            let _ = profile_store::write_profile_yaml_backup(&core.paths, &id, &backup_yaml);
+            if let Some(meta) = &backup_meta {
+                let _ = profile_store::write_profile_backup_meta(&core.paths, &id, meta);
             }
-            if let Some(previous) = previous_meta {
-                let _ = profile_store::restore_profile_meta(&core.paths, &previous);
-            }
+            restore_auto_update_setting(&app, core.inner().as_ref(), auto_update_changed).await;
             core.invalidate_compose_cache();
             return Err(err);
         }
     }
+    if auto_update_changed {
+        core.publish_status(&app).await;
+    }
+    let _ = app.emit("profiles-updated", ());
     Ok(updated)
+}
+
+fn append_source_policy_warnings(
+    diagnostics: &mut ComposeDiagnostics,
+    source_diagnostics: impl IntoIterator<Item = crate::core::models::Diagnostic>,
+) {
+    for diag in source_diagnostics {
+        if diag.owner.kind != "source" {
+            continue;
+        }
+        let duplicate = diagnostics.warnings.iter().any(|warning| {
+            warning.code == diag.code
+                && warning.owner == diag.owner
+                && warning.params == diag.params
+        });
+        if !duplicate {
+            diagnostics
+                .warnings
+                .extend(policy::diagnostics::localize_diagnostics(&[diag]));
+        }
+    }
 }
 
 #[tauri::command]
 pub async fn get_composition_diagnostics(
     core: State<'_, SharedCore>,
 ) -> Result<ComposeDiagnostics, String> {
+    let _state = core.state_lock.lock().await;
     let settings = core.settings.lock().await.clone();
-    let composed = compose_active_yaml(&core, &settings)?;
-    Ok(composed.map(|c| c.diagnostics).unwrap_or_default())
+    let overrides = core.overrides.lock().await.clone();
+    let composed = core.compose_current_with_overrides(&settings, &overrides, false)?;
+    let Some(mut composed) = composed else {
+        return Ok(ComposeDiagnostics::default());
+    };
+    let plan = policy::compile(Some(&composed.topology), &overrides);
+    append_source_policy_warnings(&mut composed.diagnostics, plan.diagnostics);
+    Ok(composed.diagnostics)
 }
 
 #[tauri::command]
@@ -975,6 +1196,7 @@ pub async fn activate_profile(
             sources: vec![CompositionSource {
                 profile_id: id.clone(),
                 mode: CompositionSourceMode::Full,
+                dialer_proxy: None,
             }],
         });
         old
@@ -1063,10 +1285,32 @@ pub async fn delete_profile(
     }
 
     let current_composition = { core.settings.lock().await.composition.clone() };
+    let referencing_sources: Vec<String> = current_composition
+        .sources
+        .iter()
+        .filter(|source| source.profile_id != id)
+        .filter(|source| {
+            matches!(
+                source.dialer_proxy.as_ref(),
+                Some(GroupTargetRef::ProfileDefault { profile_id })
+                    | Some(GroupTargetRef::ProfileGroup { profile_id, .. })
+                    if profile_id == &id
+            )
+        })
+        .map(|source| source.profile_id.clone())
+        .collect();
+    if !referencing_sources.is_empty() {
+        let sep = t!("commands.listSeparator");
+        return Err(t!(
+            "commands.profileReferencedByDialer",
+            owners = referencing_sources.join(&sep)
+        ));
+    }
     if current_composition.contains(&id) {
         let mut next = current_composition;
         next.sources.retain(|source| source.profile_id != id);
-        let candidate = core.compose_for(&next, &std::collections::HashMap::new())?;
+        let candidate =
+            core.compose_for_with_overrides(&next, &std::collections::HashMap::new(), &overrides)?;
         policy::compile_validated(candidate.as_ref().map(|c| &c.topology), &overrides)?;
     }
 
@@ -1111,9 +1355,11 @@ pub async fn update_profile_meta(
     name: String,
     url: Option<String>,
     headers: Option<std::collections::BTreeMap<String, String>>,
+    fetch_mode: Option<ProfileFetchMode>,
 ) -> Result<ProfileMeta, String> {
     let _state = core.state_lock.lock().await;
-    let updated = profile_store::update_profile_meta(&core.paths, &id, name, url, headers)?;
+    let updated =
+        profile_store::update_profile_meta(&core.paths, &id, name, url, headers, fetch_mode)?;
     core.invalidate_compose_cache();
     Ok(updated)
 }
@@ -1146,7 +1392,7 @@ pub async fn get_policy_workspace(
     let topology = if settings.composition.is_empty() {
         ComposedTopology::from_base_yaml()
     } else {
-        core.compose_current_cached(&settings, true)?
+        core.compose_current_with_overrides(&settings, &overrides, true)?
             .map(|output| output.topology)
             .ok_or_else(|| t!("commands.buildTopologyFailed"))?
     };
@@ -1183,7 +1429,7 @@ pub async fn test_rule_match(
     if let Some(rules) = rules {
         overrides.rules = rules;
     }
-    let composed = compose_active_yaml(&core, &settings)?;
+    let composed = compose_active_yaml(&core, &settings, &overrides)?;
     let planned = build_rule_plan_from_composed(composed.as_ref(), &settings, &overrides)?;
     Ok(crate::core::rule_test::evaluate(&planned, &input))
 }
@@ -1224,7 +1470,7 @@ pub async fn test_rule_match_preflight(
     }
     let settings = core.settings.lock().await.clone();
     let current = core.overrides.lock().await.clone();
-    let composed = compose_active_yaml(&core, &settings)?;
+    let composed = compose_active_yaml(&core, &settings, &current)?;
     let draft = rules.unwrap_or_else(|| current.rules.clone());
     evaluate_rule_preflight(
         composed.as_ref(),
@@ -1247,7 +1493,7 @@ pub async fn get_rule_workspace(core: State<'_, SharedCore>) -> Result<RuleWorks
         .iter()
         .filter_map(|source| profiles.iter().find(|p| p.id == source.profile_id))
         .collect();
-    let composed = compose_active_yaml(&core, &settings)?;
+    let composed = compose_active_yaml(&core, &settings, &overrides)?;
     let compiled = policy::compile(composed.as_ref().map(|output| &output.topology), &overrides);
     let expected_rules = build_rule_plan_from_compiled(composed.as_ref(), &settings, &compiled);
     let profile_rules = expected_rules
@@ -1320,7 +1566,7 @@ pub async fn apply_overrides(
     };
 
     let settings = core.settings.lock().await.clone();
-    let composed = core.compose_current_cached(&settings, false)?;
+    let composed = core.compose_current_with_overrides(&settings, &draft, false)?;
     let plan = policy::compile(composed.as_ref().map(|output| &output.topology), &draft);
     let localized = policy::diagnostics::localize_diagnostics(&plan.diagnostics);
 
@@ -1460,6 +1706,31 @@ pub async fn clear_traffic_stats(core: State<'_, SharedCore>) -> Result<(), Stri
         .map_err(|e| t!("commands.trafficStatsClearTaskFailed", e = e))?
 }
 
+#[tauri::command]
+pub async fn list_running_apps(
+    core: State<'_, SharedCore>,
+) -> Result<Vec<crate::core::models::RunningAppInfo>, String> {
+    traffic_stats::list_running_apps(&core).await
+}
+
+#[tauri::command]
+pub fn get_global_shortcut_status(
+    app: AppHandle,
+) -> Vec<crate::core::models::GlobalShortcutActionStatus> {
+    crate::core::shortcuts::current_status(&app)
+}
+
+#[tauri::command]
+pub async fn import_local_geodata(
+    app: AppHandle,
+    core: State<'_, SharedCore>,
+    file_name: String,
+    source_path: String,
+) -> Result<GeodataStatus, String> {
+    core.import_local_geodata(&app, &file_name, std::path::Path::new(&source_path))
+        .await
+}
+
 // ---------- Runtime logs ----------
 
 #[tauri::command]
@@ -1490,6 +1761,87 @@ pub async fn clear_logs(core: State<'_, SharedCore>) -> Result<(), String> {
         .map_err(|e| t!("commands.clearLogsTaskFailed", e = e))?
 }
 
+// ---------- LAN Addresses ----------
+
+const VIRTUAL_IFACE_PREFIXES: &[&str] = &[
+    "utun",
+    "awdl",
+    "llw",
+    "bridge",
+    "lo",
+    "tun",
+    "tap",
+    "docker",
+    "veth",
+    "virbr",
+    "vmnet",
+    "vboxnet",
+    "tailscale",
+    "wg",
+    "zt",
+    "anpi",
+    "ap",
+    "p2p",
+    "vethernet",
+    "wintun",
+    "loopback",
+];
+
+fn is_virtual_interface_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    VIRTUAL_IFACE_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+fn filter_lan_interfaces(raw: Vec<(String, std::net::IpAddr)>) -> Vec<LanAddress> {
+    let mut seen = std::collections::HashSet::new();
+    let mut list: Vec<(bool, LanAddress)> = Vec::new();
+    for (iface, addr) in raw {
+        let std::net::IpAddr::V4(v4) = addr else {
+            continue;
+        };
+        if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
+            continue;
+        }
+        if is_virtual_interface_name(&iface) {
+            continue;
+        }
+        let ip_str = v4.to_string();
+        if !seen.insert(ip_str.clone()) {
+            continue;
+        }
+        list.push((
+            v4.is_private(),
+            LanAddress {
+                interface: iface,
+                ip: ip_str,
+            },
+        ));
+    }
+    list.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.interface.cmp(&b.1.interface))
+            .then_with(|| a.1.ip.cmp(&b.1.ip))
+    });
+    list.into_iter().map(|(_, item)| item).collect()
+}
+
+#[tauri::command]
+pub async fn list_lan_addresses() -> Result<Vec<LanAddress>, String> {
+    tokio::task::spawn_blocking(|| {
+        let addrs =
+            if_addrs::get_if_addrs().map_err(|e| t!("commands.listLanAddressesFailed", e = e))?;
+        let raw = addrs
+            .into_iter()
+            .map(|iface| (iface.name, iface.addr.ip()))
+            .collect();
+        Ok(filter_lan_interfaces(raw))
+    })
+    .await
+    .map_err(|e| t!("commands.listLanAddressesFailed", e = e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::{evaluate_rule_preflight, persist_proxy_mode, runtime_config_changed};
@@ -1505,6 +1857,7 @@ mod tests {
                 label: "P",
                 mode: CompositionSourceMode::Full,
                 raw_yaml: raw,
+                dialer_proxy: None,
             }],
             &ComposeOptions::default(),
         )
@@ -1658,5 +2011,87 @@ mod tests {
         let full = paired.full.matched.expect("shadowing rule should match");
         assert_eq!(full.rule_id, "custom:rule-shadow01");
         assert_eq!(full.source, RuleSource::Custom);
+    }
+
+    #[test]
+    fn appends_source_policy_warnings_and_deduplicates() {
+        use super::append_source_policy_warnings;
+        use crate::core::models::{DiagnosticSeverity, LocalizedDiagnostic};
+        use crate::core::policy::diagnostics;
+
+        let source_diag = diagnostics::warning(
+            diagnostics::SOURCE_DIALER_PROXY_CYCLE,
+            diagnostics::source_owner("p1"),
+            Some("dialerProxy"),
+            diagnostics::params(&[("cycle", "A -> B -> A".to_string())]),
+        );
+        let policy_diag = diagnostics::warning(
+            diagnostics::POLICY_UNUSED,
+            diagnostics::policy_owner("pol-12345678"),
+            None,
+            diagnostics::params(&[]),
+        );
+        let mut compose = crate::core::models::ComposeDiagnostics::default();
+        compose.warnings.push(LocalizedDiagnostic {
+            code: source_diag.code.clone(),
+            severity: DiagnosticSeverity::Warning,
+            owner: source_diag.owner.clone(),
+            field: source_diag.field.clone(),
+            params: source_diag.params.clone(),
+            message: "existing".to_string(),
+        });
+
+        append_source_policy_warnings(&mut compose, vec![source_diag.clone(), policy_diag]);
+        assert_eq!(compose.warnings.len(), 1);
+
+        let mut empty = crate::core::models::ComposeDiagnostics::default();
+        append_source_policy_warnings(&mut empty, vec![source_diag]);
+        assert_eq!(empty.warnings.len(), 1);
+        assert_eq!(
+            empty.warnings[0].code,
+            diagnostics::SOURCE_DIALER_PROXY_CYCLE
+        );
+    }
+
+    #[test]
+    fn filter_lan_interfaces_excludes_virtual_and_non_lan_ipv4() {
+        use super::filter_lan_interfaces;
+        use std::net::IpAddr;
+
+        let raw = vec![
+            ("lo0".to_string(), "127.0.0.1".parse::<IpAddr>().unwrap()),
+            ("utun3".to_string(), "198.18.0.1".parse::<IpAddr>().unwrap()),
+            (
+                "awdl0".to_string(),
+                "192.168.1.99".parse::<IpAddr>().unwrap(),
+            ),
+            (
+                "llw0".to_string(),
+                "192.168.1.98".parse::<IpAddr>().unwrap(),
+            ),
+            (
+                "bridge100".to_string(),
+                "192.168.64.1".parse::<IpAddr>().unwrap(),
+            ),
+            ("en0".to_string(), "169.254.1.2".parse::<IpAddr>().unwrap()),
+            ("en0".to_string(), "2001:db8::1".parse::<IpAddr>().unwrap()),
+            ("en1".to_string(), "10.0.0.12".parse::<IpAddr>().unwrap()),
+            ("en0".to_string(), "192.168.1.20".parse::<IpAddr>().unwrap()),
+            ("en0".to_string(), "192.168.1.20".parse::<IpAddr>().unwrap()),
+            ("eth0".to_string(), "203.0.113.5".parse::<IpAddr>().unwrap()),
+        ];
+        let result = filter_lan_interfaces(raw);
+        let pairs: Vec<(&str, &str)> = result
+            .iter()
+            .map(|item| (item.interface.as_str(), item.ip.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("en0", "192.168.1.20"),
+                ("en1", "10.0.0.12"),
+                ("eth0", "203.0.113.5"),
+            ]
+        );
     }
 }

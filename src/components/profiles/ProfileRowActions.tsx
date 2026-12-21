@@ -5,6 +5,7 @@ import {
   Copy,
   CopyPlus,
   Download,
+  History,
   MoreHorizontal,
   Pencil,
   RefreshCw,
@@ -25,6 +26,7 @@ export function ProfileRowActions({
   onEditMeta,
   onEditYaml,
   onDelete,
+  onRollback,
 }: {
   profile: ProfileMeta;
   isRemote: boolean;
@@ -33,6 +35,7 @@ export function ProfileRowActions({
   onEditMeta: () => void;
   onEditYaml: () => void;
   onDelete: () => void;
+  onRollback?: () => void;
 }) {
   const { t } = useTranslation();
   const cloneProfileToLocal = useAppStore((s) => s.cloneProfileToLocal);
@@ -167,6 +170,13 @@ export function ProfileRowActions({
                   label={t("profiles.actions.viewYaml")}
                   onClick={withAction(onEditYaml)}
                 />
+                {profile.hasPreviousVersion && onRollback && (
+                  <MenuItemButton
+                    icon={History}
+                    label={t("profiles.actions.rollback")}
+                    onClick={withAction(onRollback)}
+                  />
+                )}
               </>
             ) : (
               <>

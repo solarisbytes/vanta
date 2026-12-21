@@ -1,3 +1,4 @@
+import { DEFAULT_DELAY_TEST_URL } from "@/lib/defaults";
 import type { StateCreator } from "zustand";
 import i18n from "@/i18n";
 import { createUniqueId } from "@/lib/format";
@@ -27,6 +28,12 @@ import {
   VALID_THEMES,
 } from "../uiPersistence";
 
+const EMPTY_ADD_PROFILE_MODAL: UiSliceState["addProfileModal"] = {
+  open: false,
+  initialDeepLink: null,
+  initialImportPreview: null,
+};
+
 export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set, get) => {
   const persistUiState = (patch: UiStatePatch) => {
     const { theme, language, sidebarCollapsed, activePage } = get();
@@ -38,6 +45,8 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
     settingsSectionFocus: null,
     sidebarCollapsed: INITIAL_UI_STATE.sidebarCollapsed,
     commandOpen: false,
+    targetDiagnostics: { open: false, target: "", probeNode: null },
+    addProfileModal: EMPTY_ADD_PROFILE_MODAL,
     theme: INITIAL_UI_STATE.theme,
     language: INITIAL_UI_STATE.language,
     hydrated: false,
@@ -136,6 +145,17 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
             tunDnsPolicy: settings.tunDnsPolicy ?? "leak_safe",
             tunDnsNameservers:
               settings.tunDnsNameservers ?? "https://1.1.1.1/dns-query, https://8.8.8.8/dns-query",
+            tunStack: settings.tunStack ?? "mixed",
+            tunStrictRoute: settings.tunStrictRoute ?? true,
+            bypassEntries: settings.bypassEntries ?? [],
+            delayTestUrl: settings.delayTestUrl ?? DEFAULT_DELAY_TEST_URL,
+            pinnedTrayGroups: settings.pinnedTrayGroups ?? [],
+            globalShortcuts: settings.globalShortcuts ?? {
+              toggleSystemProxy: null,
+              toggleTun: null,
+              cycleMode: null,
+              toggleWindow: null,
+            },
           });
         }
         // Apply runtime status AFTER settings so observed OS/core state wins over persisted intent
@@ -181,6 +201,19 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
       persistUiState({ sidebarCollapsed: next });
     },
     setCommandOpen: (commandOpen) => set({ commandOpen }),
+    openTargetDiagnostics: (target = "", probeNode = null) =>
+      set({ targetDiagnostics: { open: true, target, probeNode } }),
+    closeTargetDiagnostics: () =>
+      set((s) => ({ targetDiagnostics: { ...s.targetDiagnostics, open: false } })),
+    openAddProfileModal: (options) =>
+      set({
+        addProfileModal: {
+          open: true,
+          initialDeepLink: options?.initialDeepLink ?? null,
+          initialImportPreview: options?.initialImportPreview ?? null,
+        },
+      }),
+    closeAddProfileModal: () => set({ addProfileModal: EMPTY_ADD_PROFILE_MODAL }),
     setTheme: (theme) => {
       set({ theme });
       persistUiState({ theme });

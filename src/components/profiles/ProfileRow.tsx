@@ -1,42 +1,79 @@
 import { useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, CheckCircle2, Circle, Loader2 } from "lucide-react";
-import { Button, Icon, Num, UnstyledButton } from "@/components/ui";
+import { Button, Icon, Num, Select, UnstyledButton } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { extractHostname, formatBytes, formatExpireDate, formatRelativeTime } from "@/lib/format";
 import { useAppStore } from "@/stores/useAppStore";
-import type { CompositionSourceMode, ProfileMeta } from "@/types/vanta";
+import type { CompositionSourceMode, GroupTargetRef, ProfileMeta } from "@/types/vanta";
 import { ProfileRowActions } from "./ProfileRowActions";
+
+function encodeDialerRef(ref: GroupTargetRef | null | undefined): string {
+  if (!ref) return "";
+  switch (ref.kind) {
+    case "mainGroup":
+      return "main";
+    case "policy":
+      return `policy:${ref.id}`;
+    case "profileDefault":
+      return `default:${ref.profileId}`;
+    case "profileGroup":
+      return `group:${ref.profileId}\u0000${ref.group}`;
+  }
+}
+
+function decodeDialerRef(value: string): GroupTargetRef | null {
+  if (!value) return null;
+  if (value === "main") return { kind: "mainGroup" };
+  if (value.startsWith("policy:")) return { kind: "policy", id: value.slice(7) };
+  if (value.startsWith("default:")) return { kind: "profileDefault", profileId: value.slice(8) };
+  if (value.startsWith("group:")) {
+    const rest = value.slice(6);
+    const sep = rest.indexOf("\u0000");
+    if (sep > 0) {
+      return { kind: "profileGroup", profileId: rest.slice(0, sep), group: rest.slice(sep + 1) };
+    }
+  }
+  return null;
+}
 
 export function ProfileRow({
   profile,
   isActive,
   showActiveState = true,
   sourceMode,
+  dialerProxy = null,
+  dialerOptions = [],
   priorityIndex = -1,
   enabledCount = 0,
   onToggleEnabled,
   onChangeMode,
+  onChangeDialerProxy,
   onMoveUp,
   onMoveDown,
   onEditMeta,
   onEditYaml,
   onDelete,
+  onRollback,
 }: {
   profile: ProfileMeta;
   isActive: boolean;
   /** When false, suppress the selected highlight and active indicator (e.g. single active row on Dashboard). */
   showActiveState?: boolean;
   sourceMode?: CompositionSourceMode;
+  dialerProxy?: GroupTargetRef | null;
+  dialerOptions?: Array<{ label: string; value: GroupTargetRef }>;
   priorityIndex?: number;
   enabledCount?: number;
   onToggleEnabled?: () => Promise<void> | void;
   onChangeMode?: (mode: CompositionSourceMode) => Promise<void> | void;
+  onChangeDialerProxy?: (dialerProxy: GroupTargetRef | null) => Promise<void> | void;
   onMoveUp?: () => Promise<void> | void;
   onMoveDown?: () => Promise<void> | void;
   onEditMeta: (profile: ProfileMeta) => void;
   onEditYaml: (profile: ProfileMeta) => void;
   onDelete: (profile: ProfileMeta) => void;
+  onRollback?: (profile: ProfileMeta) => void;
 }) {
   const { t } = useTranslation();
   const activateProfile = useAppStore((s) => s.activateProfile);
@@ -117,6 +154,11 @@ export function ProfileRow({
     else onEditYaml(profile);
   };
 
+  const dialerValue = encodeDialerRef(dialerProxy);
+  const hasStaleDialer =
+    Boolean(dialerValue) &&
+    !dialerOptions.some((opt) => encodeDialerRef(opt.value) === dialerValue);
+
   function renderSubtitle() {
     if (!isRemote) return t("profiles.row.localYaml");
     if (showHost) {
@@ -195,6 +237,36 @@ export function ProfileRow({
       )}
 
       <div className="flex items-center justify-end gap-1">
+        {isActive &&
+          showActiveState &&
+          onChangeDialerProxy &&
+          (dialerOptions.length > 0 || dialerProxy) && (
+            <Select
+              size="xs"
+              aria-label={t("profiles.composition.dialerAria", { name: profile.name })}
+              title={t("profiles.composition.dialerTitle")}
+              disabled={busy}
+              value={dialerValue}
+              onChange={(e) => {
+                const next = decodeDialerRef(e.target.value);
+                void handleMove(() => onChangeDialerProxy(next));
+              }}
+              className="w-28"
+            >
+              <option value="">{t("profiles.composition.dialerNone")}</option>
+              {hasStaleDialer && (
+                <option value={dialerValue}>{t("profiles.composition.dialerMissing")}</option>
+              )}
+              {dialerOptions.map((opt) => {
+                const val = encodeDialerRef(opt.value);
+                return (
+                  <option key={val} value={val}>
+                    {t("profiles.composition.dialerOption", { target: opt.label })}
+                  </option>
+                );
+              })}
+            </Select>
+          )}
         {isActive &&
           showActiveState &&
           sourceMode &&
@@ -280,6 +352,7 @@ export function ProfileRow({
           onEditMeta={() => onEditMeta(profile)}
           onEditYaml={() => onEditYaml(profile)}
           onDelete={() => onDelete(profile)}
+          onRollback={onRollback ? () => onRollback(profile) : undefined}
         />
       </div>
     </div>

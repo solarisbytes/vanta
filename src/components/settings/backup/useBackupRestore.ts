@@ -28,6 +28,7 @@ export function useBackupRestore(
   const [snapshotsError, setSnapshotsError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [overwriteExisting, setOverwriteExisting] = useState(true);
+  const [passphrase, setPassphrase] = useState("");
   const [preview, setPreview] = useState<RestorePreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [confirmRestoreOpen, setConfirmRestoreOpen] = useState(false);
@@ -48,6 +49,7 @@ export function useBackupRestore(
     setSnapshotsError(null);
     setSelectedFile(null);
     setOverwriteExisting(true);
+    setPassphrase("");
     invalidatePreview();
     setConfirmRestoreOpen(false);
   }, [invalidatePreview, snapshotsRequest]);
@@ -76,6 +78,7 @@ export function useBackupRestore(
     (fileName: string) => {
       invalidatePreview();
       setConfirmRestoreOpen(false);
+      setPassphrase("");
       setSelectedFile(fileName);
     },
     [invalidatePreview]
@@ -98,7 +101,12 @@ export function useBackupRestore(
     setPreviewLoading(true);
     setConfirmRestoreOpen(false);
     try {
-      const plan = await previewBackupRestore(channelId, fileName, overwrite);
+      const plan = await previewBackupRestore(
+        channelId,
+        fileName,
+        overwrite,
+        passphrase || undefined
+      );
       if (!previewRequest.isLatest(requestId)) return;
       setPreview(plan);
     } catch (err) {
@@ -110,13 +118,27 @@ export function useBackupRestore(
         setPreviewLoading(false);
       }
     }
-  }, [channelId, selectedFile, previewLoading, overwriteExisting, previewRequest, pushToast, t]);
+  }, [
+    channelId,
+    selectedFile,
+    previewLoading,
+    overwriteExisting,
+    passphrase,
+    previewRequest,
+    pushToast,
+    t,
+  ]);
 
   const handleRestore = useCallback(async () => {
     if (!selectedFile || restoring || !channelId) return;
     setRestoring(true);
     try {
-      const result = await restoreBackupSnapshot(channelId, selectedFile, overwriteExisting);
+      const result = await restoreBackupSnapshot(
+        channelId,
+        selectedFile,
+        overwriteExisting,
+        passphrase || undefined
+      );
       if (result) {
         const syntaxOnly = result.reloaded && !result.validatedWithMihomo;
         pushToast({
@@ -142,6 +164,7 @@ export function useBackupRestore(
         setConfirmRestoreOpen(false);
         invalidatePreview();
         setSelectedFile(null);
+        setPassphrase("");
       }
     } catch (err) {
       showErrorToast(pushToast, t("settings.backup.toast.restoreFailed"), err);
@@ -153,6 +176,7 @@ export function useBackupRestore(
     selectedFile,
     restoring,
     overwriteExisting,
+    passphrase,
     pushToast,
     reloadProfiles,
     hydrateOverrides,
@@ -172,12 +196,14 @@ export function useBackupRestore(
     snapshotsError,
     selectedFile,
     overwriteExisting,
+    passphrase,
     preview,
     previewLoading,
     confirmRestoreOpen,
     restoring,
     appliedCount,
     skippedCount,
+    setPassphrase,
     setConfirmRestoreOpen,
     loadSnapshots,
     selectFile,

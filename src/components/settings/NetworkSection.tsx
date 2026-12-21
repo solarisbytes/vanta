@@ -3,7 +3,9 @@ import { useTranslation } from "react-i18next";
 import { ServiceModeControl } from "@/components/dashboard/ServiceModeControl";
 import { SystemProxySwitch } from "@/components/systemProxy/SystemProxySwitch";
 import { useAppStore } from "@/stores/useAppStore";
+import { ProxyToolkitDrawer } from "@/components/network/ProxyToolkitDrawer";
 import { BypassDrawer } from "./BypassDrawer";
+import { CoreTuningDrawer } from "./CoreTuningDrawer";
 import { PortDrawer } from "./PortDrawer";
 import { SettingsSection } from "./SettingsSection";
 import { SettingsDivider, SettingsRow, SettingsRowChevron, SettingsSwitchRow } from "./SettingsRow";
@@ -19,10 +21,14 @@ export function NetworkSection() {
   const allowLan = useAppStore((s) => s.allowLan);
   const ipv6 = useAppStore((s) => s.ipv6);
   const bypassList = useAppStore((s) => s.bypassList);
+  const tunStack = useAppStore((s) => s.tunStack);
+  const bypassEntries = useAppStore((s) => s.bypassEntries);
   const updateSettings = useAppStore((s) => s.updateSettings);
 
   const [portOpen, setPortOpen] = useState(false);
   const [bypassOpen, setBypassOpen] = useState(false);
+  const [tuningOpen, setTuningOpen] = useState(false);
+  const [toolkitOpen, setToolkitOpen] = useState(false);
 
   const bypassCount = bypassList
     .split(/[\n,]/)
@@ -59,6 +65,15 @@ export function NetworkSection() {
           onCheckedChange={(v) => void updateSettings({ allowLan: v })}
         />
 
+        <SettingsRow
+          id="network-dev-toolkit"
+          title={t("settings.network.toolkit.title")}
+          description={t("settings.network.toolkit.description")}
+          onClick={() => setToolkitOpen(true)}
+        >
+          <SettingsRowChevron />
+        </SettingsRow>
+
         <SettingsSwitchRow
           id="network-ipv6"
           title="IPv6"
@@ -82,10 +97,29 @@ export function NetworkSection() {
             <SettingsRowChevron />
           </div>
         </SettingsRow>
+
+        <SettingsRow
+          id="network-core-tuning"
+          title={t("settings.network.coreTuning.title")}
+          description={t("settings.network.coreTuning.description")}
+          onClick={() => setTuningOpen(true)}
+        >
+          <div className="flex shrink-0 items-center gap-1.5 text-xs text-fg-muted">
+            <Num>
+              {t("settings.network.coreTuning.summary", {
+                stack: tunStack,
+                count: bypassEntries.length,
+              })}
+            </Num>
+            <SettingsRowChevron />
+          </div>
+        </SettingsRow>
       </SettingsSection>
 
       <PortDrawer open={portOpen} currentPort={mixedPort} onClose={() => setPortOpen(false)} />
       <BypassDrawer open={bypassOpen} onClose={() => setBypassOpen(false)} />
+      <CoreTuningDrawer open={tuningOpen} onClose={() => setTuningOpen(false)} />
+      <ProxyToolkitDrawer open={toolkitOpen} onClose={() => setToolkitOpen(false)} />
     </>
   );
 }

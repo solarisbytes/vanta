@@ -51,6 +51,11 @@
     ]
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["clash"]
+      }
+    },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJBNjNBODI1QTFFMEQ4QTkKUldTcDJPQ2hKYWhqdWxneUQ1ZU95K1dld0U5SzhDOXNtTDQxcWdtU0pYS0pnajAzMHJ6ZHdGVEQK",
       "endpoints": ["https://github.com/solarisbytes/vanta/releases/latest/download/latest.json"],
