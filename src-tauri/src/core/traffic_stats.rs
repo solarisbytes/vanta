@@ -486,13 +486,15 @@ fn host_label(metadata: &RawMetadata) -> String {
     join_host_port(&metadata.destination_ip, &metadata.destination_port)
 }
 
+/// Mihomo reports `chains` node-first (e.g. `[node, innerGroup, outerGroup]`),
+/// so the first non-empty hop is the concrete outbound that carried the traffic.
 fn egress_label(chains: &[String]) -> String {
     chains
         .iter()
-        .rev()
-        .find(|name| !name.trim().is_empty())
-        .map(|name| name.trim().to_string())
-        .unwrap_or_else(|| UNKNOWN_LABEL.to_string())
+        .map(|name| name.trim())
+        .find(|name| !name.is_empty())
+        .unwrap_or(UNKNOWN_LABEL)
+        .to_string()
 }
 
 fn parse_start_ms(start: Option<&str>, now_ms: u64) -> u64 {
@@ -897,7 +899,7 @@ mod tests {
             upload,
             download,
             start: None,
-            chains: vec!["Proxy".to_string(), egress.to_string()],
+            chains: vec![egress.to_string(), "Proxy".to_string()],
             rule: "MATCH".to_string(),
             rule_payload: String::new(),
         }
@@ -1026,14 +1028,18 @@ mod tests {
     }
 
     #[test]
-    fn missing_host_falls_back_to_destination_and_egress_uses_last_chain() {
+    fn missing_host_falls_back_to_destination_and_port() {
         let metadata = RawMetadata {
             destination_ip: "2001:db8::1".to_string(),
             destination_port: "443".to_string(),
             ..RawMetadata::default()
         };
         assert_eq!(host_label(&metadata), "[2001:db8::1]:443");
-        let chains = vec!["Select".to_string(), "Node".to_string(), String::new()];
+    }
+
+    #[test]
+    fn egress_label_uses_first_non_empty_chain_entry() {
+        let chains = vec![String::new(), "Node".to_string(), "Select".to_string()];
         assert_eq!(egress_label(&chains), "Node");
         assert_eq!(egress_label(&[]), "未知");
     }
