@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/ins
 指定版本或安装目录：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash -s v0.2.0
+curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash -s v0.3.0
 curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | INSTALL_DIR="$HOME/Applications" bash
 ```
 
