@@ -17,6 +17,8 @@ import { focusSettingsControl } from "@/components/settings/SettingsSection";
 import { applySettingsSearch } from "@/components/settings/settingsSearch";
 import { useAppStore } from "@/stores/useAppStore";
 
+const SEARCH_DEBOUNCE_MS = 120;
+
 export function SettingsPage() {
   const { t } = useTranslation();
   const settingsSectionFocus = useAppStore((s) => s.settingsSectionFocus);
@@ -25,29 +27,39 @@ export function SettingsPage() {
   const [noMatches, setNoMatches] = useState(false);
   const sectionsRef = useRef<HTMLDivElement>(null);
 
-  const runSearch = useCallback((value: string) => {
+  const applySearch = useCallback((value: string) => {
     const root = sectionsRef.current;
     if (!root) return;
-    const active = value.trim() !== "";
-    setNoMatches(active && !applySettingsSearch(root, value));
+    const anyVisible = applySettingsSearch(root, value);
+    setNoMatches(value.trim() !== "" && !anyVisible);
   }, []);
 
   const clearFilter = useCallback(() => {
     setQuery("");
-    const root = sectionsRef.current;
-    if (root) applySettingsSearch(root, "");
-  }, []);
+    applySearch("");
+  }, [applySearch]);
 
-  // Re-apply the filter when the query changes or section content changes
-  // (async-loaded status blocks, conditional rows).
+  // Debounce filtering so typing stays responsive; the input value updates
+  // immediately while the DOM filter runs once typing settles. Clearing the
+  // query restores the list right away.
   useEffect(() => {
-    runSearch(query);
+    if (query === "") {
+      applySearch("");
+      return;
+    }
+    const timer = window.setTimeout(() => applySearch(query), SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [query, applySearch]);
+
+  // Re-apply the filter when async section content changes (status blocks,
+  // conditional rows) while a query is active.
+  useEffect(() => {
     const root = sectionsRef.current;
     if (!root || !query.trim()) return;
-    const observer = new MutationObserver(() => runSearch(query));
+    const observer = new MutationObserver(() => applySearch(query));
     observer.observe(root, { childList: true, subtree: true, characterData: true });
     return () => observer.disconnect();
-  }, [query, runSearch]);
+  }, [query, applySearch]);
 
   // Handle cross-page section deep-links (e.g. from Dashboard / Traffic / Connections).
   useEffect(() => {
