@@ -3,12 +3,17 @@ use crate::t;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 use tauri::AppHandle;
 use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
 pub const DEFAULT_RELEASE_ENDPOINT: &str =
     "https://github.com/solarisbytes/vanta/releases/latest/download/latest.json";
+
+/// Only update leftovers idle for at least this long are removed, so a concurrent
+/// instance that is in the middle of an update is left alone.
+const STALE_UPDATE_ARTIFACT_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// Keep persisted release notes bounded even if a release body is unexpectedly huge.
 const MAX_RELEASE_NOTES_CHARS: usize = 8_000;
@@ -113,6 +118,96 @@ pub fn error_message(error: &tauri_plugin_updater::Error) -> String {
     }
 }
 
+/// Remove leftovers from previous desktop updates so they do not accumulate:
+///
+/// - staging binaries left by an interrupted core update (`bin/.mihomo-staging-*`)
+/// - the Windows installer temp dirs/files the updater plugin creates under
+///   `%TEMP%` (`Vanta-<version>-updater-*` / `Vanta-<version>-installer*`); the
+///   plugin exits the process without running its temp cleanup, so they stay behind.
+///
+/// Best effort: only entries untouched for over an hour are removed, so a
+/// concurrent instance that is mid-update is never disturbed; locked entries are
+/// left for a later launch.
+pub fn cleanup_stale_update_artifacts(root: &Path) {
+    cleanup_stale_update_artifacts_in(root, &std::env::temp_dir());
+}
+
+fn cleanup_stale_update_artifacts_in(root: &Path, temp_dir: &Path) {
+    let now = SystemTime::now();
+    let active_staging = format!(".mihomo-staging-{}", std::process::id());
+    if let Ok(entries) = std::fs::read_dir(root.join("bin")) {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if name.starts_with(".mihomo-staging-")
+                && name != active_staging
+                && is_stale_entry(&entry, now)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    let Ok(entries) = std::fs::read_dir(temp_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if !is_vanta_updater_artifact(name) || !is_stale_entry(&entry, now) {
+            continue;
+        }
+        remove_entry(&entry);
+    }
+}
+
+fn remove_entry(entry: &std::fs::DirEntry) {
+    let path = entry.path();
+    match entry.file_type() {
+        Ok(kind) if kind.is_dir() => {
+            let _ = std::fs::remove_dir_all(path);
+        }
+        Ok(_) => {
+            let _ = std::fs::remove_file(path);
+        }
+        Err(_) => {}
+    }
+}
+
+fn is_stale_entry(entry: &std::fs::DirEntry, now: SystemTime) -> bool {
+    entry
+        .metadata()
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|modified| now.duration_since(modified).ok())
+        .is_some_and(|age| age >= STALE_UPDATE_ARTIFACT_AGE)
+}
+
+/// Matches the updater plugin's temp names for this app only:
+/// `Vanta-<version>-updater-<rand>` and `Vanta-<version>-installer.<ext>`.
+fn is_vanta_updater_artifact(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("Vanta-") else {
+        return false;
+    };
+    rest.split_once("-updater-")
+        .or_else(|| rest.split_once("-installer"))
+        .is_some_and(|(version, _)| is_version_like(version))
+}
+
+fn is_version_like(version: &str) -> bool {
+    // `X.Y` or `X.Y.Z`, optionally followed by `-prerelease`/`+build` metadata.
+    let core = version.split(['-', '+']).next().unwrap_or_default();
+    let parts: Vec<&str> = core.split('.').collect();
+    (2..=3).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// Ask the configured update endpoint for a newer signed desktop release.
 pub async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
     let endpoint =
@@ -151,6 +246,88 @@ mod tests {
         assert_eq!(loaded.latest_version.as_deref(), Some("0.2.0"));
         assert_eq!(loaded.release_notes.as_deref(), Some("notes"));
         assert_eq!(loaded.release_date, Some(456));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_removes_only_stale_update_artifacts() {
+        use std::time::{Duration, SystemTime};
+
+        fn age_path(path: &Path) {
+            let file = fs::File::open(path).expect("open for mtime");
+            file.set_modified(SystemTime::now() - Duration::from_secs(2 * 60 * 60))
+                .expect("set mtime");
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "vanta-app-updater-cleanup-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let root = dir.join("root");
+        let temp = dir.join("temp");
+        fs::create_dir_all(root.join("bin")).expect("mkdir bin");
+        fs::create_dir_all(&temp).expect("mkdir temp");
+
+        let old_staging = root.join("bin/.mihomo-staging-99999");
+        fs::write(&old_staging, b"x").expect("old staging");
+        age_path(&old_staging);
+        let fresh_staging = root.join("bin/.mihomo-staging-99998");
+        fs::write(&fresh_staging, b"x").expect("fresh staging");
+        let active = root
+            .join("bin")
+            .join(format!(".mihomo-staging-{}", std::process::id()));
+        fs::write(&active, b"x").expect("active staging");
+        age_path(&active);
+        let managed = root.join("bin/mihomo-darwin-arm64");
+        fs::write(&managed, b"x").expect("managed core");
+        age_path(&managed);
+
+        let old_installer = temp.join("Vanta-0.4.1-installer.exe");
+        fs::write(&old_installer, b"x").expect("old installer");
+        age_path(&old_installer);
+        let fresh_updater = temp.join("Vanta-0.4.2-updater-fresh");
+        fs::create_dir_all(&fresh_updater).expect("fresh updater dir");
+
+        #[cfg(unix)]
+        let stale_updater = {
+            let path = temp.join("Vanta-0.4.1-updater-abc");
+            fs::create_dir_all(path.join("nested")).expect("stale updater dir");
+            fs::write(path.join("Vanta-0.4.1-installer.exe"), b"x").expect("nested installer");
+            age_path(&path);
+            path
+        };
+
+        fs::write(temp.join("other.txt"), b"x").expect("unrelated file");
+        fs::create_dir_all(temp.join("tauri_current_app123")).expect("unrelated dir");
+        let lookalike = temp.join("Vanta-notes-installer.txt");
+        fs::write(&lookalike, b"x").expect("lookalike");
+        age_path(&lookalike);
+
+        cleanup_stale_update_artifacts_in(&root, &temp);
+
+        assert!(!old_staging.exists());
+        assert!(fresh_staging.exists());
+        assert!(active.exists());
+        assert!(managed.exists());
+        assert!(!old_installer.exists());
+        assert!(fresh_updater.exists());
+        #[cfg(unix)]
+        assert!(!stale_updater.exists());
+        assert!(temp.join("other.txt").exists());
+        assert!(temp.join("tauri_current_app123").exists());
+        assert!(lookalike.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleanup_ignores_missing_directories() {
+        let dir = std::env::temp_dir().join(format!(
+            "vanta-app-updater-cleanup-missing-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        cleanup_stale_update_artifacts_in(&dir.join("missing-root"), &dir.join("missing-temp"));
         let _ = fs::remove_dir_all(&dir);
     }
 

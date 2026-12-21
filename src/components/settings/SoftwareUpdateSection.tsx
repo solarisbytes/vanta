@@ -27,10 +27,9 @@ export function SoftwareUpdateSection() {
   const restartRequired = appUpdateStatus?.restartRequired ?? false;
   const lastCheckedAt = appUpdateStatus?.lastCheckedAt ?? 0;
   const progressStage = appUpdateProgress?.stage;
-  const percent =
-    appUpdateProgress?.total && appUpdateProgress.total > 0
-      ? Math.min(100, Math.round((appUpdateProgress.downloaded / appUpdateProgress.total) * 100))
-      : null;
+  const downloaded = appUpdateProgress?.downloaded ?? 0;
+  const total = appUpdateProgress?.total ?? 0;
+  const percent = total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : null;
 
   let statusLabel: string;
   if (appUpdateChecking) {
@@ -116,8 +115,8 @@ export function SoftwareUpdateSection() {
             {progressStage !== "installing" && (
               <Num>
                 {percent !== null
-                  ? `${percent}% · ${formatBytes(appUpdateProgress?.downloaded ?? 0)}`
-                  : formatBytes(appUpdateProgress?.downloaded ?? 0)}
+                  ? `${percent}% · ${formatBytes(downloaded)} / ${formatBytes(total)}`
+                  : formatBytes(downloaded)}
               </Num>
             )}
           </div>

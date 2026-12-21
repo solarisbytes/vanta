@@ -66,6 +66,12 @@ until all assets exist, then publishes it as Latest.
 
 ## Notes
 
+- Release notes are generated in CI from commit subjects in `<previous-tag>..<tag>`
+  (skipping `chore(release):` commits) and passed to tauri-action as `releaseBody`;
+  that body is also what `latest.json` carries as `notes` for the in-app updater.
+  The workflow also applies the notes to the draft body explicitly so re-runs
+  update it. Keep commit subjects user-readable because they end up in the update
+  dialog.
 - Never commit the updater private key (`.tauri/` is local-only); CI injects it via secrets. `plugins.updater.pubkey` in `src-tauri/tauri.conf.json` must match the release signing key.
 - Do not delete and re-push a tag that already has a published Release unless intentionally re-cutting it; prefer `gh workflow run release.yml -f tag=vX.Y.Z` to rebuild.
 - Local release builds use `pnpm tauri:build` (`scripts/tauri-build.sh` loads `.tauri/vanta-updater.key` automatically); `pnpm install:local` builds and installs to `/Applications`.

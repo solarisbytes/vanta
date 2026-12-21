@@ -24,6 +24,7 @@ pub fn run() {
                 .map_err(|e| format!("Failed to resolve app config dir: {e}"))?;
             let paths = AppPaths::resolve(config_dir)?;
             let core_manager = Arc::new(CoreManager::new(paths));
+            let cleanup_root = core_manager.paths.root.clone();
             app.manage(core_manager.clone());
 
             let ui_state = core_manager
@@ -91,6 +92,12 @@ pub fn run() {
                     let _ = window.set_focus();
                 }
             }
+
+            // Sweep leftovers from earlier updates (interrupted core staging, Windows
+            // installer temp dirs) off the main thread so they never delay first paint.
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                core::app_updater::cleanup_stale_update_artifacts(&cleanup_root);
+            });
 
             // Auto-start the Mihomo core in the background. When the core isn't installed
             // yet, `start` downloads the matching release first (first-run bootstrap).
