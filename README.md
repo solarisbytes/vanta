@@ -19,10 +19,10 @@ Install the latest GitHub Release with one command:
 curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash
 ```
 
-Pin a version or choose an install directory:
+Pin a version (replace `vX.Y.Z` with any tag from [Releases](https://github.com/solarisbytes/vanta/releases)) or choose an install directory:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash -s v0.3.0
+curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash -s vX.Y.Z
 curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | INSTALL_DIR="$HOME/Applications" bash
 ```
 

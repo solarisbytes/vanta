@@ -34,18 +34,18 @@ until all assets exist, then publishes it as Latest.
    grep -n -A1 'name = "vanta"' src-tauri/Cargo.lock
    ```
 
-   Also refresh any version examples pinned in docs (e.g. the `install-release.sh | bash -s vX.Y.Z` snippet in `README.md` and `README.zh-CN.md`):
+   README docs intentionally use the `vX.Y.Z` placeholder and the default
+   install command tracks the latest Release, so no doc version edits should be
+   needed. Still check nothing concrete slipped in:
 
    ```bash
    grep -rn 'v[0-9]\+\.[0-9]\+\.[0-9]\+' README.md README.zh-CN.md CONTRIBUTING.md
    ```
 
-   Update stale ones so the docs point at the version being released.
-
 4. **Commit, tag, push**
 
    ```bash
-   git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json README.md README.zh-CN.md
+   git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json
    git commit -m "chore(release): set version to X.Y.Z"
    git tag -a vX.Y.Z -m "Vanta vX.Y.Z"
    git push origin main

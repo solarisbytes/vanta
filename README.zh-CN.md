@@ -19,10 +19,10 @@ Vanta —— 现代 Mihomo（Clash.Meta）桌面客户端，支持 macOS、Linux
 curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash
 ```
 
-指定版本或安装目录：
+指定版本（将 `vX.Y.Z` 替换为 [Releases](https://github.com/solarisbytes/vanta/releases) 中的任意标签）或安装目录：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash -s v0.3.0
+curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | bash -s vX.Y.Z
 curl -fsSL https://raw.githubusercontent.com/solarisbytes/vanta/main/scripts/install-release.sh | INSTALL_DIR="$HOME/Applications" bash
 ```
 
