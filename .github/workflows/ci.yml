@@ -66,6 +66,9 @@ jobs:
       - name: Build frontend
         run: pnpm build
 
+      - name: Check comment budget
+        run: pnpm lint:comments
+
       # tauri-build validates that every bundle.externalBin sidecar exists for the
       # target triple inside build.rs, so the sidecar must be prepared before any
       # cargo check/build, on every platform.

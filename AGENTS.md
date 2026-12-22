@@ -18,6 +18,7 @@ Tauri 2 (2.12.x) + React 19 + TypeScript + Tailwind CSS v4 desktop client managi
 - `src-tauri/**` (CoreManager, ConfigEngine, system proxy, tray, Tauri commands) → `.agents/rules/rust-tauri.md`.
 - Adding or changing a Tauri IPC command or event end-to-end → `.agents/skills/add-tauri-ipc/SKILL.md`.
 - Auditing a feature, commit, or roadmap phase against requirements and system invariants (after ordinary code review) → `.agents/skills/first-principles-audit/SKILL.md`.
+- Auditing or deleting low-value code comments (tautology/stale/excuse vs. decision records) → `.agents/skills/delete-comment/SKILL.md`. Architectural decisions live in `docs/adr/`; narrative rationale comments should be moved there instead of kept in code.
 - Cutting/pushing a release (version bump, tag, Release workflow verification) → `.agents/skills/release/SKILL.md`.
 - Plugins, capabilities, permissions, CSP, remote content → `.agents/skills/tauri-security/SKILL.md`. The project runs Tauri 2.12.x, so ignore 2.13+ only APIs; this skill is managed by the skills installer (`skills-lock.json`) — update it by reinstalling, never hand-edit.
 
@@ -28,12 +29,14 @@ Tauri 2 (2.12.x) + React 19 + TypeScript + Tailwind CSS v4 desktop client managi
 - `pnpm tauri:build` — build the release bundle for the current platform.
 - `pnpm install:local` — build and install the app into `/Applications` (macOS).
 - `pnpm format` / `pnpm format:check` — Prettier + `cargo fmt`.
+- `pnpm lint:comments` — ratchet check for narrative comments against `.comment-baseline.json`; lower the baseline after deleting comments with `node scripts/check-comments.mjs --update`.
 
 ## Verification Gate (Definition of Done)
 
 Run every applicable check before reporting completion:
 
 - Frontend (`src/**`): `pnpm build` (`tsc --noEmit && vite build`) and `pnpm test` (Vitest + Testing Library) pass with zero errors.
+- Comments: `pnpm lint:comments` passes; new narrative comments must be deleted or moved into `docs/adr/`.
 - Backend (`src-tauri/**`): on a fresh checkout run `pnpm fetch:mihomo` first, then `cargo check --manifest-path src-tauri/Cargo.toml` and `cargo test --manifest-path src-tauri/Cargo.toml` pass with zero errors.
   - CI additionally runs `RUSTFLAGS="-D warnings" cargo check --release --all-targets`; reproduce it locally with the same env so warning-only failures are caught before pushing.
   - Data-plane tests (`rule_verify.rs`) silently skip when no Mihomo binary is found; set `REQUIRE_MIHOMO_TESTS=1` to make a missing binary fail.

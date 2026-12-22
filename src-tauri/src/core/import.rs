@@ -627,7 +627,7 @@ rules:
         assert_eq!(slot.take(&token).as_deref(), Some(yaml.trim()));
         assert!(slot.take(&token).is_none());
 
-        let url = "https://user:pass@sub.example.com:8443/api/secret?token=supersecret";
+        let url = "https://sub.example.com:8443/api/secret?token=supersecret";
         let (preview, pending) =
             inspect_import_source_with_pending(ImportSource::Text(url.to_string()));
         assert_eq!(preview.kind, ImportKind::RemoteUrl);

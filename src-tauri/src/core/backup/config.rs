@@ -505,7 +505,7 @@ impl Default for BackupConfig {
             last_restore_at: 0,
             last_restore_snapshot_at: 0,
             last_restore_channel_id: String::new(),
-            encryption_enabled: false,
+            encryption_enabled: true,
             allow_plaintext_restore: false,
             has_encryption_passphrase: false,
             encryption_passphrase: Zeroizing::new(String::new()),
@@ -836,6 +836,9 @@ pub fn to_view(config: &BackupConfig) -> BackupConfigView {
                 name: channel.name.clone(),
                 backend: channel.backend.clone(),
                 has_secret: channel.has_secret(),
+                secret_in_plaintext: channel.has_secret()
+                    && !channel.has_keyring_secret
+                    && !channel.secret_from_keyring,
                 last_backup_at: channel.last_backup_at,
                 last_error: channel.last_error.clone(),
             })
@@ -1019,7 +1022,9 @@ pub fn apply_patch_deferred(
     if let Some(value) = patch.encryption_enabled {
         candidate.encryption_enabled = value;
     }
-    if candidate.encryption_enabled && !candidate.has_encryption_passphrase {
+    let enabling_encryption = patch.encryption_enabled == Some(true)
+        || (patch.clear_encryption_passphrase && candidate.encryption_enabled);
+    if enabling_encryption && !candidate.has_encryption_passphrase {
         return Err(t!("backup.config.encryptionRequiresPassphrase"));
     }
 
@@ -1033,6 +1038,10 @@ pub fn apply_patch_deferred(
                 .ensure_auto_backup_ready(channel.has_secret())?;
         }
         return Err(t!("backup.config.autoBackupNeedsChannel"));
+    }
+    if candidate.auto_backup && candidate.encryption_enabled && !candidate.has_encryption_passphrase
+    {
+        return Err(t!("backup.config.encryptionRequiresPassphrase"));
     }
     *config = candidate;
     Ok(removed_accounts)
@@ -1257,6 +1266,18 @@ mod tests {
     }
 
     #[test]
+    fn new_configs_default_to_e2ee_but_legacy_missing_field_stays_plaintext() {
+        assert!(BackupConfig::default().encryption_enabled);
+        let legacy_missing: BackupConfig = serde_json::from_str("{}").unwrap();
+        assert!(!legacy_missing.encryption_enabled);
+        let legacy_false: BackupConfig =
+            serde_json::from_str(r#"{"encryptionEnabled":false}"#).unwrap();
+        assert!(!legacy_false.encryption_enabled);
+        let enabled: BackupConfig = serde_json::from_str(r#"{"encryptionEnabled":true}"#).unwrap();
+        assert!(enabled.encryption_enabled);
+    }
+
+    #[test]
     fn save_with_empty_secret_keeps_persisted_secret_out_of_file() {
         let paths = temp_paths("empty-secret");
         let mut config = BackupConfig {
@@ -1359,7 +1380,6 @@ mod tests {
         assert_eq!(config.channels[0].secret, "webdav-pass");
         assert_eq!(config.channels[1].secret, "s3-secret");
 
-        // Updating without a secret keeps the stored one.
         apply_patch(
             &mut config,
             &BackupConfigPatch {
@@ -1377,7 +1397,6 @@ mod tests {
         .unwrap();
         assert_eq!(config.channels[1].secret, "s3-secret");
 
-        // Switching kind drops the previous kind's secret.
         apply_patch(
             &mut config,
             &BackupConfigPatch {
@@ -1442,7 +1461,26 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("WebDAV 应用密码"));
 
-        // Folder needs no secret.
+        let err = apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                upsert_channel: Some(BackupChannelPatch {
+                    id: "folder1".to_string(),
+                    name: String::new(),
+                    backend: BackendConfig::Folder {
+                        path: "/tmp/vanta-backup-test".to_string(),
+                    },
+                    secret: None,
+                    clear_secret: false,
+                }),
+                auto_backup: Some(true),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap_err();
+        assert!(err.contains("口令"));
+
         apply_patch(
             &mut config,
             &BackupConfigPatch {
@@ -1456,6 +1494,7 @@ mod tests {
                     clear_secret: false,
                 }),
                 auto_backup: Some(true),
+                encryption_passphrase: Some("correct-horse-battery".to_string()),
                 ..BackupConfigPatch::default()
             },
             &paths.root,
@@ -1838,6 +1877,7 @@ mod tests {
                     clear_secret: false,
                 }),
                 auto_backup: Some(true),
+                encryption_passphrase: Some("correct-horse-battery".to_string()),
                 ..BackupConfigPatch::default()
             },
             &paths.root,

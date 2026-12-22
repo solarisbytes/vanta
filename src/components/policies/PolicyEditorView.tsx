@@ -478,7 +478,6 @@ export function PolicyEditorView({
 
       {unmappedBlockingError && <InlineAlert variant="error">{unmappedBlockingError}</InlineAlert>}
 
-      {/* Identity */}
       <section className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <SectionLabel>{t("policies.detail.nameLabel")}</SectionLabel>
@@ -506,7 +505,6 @@ export function PolicyEditorView({
         </div>
       </section>
 
-      {/* Section 1: Egress & Scheduler */}
       <PolicyEgressSection
         policyId={policy.id}
         egress={policy.egress}
@@ -554,7 +552,6 @@ export function PolicyEditorView({
         reassignedCustomRuleIds={reassignedCustomRuleIds}
       />
 
-      {/* Section 3: Collapsible Advanced Multi-Parent Placements */}
       <section className="border-t border-line pt-3">
         <div className="flex items-center justify-between gap-2">
           <Button

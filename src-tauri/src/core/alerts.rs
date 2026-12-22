@@ -136,7 +136,6 @@ pub fn evaluate_profile_alerts(
             continue;
         }
 
-        // Usage >= 90%
         if profile.total_bytes > 0 {
             let used = u128::from(profile.used_bytes);
             let total = u128::from(profile.total_bytes);
@@ -339,7 +338,6 @@ mod tests {
     fn triggers_usage_and_expiry_alerts_with_overflow_safety_and_dedup() {
         let now = 1_700_000_000_000_i64;
         let profiles = vec![
-            // Just under 90%: no alert
             remote_profile("p1", 89, 100, Some(now + 10 * DAY_MS)),
             // Exactly 90% with large u64 values (tests u128 arithmetic)
             remote_profile(
@@ -359,7 +357,6 @@ mod tests {
             .iter()
             .any(|a| a.profile_id == "p2" && a.kind == "expiry"));
 
-        // Second check in same cycle is deduplicated
         let second = evaluate_profile_alerts(&profiles, &mut state, now + 60_000);
         assert!(second.is_empty());
 

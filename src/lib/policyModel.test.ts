@@ -376,7 +376,6 @@ describe("reverseLookupChainTarget", () => {
       kind: "policy",
       id: "pol-ai",
     });
-    // Disabled policies are skipped.
     expect(reverseLookupChainTarget(["已停用策略"], baseTopology, samplePolicies)).toEqual({
       kind: "mainGroup",
     });

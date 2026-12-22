@@ -99,7 +99,30 @@ pub fn stage_local_geodata(
     else {
         return Err(t!("geodata.invalidLocalFileName", name = file_name));
     };
-    let meta = fs::symlink_metadata(source_path).map_err(|e| {
+    let mut source_options = fs::OpenOptions::new();
+    source_options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        source_options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        source_options.custom_flags(0x0020_0000);
+    }
+    let mut src = source_options.open(source_path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return t!("geodata.localSourceNotRegularFile", name = canonical_name);
+        }
+        t!(
+            "geodata.readLocalSourceFailed",
+            name = canonical_name,
+            e = e
+        )
+    })?;
+    let meta = src.metadata().map_err(|e| {
         t!(
             "geodata.readLocalSourceFailed",
             name = canonical_name,
@@ -129,14 +152,10 @@ pub fn stage_local_geodata(
 
     let copy_res = (|| -> Result<(), String> {
         use std::io::Read;
-        let mut src = fs::File::open(source_path).map_err(|e| {
-            t!(
-                "geodata.readLocalSourceFailed",
-                name = canonical_name,
-                e = e
-            )
-        })?;
-        let mut dst = fs::File::create(&temp)
+        let mut dst = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
             .map_err(|e| t!("geodata.writeFileFailed", name = canonical_name, e = e))?;
         let copied = std::io::copy(
             &mut src.by_ref().take(MAX_LOCAL_GEODATA_BYTES + 1),
@@ -857,20 +876,16 @@ mod tests {
         let dest = temp_dir("local-dest");
         let src_dir = temp_dir("local-src");
 
-        // Reject unknown filename
         let unknown = src_dir.join("evil.dat");
         write(&unknown, "data");
         assert!(stage_local_geodata(&dest, "evil.dat", &unknown).is_err());
 
-        // Reject empty file
         let empty = src_dir.join("empty.dat");
         write(&empty, "");
         assert!(stage_local_geodata(&dest, GEOSITE_FILE, &empty).is_err());
 
-        // Reject directory
         assert!(stage_local_geodata(&dest, GEOSITE_FILE, &src_dir).is_err());
 
-        // Reject symlink
         #[cfg(unix)]
         {
             let link = src_dir.join("link.dat");
@@ -878,7 +893,6 @@ mod tests {
             assert!(stage_local_geodata(&dest, GEOSITE_FILE, &link).is_err());
         }
 
-        // Swap + rollback restores original bytes
         let existing = dest.join(GEOSITE_FILE);
         write(&existing, "old-content");
         let replacement = src_dir.join("new-geosite.dat");
@@ -888,7 +902,6 @@ mod tests {
         swap.rollback().unwrap();
         assert_eq!(fs::read_to_string(&existing).unwrap(), "old-content");
 
-        // Swap + commit removes .prev
         let swap = stage_local_geodata(&dest, GEOSITE_FILE, &replacement).unwrap();
         swap.commit().unwrap();
         assert_eq!(fs::read_to_string(&existing).unwrap(), "new-content");

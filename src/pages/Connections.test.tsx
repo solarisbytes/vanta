@@ -74,23 +74,19 @@ describe("ConnectionsPage flow view", () => {
   it("stays on the flow view and shows node connections in the dock", () => {
     render(<ConnectionsPage />);
 
-    // List view first.
     expect(screen.getByText("api.github.com:443")).toBeTruthy();
     expect(screen.getByText("目标主机")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("radio", { name: "流向" }));
 
-    // Flow view is active (list header is gone).
     expect(screen.queryByText("目标主机")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Chrome/ }));
 
-    // Still on the flow view; the dock lists the node's connections.
     expect(screen.queryByText("目标主机")).toBeNull();
     const dock = screen.getByRole("region", { name: "节点连接" });
     expect(within(dock).getByText("api.github.com:443")).toBeTruthy();
     expect(within(dock).queryByText("223.5.5.5:443")).toBeNull();
 
-    // Full details opens the existing connection drawer on top.
     fireEvent.click(within(dock).getByRole("button", { name: /api\.github\.com:443/ }));
     fireEvent.click(within(dock).getByRole("button", { name: "完整详情" }));
     expect(screen.getByText("连接详情")).toBeTruthy();

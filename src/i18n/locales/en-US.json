@@ -659,6 +659,8 @@
         "saveAndEnable": "Save & enable",
         "updatePassphrase": "Update passphrase",
         "clearPassphrase": "Clear & disable",
+        "plaintextWarning": "End-to-end encryption is off. Remote backups contain profile URLs, auth headers, and proxy credentials in plaintext.",
+        "plaintextSecretWarning": "The OS keychain was unavailable, so one or more channel secrets are stored in the local 0600 backup config file. Fix keychain access and re-save the channel to move them.",
         "allowPlaintextTitle": "Allow restoring legacy plaintext snapshots",
         "allowPlaintextHint": "Off by default to prevent downgrade attacks against encrypted backups."
       },

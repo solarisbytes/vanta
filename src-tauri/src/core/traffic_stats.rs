@@ -34,8 +34,6 @@ const MAX_RUNNING_APPS: usize = 100;
 const MAX_PENDING_DIMENSION_KEYS: usize = MAX_KEYS_PER_DAY_DIMENSION;
 const MAX_PENDING_BUCKETS: usize = 8;
 
-// ---------- Storage ----------
-
 fn open_db(root: &Path) -> Result<Connection, String> {
     let conn = Connection::open(root.join(DB_FILE))
         .map_err(|e| t!("core.trafficStats.openTrafficDbFailed", e = e))?;
@@ -535,8 +533,6 @@ pub fn clear_traffic_stats(root: &Path) -> Result<(), String> {
     tx.commit()
         .map_err(|e| t!("core.trafficStats.commitTrafficClearFailed", e = e))
 }
-
-// ---------- Mihomo connection sampling ----------
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SessionKey {

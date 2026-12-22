@@ -196,12 +196,10 @@ describe("PoliciesPage", () => {
     });
     render(<PoliciesPage />);
 
-    // Toggle policy #1 off immediately
     await user.click(screen.getByRole("switch", { name: "启用或停用策略 AI 专用" }));
     await waitFor(() => expect(applyOverridesMock).toHaveBeenCalledTimes(1));
     expect(applyOverridesMock.mock.calls[0][0].policies[0].enabled).toBe(false);
 
-    // Move policy #2 up to #1 immediately
     await user.click(screen.getByRole("button", { name: "上移策略 引用组 优先级" }));
     await waitFor(() => expect(applyOverridesMock).toHaveBeenCalledTimes(2));
     expect(applyOverridesMock.mock.calls[1][0].policies[0].id).toBe("pol-ref00002");
@@ -279,21 +277,17 @@ describe("PoliciesPage", () => {
       (screen.getByLabelText("自定义包含正则（customFilter）") as HTMLInputElement).value
     ).toBe("IEPL | IPLC");
 
-    // Add free include token
     await user.type(screen.getByLabelText("添加包含关键词"), "SG{Enter}");
     expect(screen.getByText("SG")).toBeTruthy();
 
-    // Add a second merged profile group (Claude) alongside OpenAI
     await user.click(screen.getByRole("button", { name: "添加 Claude" }));
 
-    // Switch to custom rules tab & add a rule with modifier
     await user.click(screen.getByRole("radio", { name: /自定义规则/ }));
     await user.click(screen.getByRole("button", { name: "添加规则" }));
     await user.type(screen.getByPlaceholderText("例如：openai.com"), "cursor.sh");
     await user.type(screen.getByLabelText("附加修饰符（逗号分隔，可选）"), "no-resolve");
     await user.click(screen.getByRole("button", { name: "确定" }));
 
-    // Save & Apply commits the entire local bundle atomically
     await user.click(screen.getByRole("button", { name: "保存并应用" }));
     await waitFor(() => expect(applyOverridesMock).toHaveBeenCalledTimes(1));
 
@@ -368,7 +362,6 @@ describe("PoliciesPage", () => {
     render(<PoliciesPage />);
     await user.click(screen.getByRole("radio", { name: /选择已有规则/ }));
 
-    // Pick both the disabled custom rule and Claude's profile rule by accessible label.
     await user.click(
       screen.getByRole("button", { name: "添加 DOMAIN-SUFFIX,disabled-custom.example" })
     );
@@ -507,21 +500,17 @@ describe("PoliciesPage", () => {
     render(<PoliciesPage />);
     await user.click(screen.getByRole("radio", { name: "手动挑选" }));
 
-    // Real nodes containing 流量倍率 are visible immediately; genuine info nodes are filtered out.
     expect(screen.getByText("中国香港-HK-1-流量倍率:0.7")).toBeTruthy();
     expect(screen.getByText("荷兰-NL-1-流量倍率:0.5")).toBeTruthy();
     expect(screen.queryByText(/发放新流量/)).toBeNull();
 
-    // Filter to 香港 and batch-select all matching candidates in one click.
     await user.type(screen.getByPlaceholderText("搜索节点…"), "香港");
     await user.click(screen.getByRole("button", { name: "全选当前 (2)" }));
     expect(screen.getByText("已选 2 个（有序）")).toBeTruthy();
 
-    // Deselect currently filtered candidates in one click.
     await user.click(screen.getByRole("button", { name: "取消当前" }));
     expect(screen.getByText("已选 0 个（有序）")).toBeTruthy();
 
-    // Clear filter, select all 3 nodes, then clear all via the header action.
     await user.clear(screen.getByPlaceholderText("搜索节点…"));
     await user.click(screen.getByRole("button", { name: "全选当前 (3)" }));
     expect(screen.getByText("已选 3 个（有序）")).toBeTruthy();

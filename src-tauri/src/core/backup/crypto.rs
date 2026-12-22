@@ -211,18 +211,15 @@ mod tests {
 
         assert!(decrypt_bytes(&envelope, "wrong-passphrase-123", 1024).is_err());
 
-        // Tamper with ciphertext
         let last = envelope.len() - 1;
         envelope[last] ^= 0x01;
         assert!(decrypt_bytes(&envelope, pass, 1024).is_err());
         envelope[last] ^= 0x01;
 
-        // Tamper with salt (AAD)
         envelope[ENVELOPE_MAGIC.len() + 1] ^= 0xFF;
         assert!(decrypt_bytes(&envelope, pass, 1024).is_err());
         envelope[ENVELOPE_MAGIC.len() + 1] ^= 0xFF;
 
-        // Unsupported version
         envelope[ENVELOPE_MAGIC.len()] = 99;
         let err = decrypt_bytes(&envelope, pass, 1024).unwrap_err();
         assert!(err.contains("99"), "{err}");

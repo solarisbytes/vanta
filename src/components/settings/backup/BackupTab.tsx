@@ -26,6 +26,9 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
   const encryptionEnabled = config.config?.encryptionEnabled ?? false;
   const allowPlaintextRestore = config.config?.allowPlaintextRestore ?? false;
   const hasPassphrase = config.config?.hasEncryptionPassphrase ?? false;
+  const hasPlaintextChannelSecret = Boolean(
+    config.config?.channels.some((channel) => channel.secretInPlaintext)
+  );
   const settingsBusy = config.busyAction === "settings";
 
   let statusDetail = t("settings.backup.backup.neverBackedUp");
@@ -124,6 +127,16 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
           />
         </div>
 
+        {!encryptionEnabled && (
+          <InlineAlert variant="warning" role="status">
+            {t("settings.backup.encryption.plaintextWarning")}
+          </InlineAlert>
+        )}
+        {hasPlaintextChannelSecret && (
+          <InlineAlert variant="warning" role="status">
+            {t("settings.backup.encryption.plaintextSecretWarning")}
+          </InlineAlert>
+        )}
         <InlineAlert variant="warning">{t("settings.backup.encryption.lostWarning")}</InlineAlert>
 
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

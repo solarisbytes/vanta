@@ -46,9 +46,7 @@ describe("telemetrySlice autoSelectFastest", () => {
     await useAppStore.getState().runAutoDelayTest("startup");
 
     const groups = useAppStore.getState().groups;
-    // Top-level composite Selector has only subgroup members -> must NOT auto-switch to AirportB.
     expect(groups.find((g) => g.name === "PROXY")?.now).toBe("AirportA");
-    // Leaf Selector should switch from SlowNode (220ms) to FastNode (35ms).
     expect(groups.find((g) => g.name === "AirportA")?.now).toBe("FastNode");
   });
 });

@@ -7,7 +7,9 @@ use chrono::Utc;
 use reqwest::header::{HeaderName, HeaderValue};
 use std::collections::BTreeMap;
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -617,13 +619,130 @@ pub fn commit_rolled_back_profile(
     Ok(updated)
 }
 
-pub(crate) fn validate_remote_url(url: &str) -> Result<(), String> {
+#[derive(Clone, Copy, Debug)]
+struct RemoteUrlPolicy {
+    allow_legacy_http: bool,
+    allow_insecure_test_targets: bool,
+}
+
+const STRICT_REMOTE_URL_POLICY: RemoteUrlPolicy = RemoteUrlPolicy {
+    allow_legacy_http: false,
+    allow_insecure_test_targets: false,
+};
+
+const LEGACY_HTTP_REMOTE_URL_POLICY: RemoteUrlPolicy = RemoteUrlPolicy {
+    allow_legacy_http: true,
+    allow_insecure_test_targets: false,
+};
+
+#[cfg(test)]
+const TEST_REMOTE_URL_POLICY: RemoteUrlPolicy = RemoteUrlPolicy {
+    allow_legacy_http: true,
+    allow_insecure_test_targets: true,
+};
+
+fn is_forbidden_domain(domain: &str) -> bool {
+    let host = domain.trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host.ends_with(".lan")
+        || host.ends_with(".home.arpa")
+}
+
+fn is_non_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    a == 0
+        || a == 10
+        || (a == 100 && (64..=127).contains(&b))
+        || a == 127
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 192 && b == 168)
+        || (a == 198 && (18..=19).contains(&b))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        || a >= 224
+}
+
+fn is_non_public_ipv6(ip: Ipv6Addr) -> bool {
+    let segments = ip.segments();
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return true;
+    }
+    if let Some(mapped) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
+        return is_non_public_ipv4(mapped);
+    }
+    if segments[0] == 0x0064 && segments[1] == 0xff9b {
+        return true;
+    }
+    if segments[0] == 0x2001 && segments[1] == 0x0000 {
+        return true;
+    }
+    if segments[0] == 0x2002 {
+        let embedded = Ipv4Addr::new(
+            (segments[1] >> 8) as u8,
+            segments[1] as u8,
+            (segments[2] >> 8) as u8,
+            segments[2] as u8,
+        );
+        return is_non_public_ipv4(embedded);
+    }
+    (segments[0] & 0xfe00) == 0xfc00
+        || (segments[0] & 0xffc0) == 0xfe80
+        || (segments[0] & 0xffc0) == 0xfec0
+        || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+        || (segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0)
+}
+
+fn is_non_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_non_public_ipv4(v4),
+        IpAddr::V6(v6) => is_non_public_ipv6(v6),
+    }
+}
+
+fn validate_remote_url_with_policy(url: &str, policy: RemoteUrlPolicy) -> Result<(), String> {
     let parsed =
         reqwest::Url::parse(url).map_err(|e| t!("core.profile.invalidProfileUrlDetail", e = e))?;
     match parsed.scheme() {
-        "http" | "https" => Ok(()),
-        other => Err(t!("core.profile.unsupportedProfileScheme", other = other)),
+        "https" => {}
+        "http" if policy.allow_legacy_http || policy.allow_insecure_test_targets => {}
+        "http" => return Err(t!("core.profile.profileUrlHttpsRequired")),
+        other => return Err(t!("core.profile.unsupportedProfileScheme", other = other)),
     }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(t!("core.profile.profileUrlCredentialsNotAllowed"));
+    }
+    let Some(host) = parsed.host() else {
+        return Err(t!(
+            "core.profile.invalidProfileUrlDetail",
+            e = "missing host"
+        ));
+    };
+    if !policy.allow_insecure_test_targets {
+        let forbidden = match host {
+            url::Host::Ipv4(ip) => is_non_public_ipv4(ip),
+            url::Host::Ipv6(ip) => is_non_public_ipv6(ip),
+            url::Host::Domain(domain) => is_forbidden_domain(domain),
+        };
+        if forbidden {
+            return Err(t!("core.profile.profileUrlPrivateAddressForbidden"));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_remote_url(url: &str) -> Result<(), String> {
+    validate_remote_url_with_policy(url, STRICT_REMOTE_URL_POLICY)
+}
+
+pub(crate) fn validate_remote_url_legacy(url: &str) -> Result<(), String> {
+    validate_remote_url_with_policy(url, LEGACY_HTTP_REMOTE_URL_POLICY)
 }
 
 pub fn validate_profile_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
@@ -698,10 +817,42 @@ fn format_reqwest_error(err: reqwest::Error) -> String {
     err.without_url().to_string()
 }
 
+struct PublicOnlyResolver;
+
+impl reqwest::dns::Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = tokio::net::lookup_host((host.as_str(), 0)).await?;
+            let mut public = Vec::new();
+            for addr in addrs {
+                if is_non_public_ip(addr.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "blocked non-public profile destination",
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+                public.push(addr);
+            }
+            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn profile_proxy_url(port: u16, policy: RemoteUrlPolicy) -> String {
+    if policy.allow_insecure_test_targets {
+        format!("http://127.0.0.1:{port}")
+    } else {
+        format!("socks5://127.0.0.1:{port}")
+    }
+}
+
 fn build_fetch_client(
     proxy_port: Option<u16>,
     connect_timeout: std::time::Duration,
     total_timeout: std::time::Duration,
+    policy: RemoteUrlPolicy,
 ) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(connect_timeout)
@@ -709,7 +860,7 @@ fn build_fetch_client(
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("clash-verge/v2.0.0 mihomo/1.19");
     if let Some(port) = proxy_port {
-        let proxy_url = format!("http://127.0.0.1:{port}");
+        let proxy_url = profile_proxy_url(port, policy);
         let proxy = reqwest::Proxy::all(&proxy_url).map_err(|e| {
             t!(
                 "core.profile.createHttpClientFailed",
@@ -719,6 +870,9 @@ fn build_fetch_client(
         builder = builder.proxy(proxy);
     } else {
         builder = builder.no_proxy();
+    }
+    if !policy.allow_insecure_test_targets {
+        builder = builder.dns_resolver(Arc::new(PublicOnlyResolver));
     }
     builder.build().map_err(|e| {
         t!(
@@ -739,6 +893,7 @@ async fn fetch_remote_with_client(
     client: &reqwest::Client,
     url: &str,
     headers: &BTreeMap<String, String>,
+    policy: RemoteUrlPolicy,
 ) -> Result<(String, ProfileUserInfo), FetchError> {
     let mut current_url = reqwest::Url::parse(url)
         .map_err(|e| FetchError::Fatal(t!("core.profile.invalidProfileUrl", e = e)))?;
@@ -746,6 +901,7 @@ async fn fetch_remote_with_client(
     let mut response = None;
 
     for hop in 0..=MAX_PROFILE_REDIRECTS {
+        validate_remote_url_with_policy(current_url.as_str(), policy).map_err(FetchError::Fatal)?;
         let mut request = client.get(current_url.clone());
         if send_custom_headers {
             for (name, value) in headers {
@@ -769,7 +925,8 @@ async fn fetch_remote_with_client(
             let next_url = current_url
                 .join(location)
                 .map_err(|e| FetchError::Fatal(t!("core.profile.invalidRedirectUrl", e = e)))?;
-            validate_remote_url(next_url.as_str()).map_err(FetchError::Fatal)?;
+            validate_remote_url_with_policy(next_url.as_str(), policy)
+                .map_err(FetchError::Fatal)?;
             if !is_same_origin(&current_url, &next_url) {
                 send_custom_headers = false;
             }
@@ -829,19 +986,21 @@ async fn fetch_remote_with_client(
     Ok((body, userinfo))
 }
 
-pub async fn fetch_remote_profile(
+async fn fetch_remote_profile_with_policy(
     url: &str,
     headers: &BTreeMap<String, String>,
     ctx: RemoteFetchContext,
+    policy: RemoteUrlPolicy,
 ) -> Result<(String, ProfileUserInfo), String> {
-    validate_remote_url(url)?;
+    validate_remote_url_with_policy(url, policy)?;
     validate_profile_headers(headers)?;
 
     let proxy_available = ctx.core_running && ctx.mixed_port > 0;
     match ctx.mode {
         ProfileFetchMode::Direct => {
-            let client = build_fetch_client(None, FETCH_CONNECT_TIMEOUT, FETCH_TOTAL_TIMEOUT)?;
-            fetch_remote_with_client(&client, url, headers)
+            let client =
+                build_fetch_client(None, FETCH_CONNECT_TIMEOUT, FETCH_TOTAL_TIMEOUT, policy)?;
+            fetch_remote_with_client(&client, url, headers, policy)
                 .await
                 .map_err(FetchError::into_message)
         }
@@ -853,8 +1012,9 @@ pub async fn fetch_remote_profile(
                 Some(ctx.mixed_port),
                 FETCH_CONNECT_TIMEOUT,
                 FETCH_TOTAL_TIMEOUT,
+                policy,
             )?;
-            fetch_remote_with_client(&client, url, headers)
+            fetch_remote_with_client(&client, url, headers, policy)
                 .await
                 .map_err(FetchError::into_message)
         }
@@ -864,20 +1024,37 @@ pub async fn fetch_remote_profile(
                     Some(ctx.mixed_port),
                     AUTO_PROXY_CONNECT_TIMEOUT,
                     AUTO_PROXY_TOTAL_TIMEOUT,
+                    policy,
                 )?;
-                match fetch_remote_with_client(&proxy_client, url, headers).await {
+                match fetch_remote_with_client(&proxy_client, url, headers, policy).await {
                     Ok(ok) => return Ok(ok),
                     Err(err) if err.should_fallback_to_direct() => {}
                     Err(err) => return Err(err.into_message()),
                 }
             }
             let direct_client =
-                build_fetch_client(None, FETCH_CONNECT_TIMEOUT, FETCH_TOTAL_TIMEOUT)?;
-            fetch_remote_with_client(&direct_client, url, headers)
+                build_fetch_client(None, FETCH_CONNECT_TIMEOUT, FETCH_TOTAL_TIMEOUT, policy)?;
+            fetch_remote_with_client(&direct_client, url, headers, policy)
                 .await
                 .map_err(FetchError::into_message)
         }
     }
+}
+
+pub async fn fetch_remote_profile(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    ctx: RemoteFetchContext,
+) -> Result<(String, ProfileUserInfo), String> {
+    fetch_remote_profile_with_policy(url, headers, ctx, STRICT_REMOTE_URL_POLICY).await
+}
+
+pub(crate) async fn fetch_remote_profile_legacy(
+    url: &str,
+    headers: &BTreeMap<String, String>,
+    ctx: RemoteFetchContext,
+) -> Result<(String, ProfileUserInfo), String> {
+    fetch_remote_profile_with_policy(url, headers, ctx, LEGACY_HTTP_REMOTE_URL_POLICY).await
 }
 
 fn default_profile_display_name(url: &str) -> String {
@@ -1081,7 +1258,11 @@ pub fn update_profile_meta(
             if trimmed_url.is_empty() {
                 return Err(t!("core.profile.remoteProfileUrlEmpty"));
             }
-            validate_remote_url(&trimmed_url)?;
+            if profiles[idx].url.as_deref() == Some(trimmed_url.as_str()) {
+                validate_remote_url_legacy(&trimmed_url)?;
+            } else {
+                validate_remote_url(&trimmed_url)?;
+            }
             profiles[idx].url = Some(trimmed_url);
         }
         if let Some(headers) = headers {
@@ -1193,9 +1374,111 @@ mod tests {
     }
 
     #[test]
+    fn blocks_ipv6_transition_prefixes_and_allows_public_ipv6() {
+        for raw in [
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::1",
+            "2001::1",
+            "2002:7f00:1::",
+            "2002:0a00:1::",
+            "::ffff:127.0.0.1",
+            "fc00::1",
+            "fe80::1",
+        ] {
+            assert!(
+                is_non_public_ipv6(raw.parse().unwrap()),
+                "{raw} should be blocked"
+            );
+        }
+        assert!(!is_non_public_ipv6("2606:4700:4700::1111".parse().unwrap()));
+        assert!(!is_non_public_ipv6("2002:0808:0808::".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn public_only_resolver_rejects_loopback_answers() {
+        use reqwest::dns::{Name, Resolve};
+        let name: Name = "localhost".parse().unwrap();
+        let result = PublicOnlyResolver.resolve(name).await;
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn proxy_fetch_uses_socks5_for_local_dns_pinning() {
+        assert!(profile_proxy_url(7897, STRICT_REMOTE_URL_POLICY).starts_with("socks5://"));
+        assert!(profile_proxy_url(7897, TEST_REMOTE_URL_POLICY).starts_with("http://"));
+    }
+
+    #[test]
+    fn update_profile_meta_allows_legacy_http_only_when_url_is_unchanged() {
+        let root =
+            std::env::temp_dir().join(format!("vanta-profile-legacy-{}", Uuid::new_v4().simple()));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".to_string(), "Bearer keep".to_string());
+        let meta = ProfileMeta {
+            id: "prof-legacy".to_string(),
+            name: "Legacy".to_string(),
+            url: Some("http://example.com/sub?token=abc".to_string()),
+            headers: headers.clone(),
+            fetch_mode: ProfileFetchMode::Auto,
+            profile_type: "remote".to_string(),
+            updated_at: 0,
+            used_bytes: 0,
+            total_bytes: 0,
+            expire_at: None,
+            node_count: 0,
+            rule_count: 0,
+            has_previous_version: false,
+        };
+        save_profiles(&paths, &[meta]).unwrap();
+
+        let updated = update_profile_meta(
+            &paths,
+            "prof-legacy",
+            "Renamed".to_string(),
+            Some("http://example.com/sub?token=abc".to_string()),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(updated.name, "Renamed");
+        assert_eq!(
+            updated.url.as_deref(),
+            Some("http://example.com/sub?token=abc")
+        );
+
+        let err = update_profile_meta(
+            &paths,
+            "prof-legacy",
+            "Renamed".to_string(),
+            Some("http://example.com/other".to_string()),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(!err.is_empty());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn legacy_http_policy_allows_existing_http_urls_but_still_blocks_private() {
+        assert!(validate_remote_url_legacy("http://example.com/sub").is_ok());
+        assert!(validate_remote_url("http://example.com/sub").is_err());
+        assert!(validate_remote_url_legacy("http://127.0.0.1/sub").is_err());
+        assert!(validate_remote_url_legacy("http://10.0.0.1/sub").is_err());
+    }
+
+    #[test]
     fn rejects_non_http_profile_urls() {
         assert!(validate_remote_url("https://example.com/sub").is_ok());
-        assert!(validate_remote_url("http://127.0.0.1:8080/sub").is_ok());
+        assert!(validate_remote_url("http://127.0.0.1:8080/sub").is_err());
+        assert!(validate_remote_url("https://127.0.0.1:8443/sub").is_err());
+        assert!(validate_remote_url("https://10.0.0.1/sub").is_err());
+        assert!(validate_remote_url("https://169.254.169.254/latest").is_err());
+        assert!(validate_remote_url("https://[::1]/sub").is_err());
+        assert!(validate_remote_url("https://localhost/sub").is_err());
+        assert!(validate_remote_url("https://user:pass@example.com/sub").is_err());
+        assert!(validate_remote_url("http://example.com/sub").is_err());
         assert!(validate_remote_url("file:///etc/passwd").is_err());
         assert!(validate_remote_url("not a url").is_err());
     }
@@ -1279,7 +1562,7 @@ mod tests {
         let closed_port = closed_listener.local_addr().unwrap().port();
         drop(closed_listener);
 
-        let (body, _) = fetch_remote_profile(
+        let (body, _) = fetch_remote_profile_with_policy(
             &format!("http://{addr}/sub?token=secret123"),
             &BTreeMap::new(),
             RemoteFetchContext {
@@ -1287,13 +1570,14 @@ mod tests {
                 core_running: true,
                 mixed_port: closed_port,
             },
+            TEST_REMOTE_URL_POLICY,
         )
         .await
         .expect("auto mode should fall back to direct on proxy connect error");
         assert!(body.contains("MATCH,DIRECT"));
         server.await.unwrap();
 
-        let err = fetch_remote_profile(
+        let err = fetch_remote_profile_with_policy(
             &format!("http://127.0.0.1:{closed_port}/sub?token=leaked-token-xyz"),
             &BTreeMap::new(),
             RemoteFetchContext {
@@ -1301,6 +1585,7 @@ mod tests {
                 core_running: false,
                 mixed_port: 0,
             },
+            TEST_REMOTE_URL_POLICY,
         )
         .await
         .unwrap_err();
@@ -1329,7 +1614,7 @@ mod tests {
                 .await;
         });
 
-        let err = fetch_remote_profile(
+        let err = fetch_remote_profile_with_policy(
             "http://example.invalid/sub?token=abc",
             &BTreeMap::new(),
             RemoteFetchContext {
@@ -1337,6 +1622,7 @@ mod tests {
                 core_running: true,
                 mixed_port: proxy_port,
             },
+            TEST_REMOTE_URL_POLICY,
         )
         .await
         .unwrap_err();
@@ -1377,7 +1663,7 @@ mod tests {
                 let _ = socket.write_all(resp.as_bytes()).await;
             });
 
-            let (body, _) = fetch_remote_profile(
+            let (body, _) = fetch_remote_profile_with_policy(
                 &format!("http://{direct_addr}/sub?token=secret{status}"),
                 &BTreeMap::new(),
                 RemoteFetchContext {
@@ -1385,6 +1671,7 @@ mod tests {
                     core_running: true,
                     mixed_port: proxy_port,
                 },
+                TEST_REMOTE_URL_POLICY,
             )
             .await
             .unwrap_or_else(|err| {

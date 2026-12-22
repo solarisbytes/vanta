@@ -377,6 +377,12 @@ fn build_redacted_yaml(root: &Value) -> String {
     serde_yaml_ng::to_string(&redacted).unwrap_or_default()
 }
 
+pub(crate) fn redact_profile_yaml(raw: &str) -> Result<String, String> {
+    let root: Value =
+        serde_yaml_ng::from_str(raw).map_err(|e| t!("core.profile.invalidYaml", e = e))?;
+    Ok(build_redacted_yaml(&root))
+}
+
 /// Full read-only view of the synthesized configuration, with a per-field diff
 /// against the raw profile and credential redaction.
 pub fn preview_full(
@@ -958,6 +964,21 @@ rules:
         assert!(yaml.contains("url: '***'"));
         // Still valid, parseable YAML after structural summarization.
         let _: Value = serde_yaml_ng::from_str(yaml).unwrap();
+    }
+
+    #[test]
+    fn redacts_remote_profile_yaml_for_ipc_view() {
+        let raw = r#"
+proxies:
+  - { name: HK, type: ss, server: 192.0.2.1, port: 443, password: super-secret, cipher: aes-128-gcm }
+rules:
+  - MATCH,DIRECT
+"#;
+        let redacted = redact_profile_yaml(raw).unwrap();
+        assert!(redacted.contains("HK"));
+        assert!(redacted.contains("MATCH,DIRECT"));
+        assert!(!redacted.contains("super-secret"));
+        assert!(!redacted.contains("192.0.2.1"));
     }
 
     #[test]

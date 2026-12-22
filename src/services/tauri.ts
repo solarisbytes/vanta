@@ -540,6 +540,12 @@ export async function getCompositionDiagnostics(): Promise<ComposeDiagnostics | 
   return invokeCmd<ComposeDiagnostics>("get_composition_diagnostics");
 }
 
+export async function getProfileEditMeta(id: string): Promise<ProfileMeta | null> {
+  if (!isTauriRuntime()) return null;
+  const row = await invokeCmd<RawProfileMeta>("get_profile_edit_meta", { id });
+  return withYamlPreview(row);
+}
+
 export async function getProfileYaml(id: string): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   return invokeCmd<string>("get_profile_yaml", { id });

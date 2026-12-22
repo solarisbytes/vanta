@@ -659,6 +659,8 @@
         "saveAndEnable": "保存口令并启用",
         "updatePassphrase": "更新口令",
         "clearPassphrase": "清除口令并关闭",
+        "plaintextWarning": "端到端加密未开启。远端备份会以明文包含订阅地址、认证请求头和代理凭据。",
+        "plaintextSecretWarning": "系统钥匙串不可用，部分渠道密钥已退回到本地 0600 权限的备份配置文件中。请修复钥匙串访问并重新保存渠道以迁移密钥。",
         "allowPlaintextTitle": "允许恢复旧明文快照",
         "allowPlaintextHint": "默认关闭，防止加密启用后被降级恢复未加密的 .json 快照。"
       },

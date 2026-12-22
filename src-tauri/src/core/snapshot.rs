@@ -289,7 +289,7 @@ pub fn validate_snapshot(payload: &SnapshotPayload) -> Result<(), String> {
                 .as_deref()
                 .filter(|url| !url.trim().is_empty())
                 .ok_or_else(|| t!("core.snapshot.remoteProfileMissingUrl", arg0 = profile.name))?;
-            profile_store::validate_remote_url(url).map_err(|e| {
+            profile_store::validate_remote_url_legacy(url).map_err(|e| {
                 t!(
                     "core.snapshot.remoteProfileInvalidUrl",
                     arg0 = profile.name,
@@ -631,8 +631,6 @@ fn snapshot_profile_to_meta(profile: &SnapshotProfile) -> ProfileMeta {
     }
 }
 
-// ---------- Local safety snapshots and restore journal ----------
-
 fn is_safe_backup_file_name(name: &str, prefix: &str) -> bool {
     name.starts_with(prefix)
         && name.ends_with(".json")
@@ -886,6 +884,12 @@ mod tests {
         payload.profiles[0].url = Some("https://example.com/sub".to_string());
         assert!(validate_snapshot(&payload).is_ok());
 
+        payload.profiles[0].url = Some("http://example.com/sub".to_string());
+        assert!(validate_snapshot(&payload).is_ok());
+        payload.profiles[0].url = Some("http://127.0.0.1/sub".to_string());
+        assert!(validate_snapshot(&payload).is_err());
+        payload.profiles[0].url = Some("https://example.com/sub".to_string());
+
         payload.profiles[0]
             .headers
             .insert("X-Bad".to_string(), "line1\r\nline2".to_string());
@@ -919,7 +923,6 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("vanta-snapshot-test-{}", Uuid::new_v4().simple()));
         let paths = AppPaths::resolve(root.clone()).unwrap();
-        // local profile not in snapshot
         let local_meta = ProfileMeta {
             id: "prof-local".to_string(),
             name: "本地".to_string(),
@@ -990,7 +993,6 @@ mod tests {
         let safety_backup_file = write_local_safety_backup(&paths, &safety).unwrap();
         write_restore_journal(&paths, &safety_backup_file).unwrap();
 
-        // Simulate a partially applied restore.
         let mut payload = sample_payload();
         payload.profiles[0].yaml = "proxies: []\nrules: []\n".to_string();
         apply_restore_merge(&paths, &payload, true).unwrap();
@@ -1066,7 +1068,6 @@ mod tests {
             Some(SnapshotOverrides::V1(_))
         ));
 
-        // v1 snapshots are no longer accepted.
         let legacy_json = serde_json::json!({
             "format": SNAPSHOT_FORMAT,
             "version": 1,
@@ -1314,7 +1315,6 @@ mod tests {
             Uuid::new_v4().simple()
         ));
         let paths = AppPaths::resolve(root.clone()).unwrap();
-        // Missing journal is already clear.
         clear_restore_journal(&paths).unwrap();
 
         // A non-empty directory at the journal path cannot be removed by remove_file.

@@ -13,8 +13,6 @@ pub const BUILTIN_RULE_TARGETS: &[&str] = &[
     "GLOBAL",
 ];
 
-// ---------- Persisted v2 Policy Model ----------
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct OverrideFileV2 {
@@ -267,8 +265,6 @@ impl From<GroupTargetRef> for TargetRef {
     }
 }
 
-// ---------- Structured Diagnostics & Workspace IPC Payloads ----------
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum DiagnosticSeverity {
@@ -407,8 +403,6 @@ pub struct OverridesUpdatedEvent {
     pub revision: u64,
     pub source: String,
 }
-
-// ---------- Legacy v1 Schema (Migration & Old Snapshot Reading Only) ----------
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(

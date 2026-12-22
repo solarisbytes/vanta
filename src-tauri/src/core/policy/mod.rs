@@ -348,7 +348,6 @@ pub fn compile(
     let mut valid_targets = topology.valid_targets.clone();
     let mut diags: Vec<Diagnostic> = topology.source_diagnostics.clone();
 
-    // Step 2: Validate IDs & build identity table
     validate_ids(overrides, &mut diags);
 
     let mut policy_name_by_id: HashMap<String, String> = HashMap::new();
@@ -1368,7 +1367,6 @@ fn detect_policy_cycles(
 
             if let Some(neighbors) = self.adj.get(node) {
                 for next in neighbors {
-                    // Skip nodes that are not proxy groups.
                     if !self.adj.contains_key(next) {
                         continue;
                     }

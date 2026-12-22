@@ -902,7 +902,6 @@ mod tests {
         assert_eq!(batch.protocol_counts.get("hysteria2"), Some(&1));
         assert_eq!(batch.protocol_counts.get("tuic"), Some(&1));
 
-        // Duplicate name deduplicated
         let names: Vec<&str> = batch
             .proxies
             .iter()
@@ -911,7 +910,6 @@ mod tests {
         assert_eq!(names[0], "HK Node");
         assert_eq!(names[1], "HK Node (2)");
 
-        // Synthesize YAML and round-trip parse
         let yaml = synthesize_profile_yaml(&batch).unwrap();
         let parsed: Value = serde_yaml_ng::from_str(&yaml).unwrap();
         assert_eq!(

@@ -97,6 +97,12 @@ describe("BackupTab encryption confirmations", () => {
     expect(persistGlobal).toHaveBeenCalledWith({ encryptionEnabled: true });
   });
 
+  it("warns when remote backups would be stored without encryption", () => {
+    const { config } = makeConfig({ encryptionEnabled: false, hasEncryptionPassphrase: false });
+    render(<BackupTab config={config} />);
+    expect(screen.getByText(/远端备份会以明文包含/)).toBeTruthy();
+  });
+
   it("warns while an existing passphrase is being changed", async () => {
     const user = userEvent.setup();
     const { config } = makeConfig();

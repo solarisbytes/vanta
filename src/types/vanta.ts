@@ -917,6 +917,7 @@ export interface BackupChannel {
   name: string;
   backend: BackupBackendConfig;
   hasSecret: boolean;
+  secretInPlaintext?: boolean;
   lastBackupAt: number;
   lastError?: string | null;
 }

@@ -2,7 +2,6 @@ use crate::core::models::{Diagnostic, DiagnosticOwner, DiagnosticSeverity, Local
 use crate::t;
 use std::collections::BTreeMap;
 
-// ---------- Compile Diagnostic Codes (§四.3) ----------
 pub const ENTITY_ID_INVALID: &str = "entity-id-invalid";
 pub const ENTITY_ID_DUPLICATE: &str = "entity-id-duplicate";
 pub const POLICY_NAME_EMPTY: &str = "policy-name-empty";
@@ -31,7 +30,6 @@ pub const SOURCE_DIALER_PROXY_MISSING: &str = "source-dialer-proxy-missing";
 pub const SOURCE_DIALER_PROXY_OVERWRITTEN: &str = "source-dialer-proxy-overwritten";
 pub const SOURCE_DIALER_PROXY_CYCLE: &str = "source-dialer-proxy-cycle";
 
-// ---------- Migration Diagnostic Codes (§八.1) ----------
 pub const MIGRATION_REGEX_FALLBACK: &str = "migration-regex-fallback";
 pub const MIGRATION_EXCLUDE_INFO_MERGED: &str = "migration-exclude-info-merged";
 pub const MIGRATION_UNKNOWN_GROUP_TYPE: &str = "migration-unknown-group-type";

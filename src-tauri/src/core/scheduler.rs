@@ -308,13 +308,9 @@ mod tests {
 
     #[test]
     fn active_profile_refresh_uses_manager_reload_and_never_double_reloads() {
-        // reload_requested=true, active at commit: manager already reloaded.
         assert!(!needs_post_loop_reload(true, true));
-        // Active at request but became inactive during fetch: no reload.
         assert!(!needs_post_loop_reload(true, false));
-        // Inactive request, became active during fetch: one post-loop reload.
         assert!(needs_post_loop_reload(false, true));
-        // Plain inactive refresh: no reload.
         assert!(!needs_post_loop_reload(false, false));
     }
 

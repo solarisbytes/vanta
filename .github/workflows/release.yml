@@ -96,6 +96,25 @@ jobs:
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY_PASSWORD is empty; make sure the signing key has no password."
           fi
 
+      - name: Verify macOS signing secrets
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          VANTA_APPLE_TEAM_ID: ${{ secrets.VANTA_APPLE_TEAM_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [ -z "$VANTA_APPLE_TEAM_ID" ] && [ -z "$APPLE_TEAM_ID" ]; then
+            echo "::error::Configure VANTA_APPLE_TEAM_ID (or APPLE_TEAM_ID) so the privileged service can verify the signed app/helper."
+            exit 1
+          fi
+          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_CERTIFICATE_PASSWORD" ] || [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "::error::Configure APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY for signed macOS releases."
+            exit 1
+          fi
+
       - name: Check Google Drive OAuth client
         shell: bash
         env:
@@ -152,6 +171,13 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VANTA_GDRIVE_CLIENT_ID: ${{ secrets.VANTA_GDRIVE_CLIENT_ID }}
           VANTA_GDRIVE_CLIENT_SECRET: ${{ secrets.VANTA_GDRIVE_CLIENT_SECRET }}
+          VANTA_APPLE_TEAM_ID: ${{ secrets.VANTA_APPLE_TEAM_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
         with:
           tagName: ${{ github.event.inputs.tag || github.ref_name }}
           releaseName: Vanta ${{ github.event.inputs.tag || github.ref_name }}

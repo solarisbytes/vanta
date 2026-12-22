@@ -40,7 +40,12 @@ fn main() {
     // team id from the environment; an empty value disables the signature
     // trust path entirely (fail-closed).
     println!("cargo:rerun-if-env-changed=VANTA_APPLE_TEAM_ID");
-    let team = std::env::var("VANTA_APPLE_TEAM_ID").unwrap_or_default();
+    println!("cargo:rerun-if-env-changed=APPLE_TEAM_ID");
+    let team = std::env::var("VANTA_APPLE_TEAM_ID")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| std::env::var("APPLE_TEAM_ID").ok())
+        .unwrap_or_default();
     println!(
         "cargo:rustc-env=VANTA_APPLE_TEAM_ID={}",
         team.trim().replace(['\r', '\n'], "")

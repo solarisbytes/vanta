@@ -71,17 +71,14 @@ describe("applyRuntimeStatus memory history", () => {
       memoryHistory: history,
     });
 
-    // Same session: samples stay.
     applyStatus({ coreRunning: true, coreStartedAt: 1_000 });
     expect(useAppStore.getState().memoryBytes).toBe(4096);
     expect(useAppStore.getState().memoryHistory[59]).toBe(123);
 
-    // Restart (new startedAt): the old core's samples are dropped.
     applyStatus({ coreRunning: true, coreStartedAt: 2_000 });
     expect(useAppStore.getState().memoryBytes).toBe(0);
     expect(useAppStore.getState().memoryHistory.every((value) => value === 0)).toBe(true);
 
-    // Stop: samples are dropped as well.
     useAppStore.setState({ memoryBytes: 2048, memoryHistory: history });
     applyStatus({ coreRunning: false, coreStartedAt: null });
     expect(useAppStore.getState().memoryBytes).toBe(0);

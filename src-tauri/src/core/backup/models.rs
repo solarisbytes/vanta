@@ -15,6 +15,9 @@ pub struct BackupChannelView {
     pub name: String,
     pub backend: BackendConfig,
     pub has_secret: bool,
+    /// True when the channel secret is persisted in `backup.json` because the
+    /// OS keyring was unavailable rather than in the OS credential store.
+    pub secret_in_plaintext: bool,
     pub last_backup_at: i64,
     pub last_error: Option<String>,
 }

@@ -18,6 +18,7 @@
     "check:rust": "cargo check --manifest-path src-tauri/Cargo.toml && cargo test --manifest-path src-tauri/Cargo.toml",
     "format": "prettier --write . && cargo fmt --manifest-path src-tauri/Cargo.toml",
     "format:check": "prettier --check . && cargo fmt --manifest-path src-tauri/Cargo.toml -- --check",
+    "lint:comments": "node scripts/check-comments.mjs",
     "prepare": "husky"
   },
   "dependencies": {

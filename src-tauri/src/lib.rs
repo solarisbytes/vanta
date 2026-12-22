@@ -117,6 +117,7 @@ pub fn run() {
                     .initialization_script(&init_script)
                     .on_navigation(is_allowed_app_url)
                     .on_new_window(|_url, _features| tauri::webview::NewWindowResponse::Deny)
+                    .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
                     .visible(!silent_start)
                     .build()?;
                 if silent_start {
@@ -198,6 +199,7 @@ pub fn run() {
             commands::install_service,
             commands::uninstall_service,
             commands::list_profiles,
+            commands::get_profile_edit_meta,
             commands::inspect_import_input,
             commands::inspect_import_file,
             commands::take_pending_deep_link,

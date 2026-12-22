@@ -180,7 +180,6 @@ function DockShell({ label, children }: { label: string; children: ReactNode }) 
   );
 }
 
-// ── View model (localised labels) ──────────────────────────────────────────
 function buildViews(model: FlowModel, t: TFunction): FlowViews {
   const connectionCount = (count: number) => t("connections.flow.connectionCount", { count });
   const makeView = (
@@ -234,7 +233,6 @@ function buildViews(model: FlowModel, t: TFunction): FlowViews {
   return { ingress, rules, egress, byKey };
 }
 
-// ── Geometry ───────────────────────────────────────────────────────────────
 function bezier(p0: Point, c1: Point, c2: Point, p3: Point, t: number): Point {
   const u = 1 - t;
   const a = u * u * u;
@@ -443,7 +441,6 @@ function buildFlowLayout(
   };
 }
 
-// ── Canvas painting ────────────────────────────────────────────────────────
 function safeContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
   try {
     return canvas.getContext("2d");
@@ -750,7 +747,6 @@ function drawMiniChain(
   }
 }
 
-// ── Card body ──────────────────────────────────────────────────────────────
 function FlowCardBody({ view }: { view: FlowNodeView }) {
   if (view.column === "rule") {
     return (
@@ -784,7 +780,6 @@ function FlowCardBody({ view }: { view: FlowNodeView }) {
   );
 }
 
-// ── Component ──────────────────────────────────────────────────────────────
 export function ConnectionFlow({
   connections,
   findProcessMode,

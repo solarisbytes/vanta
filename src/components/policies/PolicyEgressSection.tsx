@@ -520,7 +520,6 @@ export function PolicyEgressSection({
               </InlineAlert>
             )}
 
-            {/* Live matched nodes preview */}
             <div className="space-y-1.5 border-t border-line pt-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-caption text-fg-muted">
                 <div className="flex items-center gap-2">
@@ -577,7 +576,6 @@ export function PolicyEgressSection({
           </div>
         ) : (
           <div className="space-y-3">
-            {/* Ordered selected nodes */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-caption font-medium text-fg-secondary">
@@ -694,7 +692,6 @@ export function PolicyEgressSection({
               </div>
             )}
 
-            {/* Candidate node picker */}
             {isProviderOnlyManual ? (
               <InlineAlert
                 variant="warning"
@@ -803,7 +800,6 @@ export function PolicyEgressSection({
           </div>
         )}
 
-        {/* Scheduler */}
         <div className="space-y-2.5 border-t border-line/70 pt-3.5">
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <FormField label={t("policies.detail.scheduler.label")} error={fieldError("scheduler")}>

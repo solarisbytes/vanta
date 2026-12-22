@@ -130,8 +130,6 @@ async fn send_checked(
     send_checked_with_timeout(request, secret, REQUEST_TIMEOUT).await
 }
 
-// ---------- Raw controller payloads ----------
-
 #[derive(Debug, Deserialize)]
 struct RawProxyHistory {
     #[serde(default)]
@@ -345,8 +343,6 @@ struct RawDnsAnswer {
     #[serde(default)]
     data: String,
 }
-
-// ---------- Pure transformations ----------
 
 fn build_proxies_view(raw: RawProxiesResponse) -> MihomoProxiesView {
     let (global_order, global_group) = raw
@@ -587,8 +583,6 @@ fn is_valid_dns_record_type(record_type: &str) -> bool {
         "A" | "AAAA" | "CNAME" | "TXT" | "MX" | "NS" | "HTTPS" | "SRV"
     )
 }
-
-// ---------- Controller operations ----------
 
 pub async fn fetch_proxies(core: &CoreManager) -> Result<MihomoProxiesView, String> {
     let endpoint = endpoint(core).await;

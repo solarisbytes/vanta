@@ -155,7 +155,6 @@ describe("policyDraftSlice overrides-updated handling", () => {
       id: "p1",
       patch: { name: "HK Saved" },
     });
-    // Set pending apply hash matching draft via applyPolicyDraft.
     let resolveApply!: (value: ApplyOverridesResult) => void;
     applyOverridesMock.mockReturnValue(
       new Promise<ApplyOverridesResult>((resolve) => {
@@ -167,7 +166,6 @@ describe("policyDraftSlice overrides-updated handling", () => {
     expect(useAppStore.getState().policyApplyState).toBe("applying");
     expect(useAppStore.getState().policyPendingApply).not.toBeNull();
 
-    // Queue an external event while applying.
     useAppStore.getState().receiveOverridesUpdated({
       overrides: externalOverrides,
       revision: 8,
@@ -175,7 +173,6 @@ describe("policyDraftSlice overrides-updated handling", () => {
     });
     expect(useAppStore.getState().policyQueuedExternalEvent?.revision).toBe(8);
 
-    // Finish apply with revision 7; queued revision 8 should then be processed.
     resolveApply({ applied: true, diagnostics: [], summaries: [], revision: 7 });
     return applyPromise.then(() => {
       const s = useAppStore.getState();
@@ -250,7 +247,6 @@ describe("policyDraftSlice overrides-updated handling", () => {
   });
 
   it("reconciles policyDraft.policies when commitPolicyOverrides runs with unsaved rule edits", async () => {
-    // User edits a standalone rule on the Rules page without applying yet.
     const pendingRule = {
       id: "rule-unsaved1",
       condition: "DOMAIN-SUFFIX,unsaved.example",
@@ -260,7 +256,6 @@ describe("policyDraftSlice overrides-updated handling", () => {
     };
     useAppStore.getState().dispatchPolicyDraft({ type: "addRule", rule: pendingRule });
 
-    // Meanwhile on the Policies page, user toggles/renames p1 and commits immediately.
     const committed: OverrideFileV2 = {
       version: 2,
       policies: [{ ...baseOverrides.policies[0], name: "HK Committed", enabled: false }],

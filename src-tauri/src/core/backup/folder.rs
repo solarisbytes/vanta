@@ -410,7 +410,6 @@ mod tests {
         assert!(!root.join(name).exists());
         assert!(!root.join(format!(".{name}.icloud")).exists());
 
-        // Placeholder-only entry is deleted too.
         store.delete(other).await.unwrap();
         assert!(!root.join(format!(".{other}.icloud")).exists());
         let _ = fs::remove_dir_all(base);

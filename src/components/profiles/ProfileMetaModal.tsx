@@ -13,8 +13,24 @@ import {
 } from "@/components/ui";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { mergeUserAgentHeader, splitUserAgentHeader } from "@/lib/profileHeaders";
+import { getProfileEditMeta, isTauriRuntime } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
 import type { ProfileFetchMode, ProfileMeta } from "@/types/vanta";
+
+type RemoteMetaStatus = "loading" | "ready" | "failed";
+
+interface RemoteMetaState {
+  profileId: string;
+  status: RemoteMetaStatus;
+}
+
+function resolveRemoteMetaStatus(
+  state: RemoteMetaState | null,
+  profile: ProfileMeta
+): RemoteMetaStatus {
+  if (state?.profileId === profile.id) return state.status;
+  return profile.type === "remote" && isTauriRuntime() ? "loading" : "ready";
+}
 
 export function ProfileMetaModal({
   profile,
@@ -32,9 +48,12 @@ export function ProfileMetaModal({
   const [headersText, setHeadersText] = useState("");
   const { pending: saving, run } = useAsyncAction();
   const [error, setError] = useState<string | null>(null);
+  const [remoteMetaState, setRemoteMetaState] = useState<RemoteMetaState | null>(null);
 
   useEffect(() => {
     if (!profile) return;
+    let active = true;
+    const profileId = profile.id;
     setName(profile.name);
     setUrl(profile.url ?? "");
     setFetchMode(profile.fetchMode ?? "auto");
@@ -42,18 +61,48 @@ export function ProfileMetaModal({
     setUserAgent(split.userAgent);
     setHeadersText(split.otherHeadersText);
     setError(null);
-  }, [profile]);
+    if (profile.type !== "remote" || !isTauriRuntime()) {
+      setRemoteMetaState({ profileId, status: "ready" });
+      return;
+    }
+    setRemoteMetaState({ profileId, status: "loading" });
+    void getProfileEditMeta(profileId)
+      .then((full) => {
+        if (!active) return;
+        if (!full) {
+          setRemoteMetaState({ profileId, status: "failed" });
+          setError(t("profiles.errors.fetchFailed"));
+          return;
+        }
+        setUrl(full.url ?? "");
+        setFetchMode(full.fetchMode ?? "auto");
+        const fullSplit = splitUserAgentHeader(full.headers);
+        setUserAgent(fullSplit.userAgent);
+        setHeadersText(fullSplit.otherHeadersText);
+        setRemoteMetaState({ profileId, status: "ready" });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setRemoteMetaState({ profileId, status: "failed" });
+        setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      active = false;
+    };
+  }, [profile, t]);
 
   if (!profile) return null;
 
   const isRemote = profile.type === "remote";
   const modalTitle = isRemote ? t("profiles.meta.remoteTitle") : t("profiles.meta.localTitle");
+  const metaStatus = resolveRemoteMetaStatus(remoteMetaState, profile);
+  const formDisabled = saving || metaStatus !== "ready";
   const close = () => {
     if (!saving) onClose();
   };
 
   const handleSave = () => {
-    if (saving || !name.trim()) return;
+    if (formDisabled || !name.trim()) return;
     setError(null);
     void run(async () => {
       const result = await updateProfileMeta(
@@ -85,7 +134,7 @@ export function ProfileMetaModal({
             id="profile-meta-name"
             autoFocus
             value={name}
-            disabled={saving}
+            disabled={formDisabled}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && handleSave()}
             size="lg"
@@ -97,7 +146,7 @@ export function ProfileMetaModal({
               <Input
                 id="profile-meta-url"
                 value={url}
-                disabled={saving}
+                disabled={formDisabled}
                 onChange={(e) => setUrl(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleSave()}
                 size="lg"
@@ -112,7 +161,7 @@ export function ProfileMetaModal({
               </span>
               <SegmentedControl<ProfileFetchMode>
                 value={fetchMode}
-                disabled={saving}
+                disabled={formDisabled}
                 ariaLabel={t("profiles.fields.fetchModeAria")}
                 options={[
                   { id: "auto", label: t("profiles.fields.fetchModes.auto") },
@@ -126,7 +175,7 @@ export function ProfileMetaModal({
               <Input
                 id="profile-meta-ua"
                 value={userAgent}
-                disabled={saving}
+                disabled={formDisabled}
                 onChange={(e) => setUserAgent(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleSave()}
                 placeholder={t("profiles.fields.userAgentPlaceholder")}
@@ -138,7 +187,7 @@ export function ProfileMetaModal({
               <Textarea
                 id="profile-meta-headers"
                 value={headersText}
-                disabled={saving}
+                disabled={formDisabled}
                 onChange={(e) => setHeadersText(e.target.value)}
                 placeholder={t("profiles.fields.headersPlaceholder")}
                 mono
@@ -153,10 +202,10 @@ export function ProfileMetaModal({
         {error && <InlineAlert>{error}</InlineAlert>}
       </div>
       <ModalFooter>
-        <Button variant="secondary" disabled={saving} onClick={onClose}>
+        <Button variant="secondary" disabled={saving || metaStatus === "loading"} onClick={onClose}>
           {t("profiles.actions.cancel")}
         </Button>
-        <Button variant="primary" disabled={saving || !name.trim()} onClick={handleSave}>
+        <Button variant="primary" disabled={formDisabled || !name.trim()} onClick={handleSave}>
           {saving ? t("profiles.actions.saving") : t("profiles.actions.save")}
         </Button>
       </ModalFooter>

@@ -168,7 +168,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden text-fg">
-      {/* Translucent macOS Sidebar */}
       <aside
         className={cn(
           "flex h-full shrink-0 flex-col border-r border-line bg-sidebar backdrop-blur-xl transition-[width] duration-200",
@@ -196,7 +195,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </Button>
         </div>
 
-        {/* Brand */}
         <div
           className={cn(
             "mb-2.5 flex items-center gap-2.5 px-3.5",
@@ -235,7 +233,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           )}
         </div>
 
-        {/* Quick Command Trigger */}
         <div className="mb-2 px-2">
           <SidebarQuickCommandButton
             collapsed={sidebarCollapsed}
@@ -245,7 +242,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           />
         </div>
 
-        {/* Navigation */}
         <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2">
           {ROUTING_NAV_ITEMS.map((item) => {
             const ItemIcon = item.icon;
@@ -289,9 +285,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <SidebarTelemetry collapsed={sidebarCollapsed} />
       </aside>
 
-      {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col bg-canvas">
-        {/* Single Unified macOS Draggable Titlebar */}
         <header
           data-tauri-drag-region
           className="flex h-12 shrink-0 items-center border-b border-line px-6"
@@ -303,7 +297,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           />
         </header>
 
-        {/* Scrollable Page Canvas */}
         <TitlebarPortalContext.Provider value={titlebarEl}>
           <main
             ref={mainRef}

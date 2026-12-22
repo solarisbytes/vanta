@@ -1682,7 +1682,6 @@ rules:
             string_sequence(&dns["direct-nameserver"]),
             vec!["223.5.5.5", "119.29.29.29"]
         );
-        // Profile-specific fake-ip tuning is retained.
         assert_eq!(dns["fake-ip-range"].as_str(), Some("198.19.0.1/16"));
         assert_eq!(string_sequence(&dns["fake-ip-filter"]), vec!["+.lan"]);
     }
@@ -2077,7 +2076,6 @@ rules:
             merge_config_yaml(raw_composed(Some(raw)).as_ref(), &settings, &cyclic).unwrap_err();
         assert!(err.contains("循环引用"), "unexpected error: {err}");
 
-        // Placement + manual policy cycle must be rejected.
         let cross_cycle = OverrideFileV2 {
             version: OVERRIDES_VERSION_V2,
             policies: vec![
@@ -2617,7 +2615,6 @@ rules:
         assert_eq!(interval_of("Slow"), Some(900));
         assert_eq!(interval_of("Fallback"), Some(600));
         assert_eq!(interval_of("Manual"), None);
-        // A user-defined custom group keeps its explicit interval.
         assert_eq!(interval_of("MyCustom"), Some(120));
     }
 

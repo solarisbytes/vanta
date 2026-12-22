@@ -268,7 +268,6 @@ pub fn migrate_v1_to_v2(
         allocated_policy_ids.push(new_id);
     }
 
-    // Pass 2: migrate groups -> policies.
     let mut used_enabled_names = HashSet::new();
     let mut policies = Vec::with_capacity(v1.groups.len());
 
@@ -294,7 +293,6 @@ pub fn migrate_v1_to_v2(
             used_enabled_names.insert(final_name.clone());
         }
 
-        // Migrate all replaces entries into merged_groups (deduplicated).
         for legacy_ref in &group.replaces {
             let mapped = map_group_ref(legacy_ref);
             if !merged_groups.contains(&mapped) {
@@ -302,7 +300,6 @@ pub fn migrate_v1_to_v2(
             }
         }
 
-        // Migrate egress.
         let egress = if group.include_all {
             let (include, custom_filter) = split_regex_to_tokens(group.filter.as_deref());
             if custom_filter.is_some() {
@@ -357,7 +354,6 @@ pub fn migrate_v1_to_v2(
             Egress::Manual { nodes }
         };
 
-        // Migrate scheduler.
         let url = filter::trim_non_empty(group.url.as_deref()).map(str::to_string);
         let interval = group
             .interval
@@ -387,7 +383,6 @@ pub fn migrate_v1_to_v2(
             }
         };
 
-        // Migrate attachTarget -> placement (position: first).
         let placement = group.attach_target.as_ref().and_then(|attach| {
             let resolved_parent = match attach {
                 LegacyRuleTargetV1::CustomGroup { group_id } => policy_id_map
@@ -449,7 +444,6 @@ pub fn migrate_v1_to_v2(
         });
     }
 
-    // Pass 3: migrate rules.
     let mut seen_rule_ids = HashSet::new();
     let mut rules = Vec::with_capacity(v1.rules.len());
     for rule in &v1.rules {

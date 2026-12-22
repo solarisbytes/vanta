@@ -902,11 +902,42 @@ pub async fn uninstall_service(
     Ok(st)
 }
 
-// ---------- Profiles ----------
+fn redact_profile_url_for_list(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    let port = parsed
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    Some(format!("{}://{host}{port}", parsed.scheme()))
+}
+
+/// Strip subscription tokens and custom auth headers from profile metadata sent
+/// to the list UI. The edit dialog fetches the full metadata only on demand.
+fn redact_profile_meta(mut meta: ProfileMeta) -> ProfileMeta {
+    meta.url = meta.url.as_deref().and_then(redact_profile_url_for_list);
+    meta.headers.clear();
+    meta
+}
 
 #[tauri::command]
 pub async fn list_profiles(core: State<'_, SharedCore>) -> Result<Vec<ProfileMeta>, String> {
-    Ok(profile_store::load_profiles(&core.paths))
+    Ok(profile_store::load_profiles(&core.paths)
+        .into_iter()
+        .map(redact_profile_meta)
+        .collect())
+}
+
+#[tauri::command]
+pub async fn get_profile_edit_meta(
+    core: State<'_, SharedCore>,
+    id: String,
+) -> Result<ProfileMeta, String> {
+    profile_store::validate_profile_id(&id)?;
+    profile_store::load_profiles(&core.paths)
+        .into_iter()
+        .find(|profile| profile.id == id)
+        .ok_or_else(|| t!("commands.profileNotFound"))
 }
 
 async fn inspect_import_source(
@@ -1021,7 +1052,7 @@ pub async fn import_profile_url(
     core.invalidate_compose_cache();
     auto_activate_if_empty(&app, core.inner(), &meta.id).await?;
     crate::core::alerts::check_and_notify_profile_alerts(&app, &core.paths);
-    Ok(meta)
+    Ok(redact_profile_meta(meta))
 }
 
 #[tauri::command]
@@ -1042,7 +1073,7 @@ pub async fn import_profile_local(
     let meta = profile_store::import_local_profile(&core.paths, name, resolved_yaml)?;
     core.invalidate_compose_cache();
     auto_activate_if_empty(&app, core.inner(), &meta.id).await?;
-    Ok(meta)
+    Ok(redact_profile_meta(meta))
 }
 
 #[tauri::command]
@@ -1066,7 +1097,7 @@ pub async fn import_nodes_as_profile(
     let meta = profile_store::import_local_profile(&core.paths, name, yaml)?;
     core.invalidate_compose_cache();
     auto_activate_if_empty(&app, core.inner(), &meta.id).await?;
-    Ok(meta)
+    Ok(redact_profile_meta(meta))
 }
 
 #[tauri::command]
@@ -1084,7 +1115,7 @@ pub async fn refresh_profile(
         .refresh_remote_profile_validated(&app, &id, &profile.name, true)
         .await?;
     crate::core::alerts::check_and_notify_profile_alerts(&app, &core.paths);
-    Ok(updated)
+    Ok(redact_profile_meta(updated))
 }
 
 async fn restore_auto_update_setting(app: &AppHandle, core: &CoreManager, changed: bool) {
@@ -1192,7 +1223,7 @@ pub async fn rollback_profile_to_previous(
         core.publish_status(&app).await;
     }
     let _ = app.emit("profiles-updated", ());
-    Ok(updated)
+    Ok(redact_profile_meta(updated))
 }
 
 fn append_source_policy_warnings(
@@ -1326,9 +1357,23 @@ pub async fn activate_profile(
     }
 }
 
+fn profile_yaml_for_view(paths: &crate::core::paths::AppPaths, id: &str) -> Result<String, String> {
+    profile_store::validate_profile_id(id)?;
+    let profile = profile_store::load_profiles(paths)
+        .into_iter()
+        .find(|profile| profile.id == id)
+        .ok_or_else(|| t!("commands.profileNotFound"))?;
+    let yaml = profile_store::read_profile_yaml(paths, id)?;
+    if profile.profile_type == "remote" {
+        crate::core::effective_config::redact_profile_yaml(&yaml)
+    } else {
+        Ok(yaml)
+    }
+}
+
 #[tauri::command]
 pub async fn get_profile_yaml(core: State<'_, SharedCore>, id: String) -> Result<String, String> {
-    profile_store::read_profile_yaml(&core.paths, &id)
+    profile_yaml_for_view(&core.paths, &id)
 }
 
 #[tauri::command]
@@ -1396,7 +1441,7 @@ pub async fn save_profile_yaml(
             return Err(combined);
         }
     }
-    Ok(updated)
+    Ok(redact_profile_meta(updated))
 }
 
 #[tauri::command]
@@ -1478,7 +1523,7 @@ pub async fn clone_profile_to_local(
     name: Option<String>,
 ) -> Result<ProfileMeta, String> {
     let _state = core.state_lock.lock().await;
-    profile_store::clone_profile_to_local(&core.paths, &id, name)
+    profile_store::clone_profile_to_local(&core.paths, &id, name).map(redact_profile_meta)
 }
 
 #[tauri::command]
@@ -1494,10 +1539,8 @@ pub async fn update_profile_meta(
     let updated =
         profile_store::update_profile_meta(&core.paths, &id, name, url, headers, fetch_mode)?;
     core.invalidate_compose_cache();
-    Ok(updated)
+    Ok(redact_profile_meta(updated))
 }
-
-// ---------- Custom Policies & Rules (v2) ----------
 
 #[tauri::command]
 pub async fn get_policy_workspace(
@@ -1832,8 +1875,6 @@ pub async fn apply_overrides(
     }
 }
 
-// ---------- Traffic statistics ----------
-
 #[tauri::command]
 pub async fn get_traffic_stats(
     core: State<'_, SharedCore>,
@@ -1890,8 +1931,6 @@ pub async fn import_local_geodata(
         .await
 }
 
-// ---------- Runtime logs ----------
-
 #[tauri::command]
 pub async fn get_recent_logs(
     core: State<'_, SharedCore>,
@@ -1919,8 +1958,6 @@ pub async fn clear_logs(core: State<'_, SharedCore>) -> Result<(), String> {
         .await
         .map_err(|e| t!("commands.clearLogsTaskFailed", e = e))?
 }
-
-// ---------- LAN Addresses ----------
 
 const VIRTUAL_IFACE_PREFIXES: &[&str] = &[
     "utun",
@@ -2210,6 +2247,88 @@ mod tests {
             empty.warnings[0].code,
             diagnostics::SOURCE_DIALER_PROXY_CYCLE
         );
+    }
+
+    #[test]
+    fn profile_yaml_view_redacts_remote_profiles_but_keeps_local_editable() {
+        use super::profile_yaml_for_view;
+        use crate::core::models::{ProfileFetchMode, ProfileMeta};
+        use crate::core::paths::AppPaths;
+        use crate::core::profile_store;
+        use std::collections::BTreeMap;
+
+        let root = std::env::temp_dir().join(format!(
+            "vanta-profile-view-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let raw = "proxies:\n  - { name: HK, type: ss, server: 192.0.2.1, password: secret }\nrules:\n  - MATCH,DIRECT\n";
+        profile_store::write_profile_yaml(&paths, "prof-remote", raw).unwrap();
+        profile_store::write_profile_yaml(&paths, "prof-local", raw).unwrap();
+        let meta = |id: &str, kind: &str| ProfileMeta {
+            id: id.to_string(),
+            name: id.to_string(),
+            url: (kind == "remote").then(|| "https://example.com/sub".to_string()),
+            headers: BTreeMap::new(),
+            fetch_mode: ProfileFetchMode::Auto,
+            profile_type: kind.to_string(),
+            updated_at: 0,
+            used_bytes: 0,
+            total_bytes: 0,
+            expire_at: None,
+            node_count: 0,
+            rule_count: 0,
+            has_previous_version: false,
+        };
+        profile_store::save_profiles(
+            &paths,
+            &[meta("prof-remote", "remote"), meta("prof-local", "local")],
+        )
+        .unwrap();
+
+        let remote_view = profile_yaml_for_view(&paths, "prof-remote").unwrap();
+        assert!(!remote_view.contains("password"));
+        assert!(!remote_view.contains("192.0.2.1"));
+        assert!(remote_view.contains("HK"));
+        let local_view = profile_yaml_for_view(&paths, "prof-local").unwrap();
+        assert_eq!(local_view, raw);
+        assert!(profile_yaml_for_view(&paths, "missing").is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn profile_list_redaction_hides_tokens_and_headers() {
+        use super::{redact_profile_meta, redact_profile_url_for_list};
+        use crate::core::models::{ProfileFetchMode, ProfileMeta};
+        use std::collections::BTreeMap;
+
+        assert_eq!(
+            redact_profile_url_for_list(
+                "https://user:pass@sub.example.com:8443/api/secret?token=supersecret"
+            )
+            .as_deref(),
+            Some("https://sub.example.com:8443")
+        );
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".to_string(), "Bearer secret".to_string());
+        let meta = ProfileMeta {
+            id: "prof-1".to_string(),
+            name: "Remote".to_string(),
+            url: Some("https://example.com/sub?token=secret".to_string()),
+            headers,
+            fetch_mode: ProfileFetchMode::Auto,
+            profile_type: "remote".to_string(),
+            updated_at: 0,
+            used_bytes: 0,
+            total_bytes: 0,
+            expire_at: None,
+            node_count: 0,
+            rule_count: 0,
+            has_previous_version: false,
+        };
+        let redacted = redact_profile_meta(meta);
+        assert_eq!(redacted.url.as_deref(), Some("https://example.com"));
+        assert!(redacted.headers.is_empty());
     }
 
     #[test]

@@ -14,7 +14,7 @@ import {
 import { Button, Icon, MenuItemButton } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { showErrorToast } from "@/lib/toast";
-import { getProfileYaml } from "@/services/tauri";
+import { getProfileEditMeta, getProfileYaml, isTauriRuntime } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
 import type { ProfileMeta } from "@/types/vanta";
 
@@ -78,9 +78,15 @@ export function ProfileRowActions({
   }, [menuOpen]);
 
   const handleCopyUrl = async () => {
-    if (!profile.url) return;
     try {
-      await navigator.clipboard.writeText(profile.url);
+      const inTauri = isTauriRuntime();
+      const full = inTauri ? await getProfileEditMeta(profile.id) : null;
+      const url = inTauri ? full?.url : profile.url;
+      if (!url) {
+        pushToast({ title: t("profiles.toasts.copyFailed"), variant: "error" });
+        return;
+      }
+      await navigator.clipboard.writeText(url);
       pushToast({ title: t("profiles.toasts.copiedUrl"), variant: "success" });
     } catch {
       pushToast({ title: t("profiles.toasts.copyFailed"), variant: "error" });

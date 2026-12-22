@@ -1962,7 +1962,7 @@ impl CoreManager {
             .clone()
             .ok_or_else(|| t!("core.profile.localProfileNoRemoteUpdate"))?;
         let status = self.status().await;
-        let (body, userinfo) = profile_store::fetch_remote_profile(
+        let (body, userinfo) = profile_store::fetch_remote_profile_legacy(
             &url,
             &profile.headers,
             profile_store::RemoteFetchContext {
