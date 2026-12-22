@@ -543,7 +543,7 @@
       "serviceStopMihomoFailed": "Service mode failed to stop Mihomo",
       "serviceStartMihomoFailed": "Service mode failed to start Mihomo",
       "vantaServiceBinaryMissing": "vanta-service binary not found; rebuild the app first",
-      "untrustedServiceSource": "Refused to install vanta-service: the helper file is not trusted ({{path}}). It must be root-owned and not writable by unprivileged accounts, with root-owned, non-writable ancestor directories, or signed by the pinned Apple team. Rebuild or reinstall the app from an official release.",
+      "untrustedServiceSource": "Refused to install vanta-service: the helper file is not trusted ({{path}}). It must be root-owned and not writable by unprivileged accounts, with root-owned, non-writable ancestor directories, or signed by the pinned Apple team, or shipped as the helper inside the running Vanta app bundle. Rebuild or reinstall the app from an official release.",
       "bundledCoreHashMissing": "The bundled Mihomo core was not hash-pinned at build time; refusing to use it for the service",
       "bundledCoreHashMismatch": "The bundled Mihomo core does not match the hash pinned at build time; reinstall the app",
       "coreBackupFailed": "Refused to replace the core: could not create and verify the previous-core backup",

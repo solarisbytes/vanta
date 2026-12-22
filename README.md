@@ -35,7 +35,7 @@ pnpm install:local
 
 Release packages are unsigned. On Windows choose **More info → Run anyway** at the SmartScreen prompt. Every Release ships `SHA256SUMS` for verification.
 
-Privileged TUN service installation is fail-closed: the helper/core sources must be root-owned in a root-locked path, or (on macOS) the app and helper must carry a Developer ID signature matching the compile-time `VANTA_APPLE_TEAM_ID` build setting. Unsigned debug builds require explicitly setting `VANTA_ALLOW_UNSIGNED_SERVICE_SOURCE=1` when enabling the service. Official release bundles are unsigned, so the macOS privileged TUN service is unavailable there; use system proxy mode or a locally signed build. The bundled Mihomo hash is pinned at compile time; privileged installation never accepts a replaced binary from a user-writable directory.
+Privileged TUN service installation is fail-closed: the helper/core sources must be root-owned in a root-locked path, or (on macOS) the app and helper must carry a Developer ID signature matching the compile-time `VANTA_APPLE_TEAM_ID` build setting, or the helper must be the regular non-symlink, non-group/world-writable sibling shipped inside the running Vanta app bundle. Unsigned debug builds require explicitly setting `VANTA_ALLOW_UNSIGNED_SERVICE_SOURCE=1` when enabling the service. Official release bundles are unsigned, but a normal `/Applications` install can still use the macOS privileged TUN service: the running app bundle's own helper is trusted and the privileged copy is still SHA-256 verified. The bundled Mihomo hash is pinned at compile time; privileged installation never accepts a replaced binary from a user-writable directory.
 
 ### macOS unsigned app note
 

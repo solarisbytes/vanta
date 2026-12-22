@@ -121,7 +121,7 @@ jobs:
           [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && configured=$((configured + 1))
           [ -n "$APPLE_SIGNING_IDENTITY" ] && configured=$((configured + 1))
           if [ "$configured" -eq 0 ]; then
-            echo "::warning::macOS signing secrets are not configured; building unsigned bundles (macOS privileged TUN service will be unavailable)."
+            echo "::warning::macOS signing secrets are not configured; building unsigned bundles (macOS privileged TUN service trusts the helper shipped in the running app bundle)."
             exit 0
           fi
           if [ "$configured" -ne 4 ]; then

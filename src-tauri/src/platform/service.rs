@@ -65,6 +65,8 @@ pub fn root_runtime_path() -> std::path::PathBuf {
 enum ServiceSourceTrust {
     RootOwned,
     PinnedAppleTeam,
+    #[cfg(target_os = "macos")]
+    RunningBundle,
     Untrusted,
 }
 
@@ -286,8 +288,10 @@ mod macos {
     use super::{decide_service_source_trust, ServiceResponse, ServiceSourceTrust};
     use super::{INSTALLED_CORE_DIR, INSTALLED_CORE_PATH};
     use crate::t;
+    use std::ffi::OsStr;
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -683,12 +687,66 @@ mod macos {
         }
     }
 
+    fn is_locked_dir(dir: &Path) -> bool {
+        fs::metadata(dir).is_ok_and(|meta| meta.is_dir() && meta.mode() & 0o022 == 0)
+    }
+
+    fn is_bundle_sibling(current_exe: &Path, path: &Path) -> bool {
+        let (is_regular_nonsymlink, _uid, mode) = trusted_source::file_identity(path);
+        if !is_regular_nonsymlink
+            || mode & 0o022 != 0
+            || path.file_name() != Some(OsStr::new("vanta-service"))
+        {
+            return false;
+        }
+        let (Ok(exe), Ok(helper)) = (fs::canonicalize(current_exe), fs::canonicalize(path)) else {
+            return false;
+        };
+        let (Some(exe_dir), Some(helper_dir)) = (exe.parent(), helper.parent()) else {
+            return false;
+        };
+        if exe_dir != helper_dir || exe_dir.file_name() != Some(OsStr::new("MacOS")) {
+            return false;
+        }
+        let Some(contents_dir) = exe_dir.parent() else {
+            return false;
+        };
+        let Some(bundle_dir) = contents_dir.parent() else {
+            return false;
+        };
+        if contents_dir.file_name() != Some(OsStr::new("Contents"))
+            || bundle_dir.extension() != Some(OsStr::new("app"))
+            || !bundle_dir.is_dir()
+        {
+            return false;
+        }
+        for dir in [exe_dir, contents_dir, bundle_dir] {
+            if !is_locked_dir(dir) {
+                return false;
+            }
+        }
+        true
+    }
+
     fn service_source_trust(path: &Path) -> ServiceSourceTrust {
+        let current_exe = std::env::current_exe().ok();
+        service_source_trust_for(current_exe.as_deref(), path)
+    }
+
+    fn service_source_trust_for(current_exe: Option<&Path>, path: &Path) -> ServiceSourceTrust {
         let (is_regular_nonsymlink, uid, mode) = trusted_source::file_identity(path);
         let ancestors_ok =
             is_regular_nonsymlink && trusted_source::ancestors_root_owned_and_locked(path);
         let apple_ok = is_regular_nonsymlink && pinned_apple_team_signature_valid(path);
-        decide_service_source_trust(is_regular_nonsymlink, uid, mode, ancestors_ok, apple_ok)
+        let decision =
+            decide_service_source_trust(is_regular_nonsymlink, uid, mode, ancestors_ok, apple_ok);
+        if decision != ServiceSourceTrust::Untrusted {
+            return decision;
+        }
+        if is_regular_nonsymlink && current_exe.is_some_and(|exe| is_bundle_sibling(exe, path)) {
+            return ServiceSourceTrust::RunningBundle;
+        }
+        ServiceSourceTrust::Untrusted
     }
 
     /// Runtime debug escape hatch only; release builds always fail closed.
@@ -1081,6 +1139,95 @@ mod macos {
             assert!(verify_service_source_trust(&helper, false).is_err());
             // Only an explicit (debug-only) opt-in may override the decision.
             assert!(verify_service_source_trust(&helper, true).is_ok());
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        fn bundle_fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = temp_dir(tag);
+            let bundle = dir.join("Vanta.app");
+            let macos = bundle.join("Contents/MacOS");
+            fs::create_dir_all(&macos).unwrap();
+            for d in [&bundle, &bundle.join("Contents"), &macos] {
+                fs::set_permissions(d, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let exe = macos.join("vanta");
+            let helper = macos.join("vanta-service");
+            for file in [&exe, &helper] {
+                fs::write(file, b"binary").unwrap();
+                fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            (dir, exe, helper)
+        }
+
+        #[test]
+        fn running_bundle_sibling_is_trusted() {
+            let (dir, exe, helper) = bundle_fixture("bundle-sibling-ok");
+            assert_eq!(
+                service_source_trust_for(Some(&exe), &helper),
+                ServiceSourceTrust::RunningBundle
+            );
+            assert!(verify_service_source_trust_decision(
+                ServiceSourceTrust::RunningBundle,
+                &helper,
+                false
+            )
+            .is_ok());
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn running_bundle_sibling_rejects_untrusted_sources() {
+            use std::os::unix::fs::PermissionsExt;
+            let (dir, exe, helper) = bundle_fixture("bundle-sibling-bad");
+            let bundle = dir.join("Vanta.app");
+            let contents = bundle.join("Contents");
+            let macos = contents.join("MacOS");
+            let set_mode = |path: &Path, mode: u32| {
+                fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            let assert_untrusted = |exe: Option<&Path>, helper: &Path| {
+                assert_eq!(
+                    service_source_trust_for(exe, helper),
+                    ServiceSourceTrust::Untrusted,
+                    "expected untrusted: {}",
+                    helper.display()
+                );
+            };
+
+            for target in [&helper, &macos, &contents, &bundle] {
+                set_mode(target, 0o775);
+                assert_untrusted(Some(&exe), &helper);
+                set_mode(target, 0o755);
+            }
+
+            let outside = dir.join("vanta-service");
+            fs::write(&outside, b"binary").unwrap();
+            set_mode(&outside, 0o755);
+            assert_untrusted(Some(&exe), &outside);
+            assert_untrusted(Some(&exe), &macos.join("../../../vanta-service"));
+            assert_untrusted(None, &helper);
+
+            let renamed = macos.join("vanta-service2");
+            fs::copy(&helper, &renamed).unwrap();
+            set_mode(&renamed, 0o755);
+            assert_untrusted(Some(&exe), &renamed);
+
+            let dev_dir = dir.join("target/debug");
+            fs::create_dir_all(&dev_dir).unwrap();
+            let dev_exe = dev_dir.join("vanta");
+            let dev_helper = dev_dir.join("vanta-service");
+            for file in [&dev_exe, &dev_helper] {
+                fs::write(file, b"binary").unwrap();
+                set_mode(file, 0o755);
+            }
+            assert_untrusted(Some(&dev_exe), &dev_helper);
+
+            let real = dir.join("real-vanta-service");
+            fs::rename(&helper, &real).unwrap();
+            std::os::unix::fs::symlink(&real, &helper).unwrap();
+            assert_untrusted(Some(&exe), &helper);
+
             let _ = fs::remove_dir_all(&dir);
         }
 

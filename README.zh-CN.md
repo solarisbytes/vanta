@@ -35,7 +35,7 @@ pnpm install:local
 
 发布包未做代码签名。Windows 在 SmartScreen 提示中选择 **更多信息 → 仍要运行**。每个 Release 附带 `SHA256SUMS` 可校验完整性。
 
-特权 TUN 服务安装采用 fail-closed：helper/core 来源必须是 root 所有且位于非特权用户不可写的路径；在 macOS 上，应用与 helper 还必须具有匹配编译期 `VANTA_APPLE_TEAM_ID` 的 Developer ID 签名。未签名 debug 构建若需启用服务，必须显式设置 `VANTA_ALLOW_UNSIGNED_SERVICE_SOURCE=1`。官方发布包未签名，因此 macOS 上无法使用特权 TUN 服务；请使用系统代理模式，或自行构建带签名的版本。内置 Mihomo 的哈希在构建期固定，特权安装不会接受用户可写目录中被替换的二进制。
+特权 TUN 服务安装采用 fail-closed：helper/core 来源必须是 root 所有且位于非特权用户不可写的路径；在 macOS 上，应用与 helper 具有匹配编译期 `VANTA_APPLE_TEAM_ID` 的 Developer ID 签名，或 helper 为随当前运行的 Vanta 应用一起分发的同级常规文件（非符号链接、非组/世界可写）也视为可信。未签名 debug 构建若需启用服务，必须显式设置 `VANTA_ALLOW_UNSIGNED_SERVICE_SOURCE=1`。官方发布包未签名，但在 `/Applications` 中正常安装后仍可使用特权 TUN 服务（信任当前运行的 App bundle 自带的 helper，提权复制时仍做 SHA-256 校验）。内置 Mihomo 的哈希在构建期固定，特权安装不会接受用户可写目录中被替换的二进制。
 
 ### macOS 未签名应用提示
 
