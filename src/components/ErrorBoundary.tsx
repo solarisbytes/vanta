@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Num } from "@/components/ui";
+import { reportFrontendError } from "@/services/tauri";
 
 interface BoundaryLabels {
   title: string;
@@ -31,6 +32,9 @@ class ErrorBoundaryInner extends Component<BoundaryProps, BoundaryState> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("[vanta] render error", error, info.componentStack);
+    void reportFrontendError(
+      [error.message, error.stack ?? "", info.componentStack ?? ""].join("\n")
+    ).catch(() => {});
   }
 
   private diagnostics(): string {

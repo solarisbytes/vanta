@@ -159,6 +159,7 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
             logRetentionDays: settings.logRetentionDays ?? 7,
             coreLogLevel: settings.coreLogLevel ?? "warning",
             autoSelectFastest: settings.autoSelectFastest ?? false,
+            autoFailoverEnabled: settings.autoFailoverEnabled ?? false,
             tunDnsPolicy: settings.tunDnsPolicy ?? "leak_safe",
             tunDnsNameservers:
               settings.tunDnsNameservers ?? "https://1.1.1.1/dns-query, https://8.8.8.8/dns-query",

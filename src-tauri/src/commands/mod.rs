@@ -13,10 +13,10 @@ use crate::core::models::{
     ApplyRuntimeError, CompiledPolicySummary, ComposeDiagnostics, CompositionSource,
     CompositionSourceMode, CoreUpdateStatus, GeodataStatus, GroupTargetRef, ImportPreview,
     LanAddress, LeakCheckReport, LeakProtectionStatus, LocalGeodataImportResult,
-    LocalizedDiagnostic, LogExport, LogRecord, OverrideFileV2, OverridesUpdatedEvent,
-    PendingDeepLink, PolicyWorkspace, ProfileComposition, ProfileFetchMode, ProfileMeta, Rule,
-    RuleSource, RuleTestPair, RuleTestResult, RuleWorkspace, RuntimeStatus, SettingsPatch,
-    TrafficQuarters, TrafficStats, UiState, UiStatePatch,
+    LocalizedDiagnostic, LogExport, LogRecord, NodeHealthReport, OverrideFileV2,
+    OverridesUpdatedEvent, PendingDeepLink, PolicyWorkspace, ProfileComposition, ProfileFetchMode,
+    ProfileMeta, Rule, RuleSource, RuleTestPair, RuleTestResult, RuleWorkspace, RuntimeStatus,
+    SettingsPatch, SystemHealth, TrafficQuarters, TrafficStats, UiState, UiStatePatch,
 };
 use crate::core::policy;
 use crate::core::profile_store;
@@ -225,17 +225,27 @@ pub async fn set_leak_protection(
         return Ok(core.status().await);
     };
 
+    if enabled {
+        core.set_tun_fallback_reason(None).await;
+    }
     match core.start(&app).await {
         Ok(snapshot) => Ok(snapshot),
         Err(err) => {
-            // Never leave the persisted switch claiming protection when the core
-            // rejected the protective configuration.
             {
                 let mut guard = core.settings.lock().await;
                 *guard = previous;
                 let _ = profile_store::save_settings(&core.paths, &guard);
             }
-            let _ = core.start(&app).await;
+            if let Err(restore_err) = core.start(&app).await {
+                eprintln!(
+                    "[vanta] failed to restore core after leak protection toggle: {restore_err}"
+                );
+                core.publish_status(&app).await;
+            }
+            if enabled {
+                core.set_tun_fallback_reason(Some("tun-start-failed".to_string()))
+                    .await;
+            }
             Err(err)
         }
     }
@@ -351,6 +361,8 @@ pub async fn start_core(
     app: AppHandle,
     core: State<'_, SharedCore>,
 ) -> Result<RuntimeStatus, String> {
+    core.mark_user_stopped(false);
+    core.clear_safe_mode().await;
     core.start(&app).await
 }
 
@@ -369,7 +381,51 @@ pub async fn restart_core(
     app: AppHandle,
     core: State<'_, SharedCore>,
 ) -> Result<RuntimeStatus, String> {
+    core.mark_user_stopped(false);
+    core.clear_safe_mode().await;
     core.start(&app).await
+}
+
+#[tauri::command]
+pub async fn get_system_health(core: State<'_, SharedCore>) -> Result<SystemHealth, String> {
+    Ok(crate::core::compat_check::run_compat_check(core.inner()).await)
+}
+
+#[tauri::command]
+pub async fn run_compat_check(core: State<'_, SharedCore>) -> Result<SystemHealth, String> {
+    Ok(crate::core::compat_check::run_compat_check(core.inner()).await)
+}
+
+#[tauri::command]
+pub async fn clear_safe_mode(
+    app: AppHandle,
+    core: State<'_, SharedCore>,
+) -> Result<RuntimeStatus, String> {
+    core.clear_safe_mode().await;
+    Ok(core.publish_status(&app).await)
+}
+
+#[tauri::command]
+pub async fn report_frontend_error(
+    core: State<'_, SharedCore>,
+    message: String,
+) -> Result<(), String> {
+    let truncated: String = message.chars().take(4_000).collect();
+    let redacted = crate::core::logging::redact_sensitive(&truncated);
+    core.logs.record("error", "ui", &redacted);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_node_health_report(
+    core: State<'_, SharedCore>,
+    window_hours: Option<u32>,
+) -> Result<NodeHealthReport, String> {
+    let root = core.paths.root.clone();
+    let now = Utc::now().timestamp_millis();
+    tokio::task::spawn_blocking(move || crate::core::node_health::report(&root, window_hours, now))
+        .await
+        .map_err(|e| t!("commands.getNodeHealthReportTaskFailed", e = e))?
 }
 
 #[tauri::command]
@@ -828,6 +884,7 @@ pub(crate) async fn set_tun_enabled_inner(
         (prev_tun, prev_leak_protection)
     };
 
+    core.set_tun_fallback_reason(None).await;
     // Switching between user-mode sidecar and root service-mode requires a clean restart
     match core.start(app).await {
         Ok(snapshot) => Ok(snapshot),
@@ -844,6 +901,10 @@ pub(crate) async fn set_tun_enabled_inner(
             if let Err(restore_err) = core.start(app).await {
                 eprintln!("[vanta] failed to restore core after TUN toggle: {restore_err}");
                 core.publish_status(app).await;
+            }
+            if enabled {
+                core.set_tun_fallback_reason(Some("tun-start-failed".to_string()))
+                    .await;
             }
             Err(err)
         }
@@ -1951,36 +2012,7 @@ pub async fn clear_logs(core: State<'_, SharedCore>) -> Result<(), String> {
         .map_err(|e| t!("commands.clearLogsTaskFailed", e = e))?
 }
 
-const VIRTUAL_IFACE_PREFIXES: &[&str] = &[
-    "utun",
-    "awdl",
-    "llw",
-    "bridge",
-    "lo",
-    "tun",
-    "tap",
-    "docker",
-    "veth",
-    "virbr",
-    "vmnet",
-    "vboxnet",
-    "tailscale",
-    "wg",
-    "zt",
-    "anpi",
-    "ap",
-    "p2p",
-    "vethernet",
-    "wintun",
-    "loopback",
-];
-
-fn is_virtual_interface_name(name: &str) -> bool {
-    let lower = name.trim().to_ascii_lowercase();
-    VIRTUAL_IFACE_PREFIXES
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
-}
+use crate::core::net_interfaces::is_virtual_interface_name;
 
 fn filter_lan_interfaces(raw: Vec<(String, std::net::IpAddr)>) -> Vec<LanAddress> {
     let mut seen = std::collections::HashSet::new();

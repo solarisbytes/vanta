@@ -33,6 +33,7 @@ import {
   listenAppUpdateProgress,
   listenAppUpdateStatus,
   listenBackgroundError,
+  listenHealthFailover,
   listenBackupFailed,
   listenConnectionsSnapshot,
   listenCoreLogs,
@@ -326,6 +327,20 @@ export default function App() {
           title: t("app.backgroundErrorTitle"),
           description: `${payload.source}: ${payload.message}`,
           variant: "warning",
+        });
+      })
+    );
+
+    track(
+      listenHealthFailover((payload) => {
+        pushToast({
+          title: t("app.healthFailoverTitle"),
+          description: t("app.healthFailoverDescription", {
+            group: payload.group,
+            from: payload.from,
+            to: payload.to,
+          }),
+          variant: "success",
         });
       })
     );

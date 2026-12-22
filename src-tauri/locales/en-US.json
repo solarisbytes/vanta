@@ -252,6 +252,12 @@
     },
     "rule": {
       "invalidRuleFormat": "Invalid rule format"
+    },
+    "nodeHealth": {
+      "openDbFailed": "Failed to open node health database: {{e}}",
+      "initDbFailed": "Failed to initialize node health database: {{e}}",
+      "queryFailed": "Failed to query node health data: {{e}}",
+      "writeFailed": "Failed to write node health data: {{e}}"
     }
   },
   "backup": {
@@ -595,7 +601,8 @@
     "readTrafficStatsTaskFailed": "Traffic stats read task failed: {{e}}",
     "readTrafficTrendTaskFailed": "Traffic trend read task failed: {{e}}",
     "remoteProfileNotEditable": "Remote profiles cannot be edited directly; use overrides or save a local copy",
-    "leakProtection": "Leak protection"
+    "leakProtection": "Leak protection",
+    "getNodeHealthReportTaskFailed": "Node health report task failed: {{e}}"
   },
   "updater": {
     "core": {

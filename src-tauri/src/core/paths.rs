@@ -18,6 +18,8 @@ pub struct AppPaths {
     pub restore_journal_file: PathBuf,
     pub local_backup_dir: PathBuf,
     pub alert_state_file: PathBuf,
+    pub startup_guard_file: PathBuf,
+    pub crash_log_file: PathBuf,
 }
 
 impl AppPaths {
@@ -40,6 +42,8 @@ impl AppPaths {
             restore_journal_file: app_data_dir.join("restore-journal.json"),
             local_backup_dir: app_data_dir.join("backup-local"),
             alert_state_file: app_data_dir.join("alert-state.json"),
+            startup_guard_file: app_data_dir.join("startup-guard.json"),
+            crash_log_file: app_data_dir.join("crash.log"),
             profiles_dir,
             root: app_data_dir,
         })

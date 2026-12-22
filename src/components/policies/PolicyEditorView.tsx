@@ -21,7 +21,12 @@ import {
   groupTargetRefKey,
   validateDraftLocally,
 } from "@/lib/policyModel";
-import { allocateUniquePolicyName, createPolicyFromTemplate } from "@/lib/policyTemplates";
+import {
+  allocateUniquePolicyName,
+  applySchedulerPreset,
+  createPolicyFromTemplate,
+  type SchedulerPresetId,
+} from "@/lib/policyTemplates";
 import type {
   GroupTargetRef,
   LocalizedDiagnostic,
@@ -400,6 +405,10 @@ export function PolicyEditorView({
     if (sample.placements.length > 0) setAdvancedPlacementOpen(true);
   };
 
+  const applyQuickScheduler = (preset: SchedulerPresetId) => {
+    updatePolicy((prev) => applySchedulerPreset(prev, preset));
+  };
+
   const handleAddPlacement = () => {
     const parent = decodeJson<GroupTargetRef>(newParentEncoded);
     if (!parent) return;
@@ -490,6 +499,12 @@ export function PolicyEditorView({
               </Button>
               <Button size="xs" variant="ghost" onClick={() => applyQuickPreset("group")}>
                 {t("policies.templates.group.defaultName")}
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => applyQuickScheduler("url-test")}>
+                {t("policies.scheduler.urlTest")}
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => applyQuickScheduler("fallback")}>
+                {t("policies.scheduler.fallback")}
               </Button>
             </div>
           )}

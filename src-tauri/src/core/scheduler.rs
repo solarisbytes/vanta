@@ -5,6 +5,7 @@ use crate::core::manager::CoreManager;
 use crate::core::profile_store;
 use chrono::Utc;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -53,18 +54,58 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
         let mut app_update_failed_at: Option<i64> = None;
         let mut backup_failed_at: Option<i64> = None;
         let mut tun_recover_failed_at: Option<i64> = None;
+        let mut last_health_sample_at: i64 = 0;
+        let health_sampling = Arc::new(AtomicBool::new(false));
 
         loop {
             ticker.tick().await;
+            core.maybe_record_stable_success().await;
 
+            if core.is_safe_mode().await {
+                continue;
+            }
             let settings = core.settings.lock().await.clone();
             let now = Utc::now().timestamp_millis();
+
+            let sample_interval_min = if settings.auto_failover_enabled {
+                crate::core::node_health::FAILOVER_SAMPLE_INTERVAL_MIN
+            } else {
+                settings.auto_test_interval_min
+            };
+            if sample_interval_min > 0
+                && core.status().await.core_running
+                && now.saturating_sub(last_health_sample_at)
+                    >= i64::from(sample_interval_min) * 60_000
+                && !health_sampling.swap(true, Ordering::Relaxed)
+            {
+                last_health_sample_at = now;
+                let core_clone = Arc::clone(&core);
+                let app_clone = app.clone();
+                let flag = Arc::clone(&health_sampling);
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = crate::core::node_health::sample_and_maybe_failover(
+                        &core_clone,
+                        Some(&app_clone),
+                    )
+                    .await
+                    {
+                        eprintln!("[vanta] node health sampling failed: {err}");
+                        core_clone.logs.record(
+                            "warning",
+                            "health",
+                            &format!("node health sampling failed: {err}"),
+                        );
+                    }
+                    flag.store(false, Ordering::Relaxed);
+                });
+            }
 
             // Recover a crashed TUN service core while the app is hidden in the tray,
             // unless the user explicitly stopped the core.
             if crate::platform::service::is_supported()
                 && settings.tun_enabled
                 && !core.is_user_stopped()
+                && core.tun_fallback_reason().await.is_none()
                 && backoff_elapsed(tun_recover_failed_at, now)
             {
                 let running = tokio::task::spawn_blocking(|| {
@@ -89,6 +130,11 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                         Err(err) => {
                             tun_recover_failed_at = Some(now);
                             eprintln!("[vanta] 自动恢复 TUN 内核失败: {err}");
+                            core.logs.record(
+                                "error",
+                                "service",
+                                &format!("tun recovery failed: {err}"),
+                            );
                             emit_background_error(&app, "tun-recovery", &err);
                         }
                     }
@@ -106,6 +152,11 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                     Err(err) => {
                         geodata_failed_at = Some(now);
                         eprintln!("[vanta] 自动更新 Geo 数据失败: {err}");
+                        core.logs.record(
+                            "error",
+                            "app",
+                            &format!("geodata auto update failed: {err}"),
+                        );
                         emit_background_error(&app, "geodata", &err);
                     }
                 }

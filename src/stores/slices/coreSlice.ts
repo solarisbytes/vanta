@@ -101,6 +101,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
   logRetentionDays: 7,
   coreLogLevel: "warning",
   autoSelectFastest: false,
+  autoFailoverEnabled: false,
   tunDnsPolicy: "leak_safe",
   tunDnsNameservers: "https://1.1.1.1/dns-query, https://8.8.8.8/dns-query",
   tunStack: "mixed",

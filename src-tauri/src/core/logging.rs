@@ -4,7 +4,7 @@ use chrono::{DateTime, Local};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_LOG_RETENTION_DAYS: u32 = 7;
@@ -424,18 +424,24 @@ fn today_string() -> String {
 /// the other app data files and follows the same daily rotation policy.
 pub struct LogStore {
     rotating: Option<Arc<RotatingFile>>,
+    crash_log: Option<PathBuf>,
 }
 
 impl LogStore {
     pub fn new(app_root: &Path, policy: LogPolicy) -> Self {
         let path = app_root.join("logs").join("mihomo.log");
+        let crash_log = Some(app_root.join("crash.log"));
         match RotatingFile::new(path, policy) {
             Ok(rotating) => Self {
                 rotating: Some(Arc::new(rotating)),
+                crash_log,
             },
             Err(err) => {
                 eprintln!("[vanta] 初始化日志存储失败: {err}");
-                Self { rotating: None }
+                Self {
+                    rotating: None,
+                    crash_log,
+                }
             }
         }
     }
@@ -445,6 +451,7 @@ impl LogStore {
         let path = app_root.join("logs").join("mihomo.log");
         Ok(Self {
             rotating: Some(Arc::new(RotatingFile::new(path, policy)?)),
+            crash_log: Some(app_root.join("crash.log")),
         })
     }
 
@@ -525,6 +532,12 @@ impl LogStore {
                 record.message
             ));
         }
+        if let Some(crash_path) = self.crash_log.as_deref() {
+            if let Some(crash) = crate::core::crash::read_crash_log(crash_path) {
+                content.push_str(&crash);
+                content.push('\n');
+            }
+        }
         Ok(LogExport {
             filename: format!("vanta-logs-{}.log", exported_at.format("%Y%m%d-%H%M%S")),
             content,
@@ -539,7 +552,11 @@ impl LogStore {
             .ok_or_else(|| t!("core.logging.logStorageUninitialized"))?;
         rotating
             .clear()
-            .map_err(|err| t!("core.logging.clearLogsFailed", err = err))
+            .map_err(|err| t!("core.logging.clearLogsFailed", err = err))?;
+        if let Some(crash_path) = self.crash_log.as_deref() {
+            let _ = fs::remove_file(crash_path);
+        }
+        Ok(())
     }
 }
 
@@ -576,8 +593,28 @@ fn sanitize_source(source: &str) -> String {
     }
 }
 
+pub fn redact_sensitive(raw: &str) -> String {
+    static URL_RE: OnceLock<regex::Regex> = OnceLock::new();
+    static SECRET_RE: OnceLock<regex::Regex> = OnceLock::new();
+    let url_re = URL_RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)\b(https?|socks5h?|ss|ssr|vmess|vless|trojan|hysteria2?|hy2|tuic)://[^\s]+"#,
+        )
+        .expect("valid url redaction regex")
+    });
+    let secret_re = SECRET_RE.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?i)\b(secret|token|password|passwd|authorization|apikey|api_key)\s*([=:])\s*[^\s,;]+"#,
+        )
+        .expect("valid secret redaction regex")
+    });
+    let urls = url_re.replace_all(raw, "${1}://***");
+    secret_re.replace_all(&urls, "${1}${2}***").into_owned()
+}
+
 fn sanitize_message(raw: &str) -> String {
-    let flat = raw.replace(['\r', '\n'], " ");
+    let redacted = redact_sensitive(raw);
+    let flat = redacted.replace(['\r', '\n'], " ");
     if flat.len() <= MAX_MESSAGE_BYTES {
         return flat;
     }
@@ -692,6 +729,17 @@ mod tests {
             .unwrap();
         assert!(!old_archive.exists());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn sanitize_message_redacts_urls_and_secrets() {
+        let redacted = sanitize_message(
+            "import https://user:pass@example.com/sub?token=abc&flag=1 secret=s3cr3t",
+        );
+        assert!(!redacted.contains("user:pass"));
+        assert!(!redacted.contains("token=abc"));
+        assert!(!redacted.contains("s3cr3t"));
+        assert!(redacted.contains("https://***"));
     }
 
     #[test]

@@ -125,15 +125,54 @@ pub async fn test_mihomo_node_delay(
     core: State<'_, SharedCore>,
     node_name: String,
 ) -> Result<i64, String> {
-    Ok(controller::test_node_delay(core.inner(), &node_name).await)
+    let delay = controller::test_node_delay(core.inner(), &node_name).await;
+    let settings = core.settings.lock().await.clone();
+    let url = crate::core::models::effective_delay_test_url(&settings);
+    let sample = if delay > 0 { Some(delay as u32) } else { None };
+    let _ = crate::core::node_health::record_samples(
+        &core.paths.root,
+        "manual",
+        &[(node_name, sample)],
+        &url,
+        chrono::Utc::now().timestamp_millis(),
+    );
+    Ok(delay)
 }
 
 #[tauri::command]
 pub async fn test_mihomo_group_delay(
+    app: tauri::AppHandle,
     core: State<'_, SharedCore>,
     group_name: String,
 ) -> Result<HashMap<String, i64>, String> {
-    controller::test_group_delay(core.inner(), &group_name).await
+    let leaf_names: std::collections::HashSet<String> = controller::fetch_proxies(core.inner())
+        .await
+        .map(|view| view.nodes.keys().cloned().collect())
+        .unwrap_or_default();
+    let delays = controller::test_group_delay(core.inner(), &group_name).await?;
+    let settings = core.settings.lock().await.clone();
+    let url = crate::core::models::effective_delay_test_url(&settings);
+    let samples: Vec<(String, Option<u32>)> = delays
+        .iter()
+        .filter(|(name, _)| leaf_names.is_empty() || leaf_names.contains(*name))
+        .map(|(name, delay)| (name.clone(), (*delay > 0).then_some(*delay as u32)))
+        .collect();
+    let _ = crate::core::node_health::record_samples(
+        &core.paths.root,
+        &group_name,
+        &samples,
+        &url,
+        chrono::Utc::now().timestamp_millis(),
+    );
+    if settings.auto_failover_enabled {
+        let _ = crate::core::node_health::maybe_failover_for_group(
+            core.inner(),
+            &group_name,
+            Some(&app),
+        )
+        .await;
+    }
+    Ok(delays)
 }
 
 #[tauri::command]

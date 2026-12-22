@@ -87,6 +87,7 @@ export interface AppSettings {
   logRetentionDays: number;
   coreLogLevel: CoreLogLevel;
   autoSelectFastest: boolean;
+  autoFailoverEnabled: boolean;
   tunDnsPolicy: TunDnsPolicy;
   tunDnsNameservers: string;
   tunStack: TunStack;
@@ -123,6 +124,12 @@ export interface ProfileAlertEvent {
 export interface BackgroundError {
   source: string;
   message: string;
+}
+
+export interface HealthFailoverEvent {
+  group: string;
+  from: string;
+  to: string;
 }
 
 export type TunDnsPolicy = "leak_safe" | "custom" | "profile";
@@ -322,6 +329,40 @@ export interface RuntimeStatus {
   controllerAddr: string;
   lastError?: string | null;
   storageWarning?: string | null;
+}
+
+export type IssueSeverity = "info" | "warn" | "fail";
+
+export interface Issue {
+  id: string;
+  severity: IssueSeverity;
+  params: Record<string, string>;
+  actions: string[];
+  since: number;
+}
+
+export interface SystemHealth {
+  checkedAt: number;
+  safeMode: boolean;
+  issues: Issue[];
+}
+
+export interface NodeHealthSummary {
+  node: string;
+  group: string;
+  sampleCount: number;
+  successRate: number;
+  lastDelayMs: number | null;
+  p95DelayMs: number | null;
+  jitterMs: number | null;
+  lastOkAt: number | null;
+  consecutiveFailures: number;
+}
+
+export interface NodeHealthReport {
+  generatedAt: number;
+  windowHours: number;
+  nodes: NodeHealthSummary[];
 }
 
 export type LeakCheckStatus = "pass" | "warn" | "fail" | "info";

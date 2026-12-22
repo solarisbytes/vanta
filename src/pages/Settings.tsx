@@ -12,6 +12,8 @@ import { GeodataSection } from "@/components/settings/GeodataSection";
 import { LoggingSection } from "@/components/settings/LoggingSection";
 import { NetworkSection } from "@/components/settings/NetworkSection";
 import { SoftwareUpdateSection } from "@/components/settings/SoftwareUpdateSection";
+import { SystemHealthSection } from "@/components/settings/SystemHealthSection";
+import { NodeHealthSection } from "@/components/settings/NodeHealthSection";
 import { BackupSection } from "@/components/settings/BackupSection";
 import { focusSettingsControl } from "@/components/settings/SettingsSection";
 import { applySettingsSearch } from "@/components/settings/settingsSearch";
@@ -87,11 +89,13 @@ export function SettingsPage() {
   const sections = useMemo(
     () => (
       <div ref={sectionsRef} className="space-y-5">
+        <SystemHealthSection />
         <AppearanceSection />
         <NetworkSection />
         <DnsProtectionSection />
         <EffectiveConfigSection />
         <AutomationSection />
+        <NodeHealthSection />
         <GeodataSection />
         <LoggingSection />
         <DataSection />

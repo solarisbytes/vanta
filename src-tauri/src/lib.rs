@@ -33,6 +33,7 @@ pub fn run() {
                 .app_config_dir()
                 .map_err(|e| format!("Failed to resolve app config dir: {e}"))?;
             let paths = AppPaths::resolve(config_dir)?;
+            core::crash::install_panic_hook(paths.crash_log_file.clone());
             let core_manager = Arc::new(CoreManager::new(paths));
             let cleanup_root = core_manager.paths.root.clone();
             app.manage(core_manager.clone());
@@ -67,7 +68,12 @@ pub fn run() {
                 .state::<core::import::PendingDeepLinkSlot>()
                 .has_pending();
             let cli_silent = std::env::args().any(|a| a == "--silent");
+            let cli_safe_mode = std::env::args().any(|a| a == "--safe-mode");
+            let persisted_safe_mode =
+                core::startup_guard::load_for_paths(&core_manager.paths).safe_mode;
+            let safe_mode_start = cli_safe_mode || persisted_safe_mode;
             let silent_start = !has_pending_deep_link
+                && !safe_mode_start
                 && (cli_silent
                     || core_manager
                         .settings
@@ -138,8 +144,13 @@ pub fn run() {
             let handle = app.handle().clone();
             let manager_for_start = core_manager.clone();
             tauri::async_runtime::spawn(async move {
+                manager_for_start.apply_startup_safe_mode(cli_safe_mode).await;
                 let status = manager_for_start.status().await;
                 core::tray::sync_tray_menu(&handle, &status);
+                if manager_for_start.is_safe_mode().await {
+                    manager_for_start.publish_status(&handle).await;
+                    return;
+                }
                 if let Err(err) = manager_for_start.start(&handle).await {
                     eprintln!("[vanta] auto-start core skipped: {err}");
                     manager_for_start.publish_status(&handle).await;
@@ -174,6 +185,11 @@ pub fn run() {
             commands::import_local_geodata,
             commands::get_global_shortcut_status,
             commands::run_leak_check,
+            commands::get_system_health,
+            commands::run_compat_check,
+            commands::clear_safe_mode,
+            commands::report_frontend_error,
+            commands::get_node_health_report,
             commands::open_leak_test_page,
             commands::get_leak_protection_status,
             commands::set_leak_protection,

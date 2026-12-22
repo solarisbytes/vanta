@@ -1,4 +1,5 @@
 mod app;
+mod health;
 mod leak;
 mod mihomo;
 mod policy;
@@ -9,6 +10,7 @@ mod ui_state;
 
 pub use crate::core::backup::models::{RestorePreview, RestoreProfilePreview};
 pub use app::*;
+pub use health::*;
 pub use leak::*;
 pub use mihomo::*;
 pub use policy::*;
@@ -92,6 +94,7 @@ mod tests {
         object.remove("delayTestUrl");
         object.remove("pinnedTrayGroups");
         object.remove("globalShortcuts");
+        object.remove("autoFailoverEnabled");
 
         let parsed: AppSettings = serde_json::from_value(value).expect("deserialize settings");
         assert!(parsed.app_auto_check);
@@ -102,6 +105,7 @@ mod tests {
         assert_eq!(parsed.find_process_mode, "strict");
         assert_eq!(parsed.core_log_level, "warning");
         assert_eq!(parsed.auto_test_interval_min, 60);
+        assert!(!parsed.auto_failover_enabled);
         assert_eq!(parsed.tun_stack, "mixed");
         assert!(parsed.tun_strict_route);
         assert!(parsed.bypass_entries.is_empty());

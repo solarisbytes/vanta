@@ -128,6 +128,7 @@ export interface CoreSliceState {
   logRetentionDays: number;
   coreLogLevel: CoreLogLevel;
   autoSelectFastest: boolean;
+  autoFailoverEnabled: boolean;
   tunDnsPolicy: TunDnsPolicy;
   tunDnsNameservers: string;
   tunStack: TunStack;

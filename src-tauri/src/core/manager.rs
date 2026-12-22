@@ -5,12 +5,13 @@ use crate::core::geodata;
 use crate::core::logging::{level_for_mihomo_line, LogPolicy, LogStore};
 use crate::core::models::{
     AppSettings, AppUpdateProgress, AppUpdateStatus, CompositionSourceMode, CoreUpdateStatus,
-    Diagnostic, GeodataStatus, LegacyOverrideConfigV1, LocalGeodataImportResult, OverrideFileV2,
-    ProfileComposition, RuntimeStatus, UiState,
+    Diagnostic, GeodataStatus, Issue, LegacyOverrideConfigV1, LocalGeodataImportResult,
+    OverrideFileV2, ProfileComposition, RuntimeStatus, UiState,
 };
 use crate::core::paths::{discover_mihomo_binary, AppPaths};
 use crate::core::policy;
 use crate::core::profile_store::{self, OverridesDiskOutcome};
+use crate::core::startup_guard::{self, StartupGuard, STABLE_UPTIME_MS};
 use crate::core::storage::LoadOutcome;
 use crate::platform::service;
 use crate::platform::system_proxy::{owner_state_path, SystemProxyManager};
@@ -57,6 +58,16 @@ const SHUTDOWN_CONTROLLER_TIMEOUT: Duration = Duration::from_millis(900);
 /// is shutting down.
 fn shutdown_cancelled() -> String {
     t!("core.manager.appShuttingDown")
+}
+
+fn should_attempt_auto_fallback(
+    automatic: bool,
+    tun_enabled: bool,
+    fallback_none: bool,
+    shutting_down: bool,
+    user_stopped: bool,
+) -> bool {
+    automatic && tun_enabled && fallback_none && !shutting_down && !user_stopped
 }
 
 /// Write a secret-bearing runtime/candidate config with owner-only permissions.
@@ -463,6 +474,9 @@ pub struct CoreManager {
     shutdown_state: AtomicU8,
     /// When the graceful exit transition started (watchdog for repeated quits).
     shutdown_started_at: std::sync::Mutex<Option<Instant>>,
+    startup_guard: Arc<Mutex<StartupGuard>>,
+    tun_fallback_reason: Mutex<Option<String>>,
+    stable_success_due_at: Mutex<Option<i64>>,
 }
 
 struct ValidationOutcome {
@@ -610,6 +624,20 @@ impl CoreManager {
             &paths.root,
             LogPolicy::from_days(settings.log_retention_days),
         ));
+        let startup_guard = startup_guard::load_for_paths(&paths);
+        logs.record(
+            "info",
+            "app",
+            &format!(
+                "vanta {} started on {} ({})",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ),
+        );
+        for warning in &warnings {
+            logs.record("warning", "app", &render_startup_warning(warning));
+        }
 
         let http_client = reqwest::Client::builder()
             .build()
@@ -652,7 +680,129 @@ impl CoreManager {
             user_stopped: AtomicBool::new(false),
             shutdown_state: AtomicU8::new(SHUTDOWN_IDLE),
             shutdown_started_at: std::sync::Mutex::new(None),
+            startup_guard: Arc::new(Mutex::new(startup_guard)),
+            tun_fallback_reason: Mutex::new(None),
+            stable_success_due_at: Mutex::new(None),
         }
+    }
+
+    pub async fn is_safe_mode(&self) -> bool {
+        self.startup_guard.lock().await.safe_mode
+    }
+
+    pub async fn apply_startup_safe_mode(&self, cli_safe_mode: bool) {
+        if !cli_safe_mode {
+            return;
+        }
+        let now = Utc::now().timestamp_millis();
+        let mut guard = self.startup_guard.lock().await;
+        guard.enter_safe_mode("cli-safe-mode", now);
+        if let Err(err) = guard.save(&self.paths.startup_guard_file) {
+            eprintln!("[vanta] persist startup guard failed: {err}");
+        }
+        drop(guard);
+        self.logs
+            .record("warning", "app", "safe mode requested by --safe-mode");
+    }
+
+    pub async fn clear_safe_mode(&self) {
+        let mut guard = self.startup_guard.lock().await;
+        if !guard.safe_mode && guard.consecutive_failures == 0 {
+            return;
+        }
+        guard.clear_safe_mode();
+        if let Err(err) = guard.save(&self.paths.startup_guard_file) {
+            eprintln!("[vanta] persist startup guard failed: {err}");
+        }
+        drop(guard);
+        self.logs.record("info", "app", "safe mode cleared");
+    }
+
+    pub async fn maybe_record_stable_success(&self) {
+        let due = {
+            let mut due = self.stable_success_due_at.lock().await;
+            match *due {
+                Some(at) if Utc::now().timestamp_millis() >= at => {
+                    *due = None;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !due {
+            return;
+        }
+        if self.is_user_stopped() || self.is_shutting_down() {
+            return;
+        }
+        if self.core_started_at.lock().await.is_none() || !self.status().await.core_running {
+            return;
+        }
+        let mut guard = self.startup_guard.lock().await;
+        if guard.consecutive_failures == 0 && !guard.safe_mode {
+            return;
+        }
+        guard.record_stable_success();
+        if let Err(err) = guard.save(&self.paths.startup_guard_file) {
+            eprintln!("[vanta] persist startup guard failed: {err}");
+        }
+        drop(guard);
+        self.logs
+            .record("info", "app", "core stable; startup guard cleared");
+    }
+
+    async fn mark_stable_success_due(&self) {
+        if self.status().await.core_running {
+            *self.stable_success_due_at.lock().await =
+                Some(Utc::now().timestamp_millis() + STABLE_UPTIME_MS);
+        }
+    }
+
+    pub async fn record_start_failure(&self, reason: &str) {
+        *self.stable_success_due_at.lock().await = None;
+        let now = Utc::now().timestamp_millis();
+        let entered = {
+            let mut guard = self.startup_guard.lock().await;
+            let entered = guard.record_failure(reason, now);
+            if let Err(err) = guard.save(&self.paths.startup_guard_file) {
+                eprintln!("[vanta] persist startup guard failed: {err}");
+            }
+            entered
+        };
+        self.logs
+            .record("error", "app", &format!("core start failed: {reason}"));
+        if entered {
+            self.logs.record(
+                "error",
+                "app",
+                "startup safe mode entered after repeated failures",
+            );
+        }
+    }
+
+    pub async fn tun_fallback_reason(&self) -> Option<String> {
+        self.tun_fallback_reason.lock().await.clone()
+    }
+
+    pub async fn set_tun_fallback_reason(&self, reason: Option<String>) {
+        let mut guard = self.tun_fallback_reason.lock().await;
+        if let Some(reason) = &reason {
+            self.logs.record(
+                "warning",
+                "app",
+                &format!("tun fallback to non-tun core: {reason}"),
+            );
+        }
+        *guard = reason;
+    }
+
+    pub async fn runtime_issues(&self, now: i64) -> Vec<Issue> {
+        self.startup_guard
+            .lock()
+            .await
+            .issue(now)
+            .into_iter()
+            .collect()
     }
 
     pub fn mark_user_stopped(&self, stopped: bool) {
@@ -1859,8 +2009,20 @@ impl CoreManager {
     /// Returns `Ok(true)` when geo-dependent entries were stripped for bootstrap and a
     /// post-connect proxy download should restore the full config once connected.
     pub async fn build_and_validate_runtime(&self) -> Result<bool, String> {
+        let mut settings = self.settings.lock().await.clone();
+        if self.tun_fallback_reason.lock().await.is_some() {
+            settings.tun_enabled = false;
+            settings.leak_protection_enabled = false;
+        }
+        self.build_and_validate_runtime_with(&settings).await
+    }
+
+    pub async fn build_and_validate_runtime_with(
+        &self,
+        settings: &AppSettings,
+    ) -> Result<bool, String> {
         let _build_guard = self.runtime_build_lock.lock().await;
-        let synthesized = self.synthesize_active_config().await?;
+        let synthesized = self.synthesize_active_config_with(settings).await?;
         let outcome = self
             .write_and_validate_synthesized(
                 &synthesized,
@@ -2196,16 +2358,69 @@ impl CoreManager {
     /// Clears a previous explicit stop marker.
     pub async fn start(&self, app: &AppHandle) -> Result<RuntimeStatus, String> {
         self.user_stopped.store(false, Ordering::Release);
-        self.start_inner(app, false).await
+        self.clear_safe_mode().await;
+        let tun_enabled = self.settings.lock().await.tun_enabled;
+        if tun_enabled {
+            self.set_tun_fallback_reason(None).await;
+        }
+        self.start_with_fallback(app, false).await
     }
 
     /// Automatic recovery/restart path. Respects `user_stopped`, including a
     /// stop that arrives while waiting for the lifecycle lock.
     pub async fn start_auto(&self, app: &AppHandle) -> Result<RuntimeStatus, String> {
-        self.start_inner(app, true).await
+        if self.is_safe_mode().await {
+            return Ok(self.publish_status(app).await);
+        }
+        self.start_with_fallback(app, true).await
     }
 
-    async fn start_inner(&self, app: &AppHandle, automatic: bool) -> Result<RuntimeStatus, String> {
+    async fn start_with_fallback(
+        &self,
+        app: &AppHandle,
+        automatic: bool,
+    ) -> Result<RuntimeStatus, String> {
+        *self.stable_success_due_at.lock().await = None;
+        match self.start_inner(app, automatic, false).await {
+            Ok(status) => {
+                self.mark_stable_success_due().await;
+                Ok(status)
+            }
+            Err(err) => {
+                if self.is_shutting_down() || self.is_user_stopped() {
+                    return Err(err);
+                }
+                let tun_enabled = self.settings.lock().await.tun_enabled;
+                let fallback_none = self.tun_fallback_reason.lock().await.is_none();
+                if should_attempt_auto_fallback(
+                    automatic,
+                    tun_enabled,
+                    fallback_none,
+                    self.is_shutting_down(),
+                    self.is_user_stopped(),
+                ) {
+                    self.set_tun_fallback_reason(Some("tun-start-failed".to_string()))
+                        .await;
+                    if let Ok(status) = self.start_inner(app, automatic, true).await {
+                        self.mark_stable_success_due().await;
+                        return Ok(status);
+                    }
+                } else if tun_enabled && fallback_none {
+                    self.set_tun_fallback_reason(Some("tun-start-failed".to_string()))
+                        .await;
+                }
+                self.record_start_failure("core-start-failed").await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn start_inner(
+        &self,
+        app: &AppHandle,
+        automatic: bool,
+        force_non_tun: bool,
+    ) -> Result<RuntimeStatus, String> {
         if automatic && self.is_user_stopped() {
             return Ok(self.publish_status(app).await);
         }
@@ -2240,7 +2455,19 @@ impl CoreManager {
         if automatic && self.is_user_stopped() {
             return Ok(self.publish_status(app).await);
         }
-        let needs_geodata_bootstrap = match self.build_and_validate_runtime().await {
+        let fallback_active = self.tun_fallback_reason.lock().await.is_some();
+        let effective_settings = {
+            let mut settings = self.settings.lock().await.clone();
+            if force_non_tun || (automatic && fallback_active) {
+                settings.tun_enabled = false;
+                settings.leak_protection_enabled = false;
+            }
+            settings
+        };
+        let needs_geodata_bootstrap = match self
+            .build_and_validate_runtime_with(&effective_settings)
+            .await
+        {
             Ok(needs_bootstrap) => needs_bootstrap,
             Err(err) => {
                 *self.last_error.lock().await = Some(err.clone());
@@ -2254,14 +2481,11 @@ impl CoreManager {
         self.stop_unlocked().await;
         self.cleanup_stale_pid();
 
-        let (want_tun, log_retention_days, mixed_port) = {
-            let settings = self.settings.lock().await;
-            (
-                settings.tun_enabled,
-                settings.log_retention_days,
-                settings.mixed_port,
-            )
-        };
+        let (want_tun, log_retention_days, mixed_port) = (
+            effective_settings.tun_enabled,
+            effective_settings.log_retention_days,
+            effective_settings.mixed_port,
+        );
         let service_core = service::installed_core_path();
         if want_tun {
             // Refresh a stale privileged service automatically (older protocol or
@@ -2356,6 +2580,7 @@ impl CoreManager {
                     *self.core_started_at.lock().await = Some(Utc::now().timestamp_millis());
                     *self.last_error.lock().await = None;
                     *self.service_log_task.lock().await = Some(tail_task);
+                    *self.tun_fallback_reason.lock().await = None;
                     if self.is_shutting_down() {
                         // An exit raced the service start: tear the core down
                         // again instead of leaving a root Mihomo orphan behind.
@@ -2468,6 +2693,9 @@ impl CoreManager {
     pub async fn stop(&self) {
         let _lifecycle = self.lifecycle_lock.lock().await;
         self.stop_unlocked().await;
+        *self.tun_fallback_reason.lock().await = None;
+        *self.stable_success_due_at.lock().await = None;
+        self.logs.record("info", "app", "core stopped by user");
     }
 
     async fn stop_unlocked(&self) {
@@ -3580,6 +3808,60 @@ mod service_core_tests {
         swap.rollback().unwrap();
         assert_eq!(fs::read(&live_file).unwrap(), b"healthy-live-geosite");
 
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+#[cfg(test)]
+mod startup_guard_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn stable_success_does_not_clear_failure_streak_when_core_is_not_running() {
+        let root = std::env::temp_dir().join(format!(
+            "vanta-stable-guard-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let core = CoreManager::new(paths);
+        core.record_start_failure("core-start-failed").await;
+        *core.stable_success_due_at.lock().await = Some(Utc::now().timestamp_millis() - 1);
+        core.maybe_record_stable_success().await;
+        let guard = startup_guard::load_for_paths(&core.paths);
+        assert_eq!(guard.consecutive_failures, 1);
+        assert!(!guard.safe_mode);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn auto_fallback_only_runs_for_automatic_starts_with_tun_intent() {
+        assert!(should_attempt_auto_fallback(true, true, true, false, false));
+        assert!(!should_attempt_auto_fallback(
+            false, true, true, false, false
+        ));
+        assert!(!should_attempt_auto_fallback(
+            true, false, true, false, false
+        ));
+        assert!(!should_attempt_auto_fallback(
+            true, true, false, false, false
+        ));
+        assert!(!should_attempt_auto_fallback(true, true, true, true, false));
+        assert!(!should_attempt_auto_fallback(true, true, true, false, true));
+    }
+
+    #[tokio::test]
+    async fn clear_safe_mode_is_idempotent_and_persisted() {
+        let root = std::env::temp_dir().join(format!(
+            "vanta-clear-safe-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let core = CoreManager::new(paths);
+        core.apply_startup_safe_mode(true).await;
+        assert!(core.is_safe_mode().await);
+        core.clear_safe_mode().await;
+        assert!(!core.is_safe_mode().await);
+        assert!(!startup_guard::load_for_paths(&core.paths).safe_mode);
         let _ = fs::remove_dir_all(root);
     }
 }

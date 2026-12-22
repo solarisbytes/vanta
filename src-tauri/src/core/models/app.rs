@@ -103,6 +103,9 @@ pub struct AppSettings {
     /// 定时/自动测速后自动切换到延迟最低的节点（仅 Selector 组）。
     #[serde(default)]
     pub auto_select_fastest: bool,
+    /// 节点连续失败时自动故障切换（仅 Selector 组，后端健康采样驱动）。
+    #[serde(default)]
+    pub auto_failover_enabled: bool,
     /// TUN DNS 策略：`leak_safe`（默认防泄露）、`custom`、`profile`。
     #[serde(default = "default_tun_dns_policy")]
     pub tun_dns_policy: String,
@@ -478,6 +481,7 @@ pub struct AppSettingsView {
     pub log_retention_days: u32,
     pub core_log_level: String,
     pub auto_select_fastest: bool,
+    pub auto_failover_enabled: bool,
     pub tun_dns_policy: String,
     pub tun_dns_nameservers: String,
     pub tun_stack: String,
@@ -521,6 +525,7 @@ impl From<&AppSettings> for AppSettingsView {
             log_retention_days: settings.log_retention_days,
             core_log_level: settings.core_log_level.clone(),
             auto_select_fastest: settings.auto_select_fastest,
+            auto_failover_enabled: settings.auto_failover_enabled,
             tun_dns_policy: settings.tun_dns_policy.clone(),
             tun_dns_nameservers: settings.tun_dns_nameservers.clone(),
             tun_stack: settings.tun_stack.clone(),
@@ -585,6 +590,7 @@ impl Default for AppSettings {
             log_retention_days: default_log_retention_days(),
             core_log_level: default_core_log_level(),
             auto_select_fastest: false,
+            auto_failover_enabled: false,
             tun_dns_policy: default_tun_dns_policy(),
             tun_dns_nameservers: default_tun_dns_nameservers(),
             tun_stack: default_tun_stack(),
@@ -626,6 +632,7 @@ pub struct SettingsPatch {
     pub log_retention_days: Option<u32>,
     pub core_log_level: Option<String>,
     pub auto_select_fastest: Option<bool>,
+    pub auto_failover_enabled: Option<bool>,
     pub tun_dns_policy: Option<String>,
     pub tun_dns_nameservers: Option<String>,
     pub tun_stack: Option<String>,
@@ -856,6 +863,9 @@ impl AppSettings {
         }
         if let Some(v) = patch.auto_select_fastest {
             self.auto_select_fastest = v;
+        }
+        if let Some(v) = patch.auto_failover_enabled {
+            self.auto_failover_enabled = v;
         }
         if let Some(v) = &patch.tun_dns_policy {
             self.tun_dns_policy = v.clone();

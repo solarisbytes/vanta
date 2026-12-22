@@ -5,6 +5,7 @@ import type {
   AppUpdateProgress,
   AppUpdateStatus,
   BackgroundError,
+  HealthFailoverEvent,
   CoreUpdateStatus,
   DnsQueryResponse,
   EffectiveConfigPreview,
@@ -15,6 +16,8 @@ import type {
   LanAddress,
   LeakCheckReport,
   LeakProtectionStatus,
+  SystemHealth,
+  NodeHealthReport,
   LocalGeodataImportResult,
   NetworkDiagnosticsReport,
   PendingDeepLink,
@@ -84,6 +87,31 @@ async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promis
 export async function getRuntimeStatus(): Promise<RuntimeStatus | null> {
   if (!isTauriRuntime()) return null;
   return invokeCmd<RuntimeStatus>("get_runtime_status");
+}
+
+export async function getSystemHealth(): Promise<SystemHealth | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<SystemHealth>("get_system_health");
+}
+
+export async function runCompatCheck(): Promise<SystemHealth | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<SystemHealth>("run_compat_check");
+}
+
+export async function reportFrontendError(message: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invokeCmd<void>("report_frontend_error", { message });
+}
+
+export async function clearSafeMode(): Promise<RuntimeStatus | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<RuntimeStatus>("clear_safe_mode");
+}
+
+export async function getNodeHealthReport(windowHours?: number): Promise<NodeHealthReport | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<NodeHealthReport>("get_node_health_report", { windowHours });
 }
 
 /** Re-check system proxy/core state after sleep/wake or resume. */
@@ -1107,6 +1135,12 @@ export function listenBackgroundError(
 
 export function listenRuntimeStatus(handler: (status: RuntimeStatus) => void): Promise<() => void> {
   return listenEvent("runtime-status-changed", handler);
+}
+
+export function listenHealthFailover(
+  handler: (event: HealthFailoverEvent) => void
+): Promise<() => void> {
+  return listenEvent("health-failover", handler);
 }
 
 export function listenConnectionsSnapshot(

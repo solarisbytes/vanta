@@ -252,6 +252,12 @@
     },
     "rule": {
       "invalidRuleFormat": "规则格式无效"
+    },
+    "nodeHealth": {
+      "openDbFailed": "打开节点健康数据库失败: {{e}}",
+      "initDbFailed": "初始化节点健康数据库失败: {{e}}",
+      "queryFailed": "查询节点健康数据失败: {{e}}",
+      "writeFailed": "写入节点健康数据失败: {{e}}"
     }
   },
   "backup": {
@@ -595,7 +601,8 @@
     "readTrafficStatsTaskFailed": "读取流量统计任务异常: {{e}}",
     "readTrafficTrendTaskFailed": "读取流量走势任务异常: {{e}}",
     "remoteProfileNotEditable": "远程订阅不允许直接修改原 YAML，请使用覆写或另存为本地副本",
-    "leakProtection": "防泄露保护"
+    "leakProtection": "防泄露保护",
+    "getNodeHealthReportTaskFailed": "读取节点健康报告任务异常: {{e}}"
   },
   "updater": {
     "core": {

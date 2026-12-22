@@ -68,6 +68,16 @@ export function allocateUniquePolicyName(
 
 export type PolicyTemplateId = "traffic" | "group" | "blank";
 
+export type SchedulerPresetId = "url-test" | "fallback";
+
+export function applySchedulerPreset(policy: Policy, preset: SchedulerPresetId): Policy {
+  const scheduler: Policy["scheduler"] =
+    preset === "fallback"
+      ? { kind: "fallback", interval: 300, url: null }
+      : { kind: "url-test", interval: 600, tolerance: 150, url: null };
+  return { ...policy, scheduler };
+}
+
 export interface TemplateResult {
   policy: Policy;
   focusNewRule: boolean;

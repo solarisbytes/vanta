@@ -6,7 +6,11 @@ import {
   EMPTY_OVERRIDES_V2,
   findPolicyReferrers,
 } from "./policyDraft";
-import { allocateUniquePolicyName, createPolicyFromTemplate } from "./policyTemplates";
+import {
+  allocateUniquePolicyName,
+  applySchedulerPreset,
+  createPolicyFromTemplate,
+} from "./policyTemplates";
 import type { OverrideFileV2, Policy, PolicyTopology, Rule } from "@/types/vanta";
 
 const topology: PolicyTopology = {
@@ -159,6 +163,22 @@ describe("policyTemplates", () => {
     expect(res.policy.name).toBe(i18n.t("policies.templates.traffic.defaultName"));
     expect(res.policy.placements).toEqual([]);
     expect(res.policy.scheduler.kind).toBe("url-test");
+  });
+
+  it("applies native url-test and fallback scheduler presets without touching egress", () => {
+    const base = makePolicy("p1", "P1", {
+      egress: { kind: "filter", include: ["HK"], exclude: [] },
+    });
+    const urlTest = applySchedulerPreset(base, "url-test");
+    expect(urlTest.scheduler).toEqual({
+      kind: "url-test",
+      interval: 600,
+      tolerance: 150,
+      url: null,
+    });
+    expect(urlTest.egress).toEqual(base.egress);
+    const fallback = applySchedulerPreset(base, "fallback");
+    expect(fallback.scheduler).toEqual({ kind: "fallback", interval: 300, url: null });
   });
 
   it("creates group and blank templates properly and flags missing mainGroup", () => {

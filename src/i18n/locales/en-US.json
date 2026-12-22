@@ -484,6 +484,10 @@
         "updating": "Checking…",
         "updateCore": "Check for updates",
         "checkUpdates": "Check for updates"
+      },
+      "autoFailoverEnabled": {
+        "title": "Auto failover on repeated node failures",
+        "description": "Applies to plain Selector groups using local health samples with cooldown and hysteresis; native url-test/fallback groups are scheduled by the core."
       }
     },
     "geodata": {
@@ -823,6 +827,62 @@
       "backendSelectorAriaLabel": "Backup storage backend",
       "lastRestore": "Last restore: {{time}}",
       "lastRestoreWithChannel": "Last restore: {{channel}} · {{time}}"
+    },
+    "systemHealth": {
+      "section": "System health",
+      "refresh": "Re-check",
+      "empty": "No issues found",
+      "actions": {
+        "clearSafeMode": "Clear safe mode and retry",
+        "retryTun": "Retry TUN",
+        "enableSystemProxy": "Enable system proxy",
+        "disableSystemProxy": "Disable system proxy",
+        "openNetworkSettings": "Network settings",
+        "openBypassSettings": "Bypass list",
+        "exportLogs": "View logs",
+        "openCompat": "View checks"
+      },
+      "issues": {
+        "safeMode": {
+          "title": "Safe mode is active",
+          "description": "The core failed to start repeatedly, so auto-start and background jobs are paused. Reason: {{reason}}"
+        },
+        "tunFallback": {
+          "title": "TUN failed; running in non-TUN fallback",
+          "description": "Reason: {{reason}}. The system proxy was not changed automatically."
+        },
+        "tunService": {
+          "title": "TUN service status",
+          "description": "State: {{state}}"
+        },
+        "virtualAdapters": {
+          "title": "Virtual adapters detected",
+          "description": "Interfaces: {{interfaces}}"
+        },
+        "lanBypass": {
+          "title": "LAN subnet is not covered by the bypass list",
+          "description": "Interfaces: {{interfaces}}"
+        },
+        "mtu": {
+          "title": "Unusual MTU detected",
+          "description": "Minimum MTU: {{mtu}}"
+        },
+        "proxyState": {
+          "title": "System proxy state differs from desired",
+          "description": "State: {{state}}"
+        }
+      },
+      "nodeHealth": {
+        "section": "Node health history",
+        "refresh": "Refresh",
+        "empty": "No local health samples yet",
+        "node": "Node",
+        "successRate": "Success rate",
+        "p95": "P95 delay",
+        "jitter": "Jitter",
+        "samples": "Samples",
+        "failures": "Consecutive failures"
+      }
     }
   },
   "dashboard": {
@@ -1582,7 +1642,9 @@
       "copiedEnvDescription": "Paste them directly into your terminal",
       "actionFailedTitle": "Tray action failed"
     },
-    "backgroundErrorTitle": "Background task failed"
+    "backgroundErrorTitle": "Background task failed",
+    "healthFailoverTitle": "Node switched automatically",
+    "healthFailoverDescription": "Node {{from}} in group {{group}} failed repeatedly; switched to {{to}}"
   },
   "ui": {
     "close": "Close",

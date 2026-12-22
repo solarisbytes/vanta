@@ -17,6 +17,7 @@ export function AutomationSection() {
   const autoTestOnEnter = useAppStore((s) => s.autoTestOnEnter);
   const autoTestIntervalMin = useAppStore((s) => s.autoTestIntervalMin);
   const autoSelectFastest = useAppStore((s) => s.autoSelectFastest);
+  const autoFailoverEnabled = useAppStore((s) => s.autoFailoverEnabled);
   const autoUpdateProfiles = useAppStore((s) => s.autoUpdateProfiles);
   const profileUpdateIntervalHours = useAppStore((s) => s.profileUpdateIntervalHours);
   const coreAutoUpdate = useAppStore((s) => s.coreAutoUpdate);
@@ -44,6 +45,13 @@ export function AutomationSection() {
         title={t("settings.automation.autoSelectFastest.title")}
         checked={autoSelectFastest}
         onCheckedChange={(v) => void updateSettings({ autoSelectFastest: v })}
+      />
+
+      <SettingsSwitchRow
+        title={t("settings.automation.autoFailoverEnabled.title")}
+        description={t("settings.automation.autoFailoverEnabled.description")}
+        checked={autoFailoverEnabled}
+        onCheckedChange={(v) => void updateSettings({ autoFailoverEnabled: v })}
       />
 
       <SettingsRow title={t("settings.automation.scheduledTest.title")}>
