@@ -35,8 +35,6 @@ pub const INSTALLED_CORE_DIR: &str = "/Library/Application Support/Vanta/bin";
 pub const INSTALLED_CORE_PATH: &str = "/Library/Application Support/Vanta/bin/mihomo";
 
 #[cfg(target_os = "linux")]
-pub const INSTALLED_CORE_DIR: &str = "/var/lib/vanta/bin";
-#[cfg(target_os = "linux")]
 pub const INSTALLED_CORE_PATH: &str = "/var/lib/vanta/bin/mihomo";
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]

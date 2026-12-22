@@ -352,12 +352,12 @@ pub fn write_profile_yaml_backup(paths: &AppPaths, id: &str, yaml: &str) -> Resu
 
 /// Tighten permissions on raw profile/backup files created by older versions
 /// that wrote credential-bearing YAML with the process default (often 0644).
-pub fn harden_existing_profile_permissions(paths: &AppPaths) {
+pub fn harden_existing_profile_permissions(_paths: &AppPaths) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut files = vec![paths.overrides_v1_backup_file.clone()];
-        if let Ok(entries) = fs::read_dir(&paths.profiles_dir) {
+        let mut files = vec![_paths.overrides_v1_backup_file.clone()];
+        if let Ok(entries) = fs::read_dir(&_paths.profiles_dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if name.ends_with(".yaml") || name.ends_with(".yaml.bak") {

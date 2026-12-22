@@ -12,9 +12,8 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 #[cfg(target_os = "macos")]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use tauri::image::Image;
 #[cfg(not(target_os = "macos"))]
@@ -174,6 +173,7 @@ fn store_applied_tray_groups(generation: u64, groups: &[TrayGroupSnapshot]) -> u
 /// Whether `generation` already has exactly these groups applied. In-place
 /// native-menu mutations may reuse the generation only when the group/node
 /// layout behind its item IDs is unchanged.
+#[cfg(target_os = "macos")]
 fn applied_tray_groups_match(generation: u64, groups: &[TrayGroupSnapshot]) -> bool {
     let guard = APPLIED_TRAY_GROUPS
         .lock()
@@ -2273,6 +2273,7 @@ fn write_clipboard(text: &str) -> bool {
     false
 }
 
+#[cfg(target_os = "macos")]
 const PROXY_ENV_TEMPLATE_LABEL_KEYS: [&str; 6] = [
     "tray.copyProxyEnvSh",
     "tray.copyProxyEnvFish",
