@@ -216,6 +216,7 @@ export function BackupSection() {
         channelId={resolvedRestoreChannelId}
         onChannelChange={setRestoreChannelId}
         ready={restoreReady}
+        passphraseChangedAt={config.config?.passphraseChangedAt ?? 0}
       />
     );
   };

@@ -37,6 +37,7 @@ export { RowChevron } from "./RowChevron";
 export { Table, TableHeaderCell } from "./Table";
 export { ListGroup, ListRow, ListHeaderRow, LIST_GRID_ROW_CLASS, RowOverlayButton } from "./List";
 export { Switch } from "./Switch";
+export { Checkbox } from "./Checkbox";
 export { Badge } from "./Badge";
 export { InlineAlert } from "./InlineAlert";
 export { FormField } from "./FormField";

@@ -35,6 +35,7 @@ function makeConfig(overrides: Partial<BackupConfig> = {}): BackupConfig {
     encryptionEnabled: false,
     allowPlaintextRestore: false,
     hasEncryptionPassphrase: false,
+    passphraseChangedAt: 0,
     ...overrides,
   };
 }

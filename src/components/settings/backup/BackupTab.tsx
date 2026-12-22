@@ -1,25 +1,15 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  Badge,
-  Button,
-  ConfirmDialog,
-  FormField,
-  InlineAlert,
-  Input,
-  Switch,
-  TextButton,
-} from "@/components/ui";
+import { Badge, Button, ConfirmDialog, InlineAlert, Switch, TextButton } from "@/components/ui";
 import { formatRelativeTime } from "@/lib/format";
 import { getBackupBadge } from "./backupViewModel";
+import { EncryptionPassphraseDialog } from "./EncryptionPassphraseDialog";
 import type { BackupConfigController } from "./useBackupConfig";
 
 export function BackupTab({ config }: { config: BackupConfigController }) {
   const { t } = useTranslation();
   const backupBadge = getBackupBadge(config.config, t, config.hydrated);
-  const [passphrase, setPassphrase] = useState("");
-  const [confirmPassphrase, setConfirmPassphrase] = useState("");
-  const [passphraseError, setPassphraseError] = useState<string | null>(null);
+  const [passphraseDialog, setPassphraseDialog] = useState<"setup" | "rotate" | null>(null);
   const [encryptionConfirm, setEncryptionConfirm] = useState<"disable" | "clear" | null>(null);
   const [encryptionSaving, setEncryptionSaving] = useState(false);
 
@@ -41,26 +31,6 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
       time: formatRelativeTime(config.config.lastBackupAt),
     });
   }
-
-  const handleSavePassphrase = async (enableEncryption: boolean) => {
-    setPassphraseError(null);
-    if (passphrase.length < 8) {
-      setPassphraseError(t("settings.backup.encryption.minLength"));
-      return;
-    }
-    if (passphrase !== confirmPassphrase) {
-      setPassphraseError(t("settings.backup.encryption.mismatch"));
-      return;
-    }
-    const ok = await config.persistGlobal({
-      encryptionPassphrase: passphrase,
-      encryptionEnabled: enableEncryption ? true : undefined,
-    });
-    if (ok) {
-      setPassphrase("");
-      setConfirmPassphrase("");
-    }
-  };
 
   return (
     <div className="space-y-4">
@@ -113,14 +83,16 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
           </div>
           <Switch
             checked={encryptionEnabled}
-            disabled={settingsBusy || (!encryptionEnabled && !hasPassphrase)}
+            disabled={settingsBusy}
             onCheckedChange={(checked) => {
               if (checked) {
+                if (!hasPassphrase) {
+                  setPassphraseDialog("setup");
+                  return;
+                }
                 void config.persistGlobal({ encryptionEnabled: true });
                 return;
               }
-              // Turning E2EE off is destructive for future backups: confirm
-              // before persisting instead of flipping the switch immediately.
               setEncryptionConfirm("disable");
             }}
             label={t("settings.backup.encryption.title")}
@@ -139,57 +111,16 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
         )}
         <InlineAlert variant="warning">{t("settings.backup.encryption.lostWarning")}</InlineAlert>
 
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <FormField label={t("settings.backup.encryption.passphraseLabel")}>
-            <Input
-              type="password"
-              value={passphrase}
-              onChange={(event) => {
-                setPassphrase(event.target.value);
-                setPassphraseError(null);
-              }}
-              placeholder={t("settings.backup.encryption.passphrasePlaceholder")}
+        {hasPassphrase && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
               disabled={settingsBusy}
-            />
-          </FormField>
-          <FormField label={t("settings.backup.encryption.confirmLabel")}>
-            <Input
-              type="password"
-              value={confirmPassphrase}
-              onChange={(event) => {
-                setConfirmPassphrase(event.target.value);
-                setPassphraseError(null);
-              }}
-              placeholder={t("settings.backup.encryption.confirmPlaceholder")}
-              disabled={settingsBusy}
-            />
-          </FormField>
-        </div>
-
-        {passphraseError && (
-          <p role="alert" className="text-caption text-danger">
-            {passphraseError}
-          </p>
-        )}
-
-        {hasPassphrase && (passphrase.length > 0 || confirmPassphrase.length > 0) && (
-          <InlineAlert variant="warning" role="status">
-            {t("settings.backup.encryption.lostWarning")}
-          </InlineAlert>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={settingsBusy || !passphrase}
-            onClick={() => void handleSavePassphrase(!encryptionEnabled && !hasPassphrase)}
-          >
-            {hasPassphrase
-              ? t("settings.backup.encryption.updatePassphrase")
-              : t("settings.backup.encryption.saveAndEnable")}
-          </Button>
-          {hasPassphrase && (
+              onClick={() => setPassphraseDialog("rotate")}
+            >
+              {t("settings.backup.encryption.modifyPassphrase")}
+            </Button>
             <Button
               size="sm"
               variant="ghost"
@@ -198,8 +129,8 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
             >
               {t("settings.backup.encryption.clearPassphrase")}
             </Button>
-          )}
-        </div>
+          </div>
+        )}
 
         {encryptionEnabled && (
           <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
@@ -223,6 +154,21 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
         )}
       </div>
 
+      <EncryptionPassphraseDialog
+        open={passphraseDialog !== null}
+        mode={passphraseDialog ?? "setup"}
+        onCancel={() => setPassphraseDialog(null)}
+        onSubmit={async (passphrase) => {
+          const ok = await config.persistGlobal(
+            passphraseDialog === "setup"
+              ? { encryptionPassphrase: passphrase, encryptionEnabled: true }
+              : { encryptionPassphrase: passphrase }
+          );
+          if (ok) setPassphraseDialog(null);
+          return ok;
+        }}
+      />
+
       <ConfirmDialog
         open={encryptionConfirm !== null}
         title={
@@ -230,7 +176,11 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
             ? t("settings.backup.encryption.clearPassphrase")
             : t("settings.backup.encryption.title")
         }
-        description={t("settings.backup.encryption.lostWarning")}
+        description={
+          encryptionConfirm === "clear"
+            ? t("settings.backup.encryption.lostWarning")
+            : t("settings.backup.encryption.disableDescription")
+        }
         confirmText={
           encryptionConfirm === "clear"
             ? t("settings.backup.encryption.clearPassphrase")

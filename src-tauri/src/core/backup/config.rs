@@ -454,6 +454,9 @@ pub struct BackupConfig {
     /// Indicator persisted in `backup.json`; the passphrase itself only lives in OS Keychain.
     #[serde(default)]
     pub has_encryption_passphrase: bool,
+    /// Timestamp of the last passphrase rotation; snapshots older than this may need the old passphrase.
+    #[serde(default)]
+    pub passphrase_changed_at: i64,
     #[serde(skip)]
     pub encryption_passphrase: Zeroizing<String>,
     #[serde(skip)]
@@ -508,6 +511,7 @@ impl Default for BackupConfig {
             encryption_enabled: true,
             allow_plaintext_restore: false,
             has_encryption_passphrase: false,
+            passphrase_changed_at: 0,
             encryption_passphrase: Zeroizing::new(String::new()),
             passphrase_loaded: false,
             passphrase_dirty: false,
@@ -761,10 +765,10 @@ pub fn save_config(paths: &AppPaths, config: &mut BackupConfig) -> Result<(), St
         }
     }
     let file = JsonFile::secret(&paths.backup_file);
-    if persisted.passphrase_dirty
-        && !persisted.encryption_passphrase.is_empty()
-        && keyring_enabled()
-    {
+    if persisted.passphrase_dirty && !persisted.encryption_passphrase.is_empty() {
+        if !keyring_enabled() {
+            return Err(t!("backup.config.passphraseRequiresKeychain"));
+        }
         save_with_keyring_passphrase(
             E2EE_PASSPHRASE_ACCOUNT,
             &persisted.encryption_passphrase,
@@ -777,10 +781,6 @@ pub fn save_config(paths: &AppPaths, config: &mut BackupConfig) -> Result<(), St
         persisted.passphrase_dirty = false;
         persisted.passphrase_from_keyring = true;
     } else {
-        if persisted.passphrase_dirty && !persisted.encryption_passphrase.is_empty() {
-            persisted.has_encryption_passphrase = true;
-            persisted.passphrase_dirty = false;
-        }
         file.save(&persisted)?;
     }
     if refresh_backup || has_removed_or_changed_secret(previous_persisted.as_ref(), &persisted) {
@@ -859,6 +859,7 @@ pub fn to_view(config: &BackupConfig) -> BackupConfigView {
         encryption_enabled: config.encryption_enabled,
         allow_plaintext_restore: config.allow_plaintext_restore,
         has_encryption_passphrase: config.has_encryption_passphrase,
+        passphrase_changed_at: config.passphrase_changed_at,
     }
 }
 
@@ -1007,14 +1008,20 @@ pub fn apply_patch_deferred(
         );
         candidate.encryption_passphrase.zeroize();
         candidate.has_encryption_passphrase = false;
+        candidate.passphrase_changed_at = 0;
         candidate.passphrase_dirty = false;
         candidate.passphrase_from_keyring = false;
         candidate.passphrase_loaded = true;
     }
     if let Some(pass) = new_passphrase {
         crate::core::backup::crypto::validate_passphrase_strength(pass)?;
+        let unchanged =
+            candidate.passphrase_loaded && candidate.encryption_passphrase.as_str() == pass;
         candidate.encryption_passphrase = Zeroizing::new(pass.to_string());
         candidate.has_encryption_passphrase = true;
+        if !unchanged {
+            candidate.passphrase_changed_at = chrono::Utc::now().timestamp_millis();
+        }
         candidate.passphrase_dirty = true;
         candidate.passphrase_from_keyring = false;
         candidate.passphrase_loaded = true;
@@ -2108,22 +2115,75 @@ mod tests {
     }
 
     #[test]
-    fn keyring_disabled_passphrase_save_sets_flag_without_persisting_secret() {
+    fn passphrase_save_rejected_when_keyring_unavailable() {
         let paths = temp_paths("passphrase-flag");
         let mut config = BackupConfig {
             encryption_enabled: true,
             encryption_passphrase: Zeroizing::new("correct-horse-battery".to_string()),
-            has_encryption_passphrase: true,
             passphrase_dirty: true,
             ..BackupConfig::default()
         };
-        save_config(&paths, &mut config).unwrap();
-        let raw = fs::read_to_string(&paths.backup_file).unwrap();
-        assert!(!raw.contains("correct-horse-battery"));
-        let persisted: BackupConfig = serde_json::from_str(&raw).unwrap();
-        assert!(persisted.has_encryption_passphrase);
-        assert!(config.has_encryption_passphrase);
-        assert!(!config.passphrase_dirty);
+        let err = save_config(&paths, &mut config).unwrap_err();
+        assert!(err.contains("钥匙串"));
+        assert!(!paths.backup_file.exists());
+        assert!(!config.has_encryption_passphrase);
+        assert!(config.passphrase_dirty);
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn passphrase_change_timestamp_tracks_rotations() {
+        let paths = temp_paths("passphrase-rotated");
+        let mut config = BackupConfig {
+            encryption_enabled: true,
+            ..BackupConfig::default()
+        };
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                encryption_passphrase: Some("correct-horse-battery".to_string()),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        let first = config.passphrase_changed_at;
+        assert!(first > 0);
+
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                encryption_passphrase: Some("correct-horse-battery".to_string()),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert_eq!(config.passphrase_changed_at, first);
+
+        config.passphrase_changed_at = 1;
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                encryption_passphrase: Some("another-horse-battery".to_string()),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert!(config.passphrase_changed_at > 1);
+
+        apply_patch(
+            &mut config,
+            &BackupConfigPatch {
+                clear_encryption_passphrase: true,
+                encryption_enabled: Some(false),
+                ..BackupConfigPatch::default()
+            },
+            &paths.root,
+        )
+        .unwrap();
+        assert_eq!(config.passphrase_changed_at, 0);
         let _ = fs::remove_dir_all(&paths.root);
     }
 }

@@ -44,6 +44,8 @@ pub struct BackupConfigView {
     pub allow_plaintext_restore: bool,
     #[serde(default)]
     pub has_encryption_passphrase: bool,
+    #[serde(default)]
+    pub passphrase_changed_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -34,12 +34,14 @@ export function BackupRestoreTab({
   channelId,
   onChannelChange,
   ready,
+  passphraseChangedAt,
 }: {
   restore: BackupRestoreController;
   channels: BackupChannel[];
   channelId: string;
   onChannelChange: (channelId: string) => void;
   ready: boolean;
+  passphraseChangedAt: number;
 }) {
   const { t } = useTranslation();
   const previewRef = useRef<HTMLDivElement>(null);
@@ -62,6 +64,13 @@ export function BackupRestoreTab({
     handlePreview,
   } = restore;
   const selectedSnapshot = snapshots?.find((item) => item.fileName === selectedFile) ?? null;
+  const needsOldPassphrase = (snapshot: RemoteSnapshotInfo) =>
+    snapshot.isCurrentDevice &&
+    snapshot.encrypted &&
+    passphraseChangedAt > 0 &&
+    snapshot.createdAt < passphraseChangedAt;
+  const selectedNeedsOldPassphrase =
+    selectedSnapshot !== null && needsOldPassphrase(selectedSnapshot);
 
   // Preview results render below the trigger, which can sit below the drawer
   // fold: bring them into view so the click always has visible feedback.
@@ -154,6 +163,11 @@ export function BackupRestoreTab({
                   </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-2">
+                  {needsOldPassphrase(snapshot) && (
+                    <Badge variant="warning" className="shrink-0">
+                      {t("settings.backup.restore.oldPassphraseBadge")}
+                    </Badge>
+                  )}
                   <Badge variant={snapshot.encrypted ? "success" : "neutral"} className="shrink-0">
                     {snapshot.encrypted
                       ? t("settings.backup.restore.encryptedBadge")
@@ -185,8 +199,16 @@ export function BackupRestoreTab({
                 label={t("settings.backup.restore.overwriteTitle")}
               />
             </div>
+            {selectedNeedsOldPassphrase && (
+              <InlineAlert variant="warning">
+                {t("settings.backup.restore.oldPassphraseWarning")}
+              </InlineAlert>
+            )}
             {selectedSnapshot?.encrypted && (
-              <FormField label={t("settings.backup.restore.passphraseLabel")}>
+              <FormField
+                label={t("settings.backup.restore.passphraseLabel")}
+                hint={t("settings.backup.restore.passphraseHint")}
+              >
                 <Input
                   type="password"
                   value={passphrase}

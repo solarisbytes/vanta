@@ -944,6 +944,7 @@ export interface BackupConfig {
   encryptionEnabled: boolean;
   allowPlaintextRestore: boolean;
   hasEncryptionPassphrase: boolean;
+  passphraseChangedAt: number;
 }
 
 export interface BackupChannelPatch {

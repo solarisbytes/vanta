@@ -264,13 +264,14 @@
       "encryptFailed": "Failed to encrypt backup data",
       "invalidEnvelope": "Invalid or corrupted encrypted backup file",
       "unsupportedVersion": "Unsupported encrypted backup format version: {{version}}",
-      "decryptFailed": "Decryption failed: wrong passphrase or tampered backup",
+      "decryptFailed": "Decryption failed: wrong passphrase (if you recently changed the encryption passphrase, enter the old passphrase used when this snapshot was created) or the backup was tampered with",
       "decompressFailed": "Failed to decompress backup data: {{e}}",
       "decompressedTooLarge": "Decompressed backup exceeds the size limit",
       "taskFailed": "Encryption task failed: {{e}}"
     },
     "config": {
       "savePassphraseKeyringFailed": "Failed to store encryption passphrase in OS Keychain: {{e}}",
+      "passphraseRequiresKeychain": "The OS keychain is unavailable, so the end-to-end encryption passphrase cannot be saved. Fix keychain access and try again.",
       "encryptionRequiresPassphrase": "Set a passphrase before enabling end-to-end encryption",
       "autoBackupNeedsGdriveAuth": "Connect a Google account before enabling auto backup",
       "gdriveInvalidFolderId": "Invalid Google Drive folder ID",

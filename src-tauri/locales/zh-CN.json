@@ -264,13 +264,14 @@
       "encryptFailed": "加密备份数据失败",
       "invalidEnvelope": "无效或已损坏的加密备份文件",
       "unsupportedVersion": "不支持的加密备份格式版本: {{version}}",
-      "decryptFailed": "解密失败：口令错误或备份文件已被篡改",
+      "decryptFailed": "解密失败：口令不正确（若最近修改过加密口令，请输入该快照创建时使用的旧口令），或备份文件已被篡改",
       "decompressFailed": "解压备份数据失败: {{e}}",
       "decompressedTooLarge": "解压后的备份内容超过大小上限",
       "taskFailed": "加解密任务异常: {{e}}"
     },
     "config": {
       "savePassphraseKeyringFailed": "保存加密口令到系统钥匙串失败: {{e}}",
+      "passphraseRequiresKeychain": "系统钥匙串不可用，无法保存端到端加密口令。请修复钥匙串访问后重试。",
       "encryptionRequiresPassphrase": "启用端到端加密前请先设置口令",
       "autoBackupNeedsGdriveAuth": "开启自动备份前请先连接 Google 账号",
       "gdriveInvalidFolderId": "Google Drive 目录 ID 格式无效",
