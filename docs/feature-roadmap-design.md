@@ -45,7 +45,7 @@ Vanta 的核心数据流极其纯粹：
 | `P0-2` | P0     | 托盘菜单快捷切节点                         | 扩展既有 `TrayMenuSnapshot`：主入口及最多 3 个收藏策略组，一键切换并同步前端                                                                             | `core/tray.rs`, `core/controller.rs` / `stores/slices/coreSlice.ts`                                                            | 无破坏性变更                                      |
 | `P0-3` | P0     | 内核核心调优与 VPN/Tailscale 静态共存      | 最佳实践默认内置；单一 `BypassEntry` 列表派生 `route-exclude-address` / `fake-ip-filter` / `RuleSource::Guard` 直连规则；仅暴露 4 项参数；联动防泄漏评估 | `core/models/app.rs`, `core/config_engine.rs`, `core/runtime_dns.rs`, `core/leak_protection.rs` / `NetworkSection.tsx`         | `AppSettings` 新增 `#[serde(default)]` 字段       |
 | `P0-4` | P0     | 运行时运维能力补齐                         | 补齐 7 个 Controller 运维 API（Proxy/Rule Providers、Unfix、清空 Fake-IP、DNS 查询）与系统代理失配弱提示                                                 | `core/controller.rs`, `commands/mihomo.rs` / `RuleProviderDrawer.tsx`, `Proxies.tsx`, `GroupCard.tsx`                          | 无破坏性变更                                      |
-| `P1-1` | P1     | 按规则/进程流量统计与规则创建              | 复用 `traffic_daily_dimension` 表，先落 `rule` 维度、再按需加 `process`；选活跃连接进程建规则                                                            | `core/traffic_stats.rs`, `commands/mod.rs` / `Traffic.tsx`, `AddRuleDialog.tsx`                                                | 零 SQLite 表结构变更                              |
+| `P1-1` | P1     | 按规则/进程流量统计与规则创建              | 复用 `traffic_daily_dimension` 表，交付 `rule` 与 `process` 两个维度；选活跃连接进程建规则                                                               | `core/traffic_stats.rs`, `commands/mod.rs` / `Traffic.tsx`, `AddRuleDialog.tsx`                                                | 零 SQLite 表结构变更                              |
 | `P1-2` | P1     | 单节点 URI / Base64 / 二维码导入           | 纯函数 `node_parser.rs` 接入 P0-1 统一预览管线；直接粘贴/拖拽/本地二维码解码，零剪贴板插件                                                               | 新增 `core/node_parser.rs`, `core/profile_store.rs` / `AddProfileModal.tsx`                                                    | 落盘为标准 `local` Profile                        |
 | `P1-3` | P1     | Linux TUN 与特权服务（Windows 独立里程碑） | Linux 复用既有 UnixStream 协议 + `systemd` + `pkexec`；Windows 作为独立里程碑（SCM + Named Pipe + ACL 服务目录防 LPE）                                   | `core/manager.rs`, `platform/service.rs`, `bin/vanta-service.rs`, `core/core_updater.rs` / `ServiceModeControl.tsx`            | 解除 macOS 平台硬编码限制（先 Linux）             |
 | `P1-4` | P1     | 云端备份端到端加密（E2EE）                 | 固定版本二进制信封 `VANTAENC\x01 + salt + nonce + ct`（Argon2id + XChaCha20-Poly1305），作为 backup 存储边界 codec，`.vantaenc` 与 `.json` 共存          | `core/snapshot.rs`, `core/backup/*` / `BackupSection.tsx`, `backup/*`                                                          | 兼容历史明文 `.json` 快照                         |
@@ -109,7 +109,7 @@ flowchart LR
   - 同步更新所有 `ProfileMeta` 构造点、TS 类型与反序列化单测；`SnapshotProfile` 不携带 `fetch_mode`（属本机网络环境偏好），快照恢复回落默认值。
 - **远程拉取逻辑**：
   - `direct`：强制直连；`proxy`：走 `http://127.0.0.1:{mixed_port}`，核心未运行时明确报错（不静默回退直连）。
-  - `auto`：核心运行时**优先走本地混合端口**，失败再回落直连一次（Vanta 目标用户默认经代理可达）；核心未运行时直接走直连。回退判定只用 reqwest 现成谓词 `err.is_connect() || err.is_timeout()`，且仅在**尚未收到任何响应字节前**重试；HTTP 状态码错误与 TLS 证书校验失败不重试。
+  - `auto`：核心运行时**优先走本地混合端口**，失败再回落直连一次（Vanta 目标用户默认经代理可达）；核心未运行时直接走直连。回退判定为 reqwest 连接类错误 `err.is_connect() || err.is_timeout()`，或经本地代理返回 502/503/504（典型为当前节点失效）；整个 auto 流程最多直连重试一次。其他 HTTP 状态码（如 403/404）与 TLS 证书校验失败不重试。
   - 网络拉取阶段不长时间持有 `CoreManager::state_lock`（仅落盘、更新索引与校验重载时加锁）；保留逐跳校验、跨源剥离自定义头、5 跳上限与 16MB 上限。
   - 所有 `reqwest::Error` 格式化前统一调用 `err.without_url()`，防止订阅 URL Token 泄漏至错误提示或日志。
 - **统一导入预览管线（供 P0-1 与 P1-2 共用）**：
@@ -184,7 +184,7 @@ flowchart LR
 
 - **存储零迁移**：复用 `src-tauri/src/core/traffic_stats.rs` 现有表 `traffic_daily_dimension (day, dimension, key, upload, download)`，扩展 `load_dimension_rows`、`TrafficStats`、TS 类型与 `Traffic.tsx`：
   - **先落 `"rule"` 维度**（价值最高：看清哪条规则耗流量）：取 `rule` + `rulePayload` 组合键（如 `DOMAIN-SUFFIX,google.com` 或 `MATCH`）。
-  - **`"process"` 维度后置为独立小 PR**：取 `metadata.process`（空时回退 `process_path`，缺失归入稳定键 `"未知"`，展示层经 `localized_unknown` 本地化），避免一次改动同时扩两个维度的 collector/UI/本地化/基数控制面。
+  - **`"process"` 维度（已与 `"rule"` 维度一并交付）**：取 `metadata.process`（空时回退 `process_path`，缺失归入稳定键 `"未知"`，展示层经 `localized_unknown` 本地化），与 `"rule"` 共用同一套 collector/UI/本地化/基数控制面。
   - **基数控制**：在 `CollectorCore` 内存中维护**每维度每日**已见键集合（上限 200），超限归并至固定哨兵键 `__other__`（展示层本地化）并截断超长键。键集合以 `(day, dimension)` 为作用域，跨日自然重置；不做启动 SQLite 预热（无正确性价值）。
 - **统计口径透明**：`CollectorCore::ingest` 仅对上一轮已存在的连接计算差值，短连接计入 `traffic_daily_total` 但不进入维度表；UI 明确标注“活跃长连接口径”并展示「未归因差额」（总量 − 已归因之和）。
 - **按 App 建规则**：新增 `list_running_apps` IPC，**只从活跃连接元数据**提取进程列表（去重、普通文件校验与结果上限），不做 `/Applications` 文件系统扫描（避免路径枚举/权限/超时与符号链接边缘代码）；`AddRuleDialog.tsx` 增加「从应用选取」；当 `findProcessMode === "off"` 时提示并支持 `openSettingsSection("find-process-mode")` 一键跳转。
@@ -347,7 +347,7 @@ flowchart LR
 - **P0-2**：托盘快照不变不重建菜单；点击切换触发 `tray-action` 同步前端；`pinned_tray_groups` 上限 3；不新增独立托盘缓存。
 - **P0-3**：内置默认值（4 项）不覆盖 Profile 显式值；`bypass_entries` 单列表派生三处且经 `geodata` 剥离单测（含 `geosite:` 冷启动）；共存规则归入 `RuleSource::Guard`；`delay_test_url` 单源；`leak_protection` 降级判定单测。
 - **P0-4**：Controller 路由与编码单测（含 `DELETE /proxies/:name` unfix 契约测试）；异步 healthcheck 超时；OS 代理失配时仅提示不静默覆盖。
-- **P1-1**：`load_dimension_rows` 解析；每维度每日键集合上限、跨日重置；未归因差额展示；`list_running_apps` 仅活跃连接进程与路径校验。
+- **P1-1**：`rule` 与 `process` 两个维度均已落库（`load_dimension_rows` 解析）；每维度每日键集合上限、跨日重置；未归因差额展示；`list_running_apps` 仅活跃连接进程与路径校验。
 - **P1-2**：`node_parser` 全协议/Base64/畸形/超限输入单测；字段白名单不透传；YAML 生成与 `mihomo -t` 校验；预览确认流。
 - **P1-3**：按平台协议版本探测（不改 macOS 版本常量）；`tun_supported` 动态探测；Linux systemd + UnixStream 协议回归；Windows `%ProgramData%\Vanta\bin\` ACL/SHA-256 校验与 `mihomo.exe` + `wintun.dll` 同步推广/回滚。
 - **P1-4**：固定版本信封加密/gzip 解压炸弹防护/往返测试；`.json`/`.vantaenc` 双后缀；开启 E2EE 拒绝明文降级；自动备份缺口令不降级明文；本地安全备份保持明文回滚回归；Argon2id 在阻塞线程池执行。
@@ -364,4 +364,4 @@ flowchart LR
   2. `proxy-providers.<name>.override.dialer-proxy` 在打包内核中的实际行为（P2-1）。
   3. Windows `%ProgramData%\Vanta\bin\` ACL、`wintun.dll` 与 `core_updater` 同步推广/回滚流程（Windows 里程碑）。
   4. `Argon2id` 参数（`m=64MiB, t=3, p=1`）在低端设备上的耗时校准（P1-4）。
-- **PR 拆分建议**：P0-1 拆「拉取增强 + `inspect_import_source`」与「Deep Link」；P0-3 拆「参数与默认值」与「bypass 列表 + 共存预设 + 防泄漏联动」；P1-1 先落 `rule` 维度，`process` 维度独立 PR；P1-3 拆 Linux 与 Windows 两个独立里程碑；P1-4 拆「固定信封编解码」与「UI/Keychain/备份渠道集成」；P2-1 拆「模型/环路校验」与「composer 注入 + UI」。
+- **PR 拆分建议**：P0-1 拆「拉取增强 + `inspect_import_source`」与「Deep Link」；P0-3 拆「参数与默认值」与「bypass 列表 + 共存预设 + 防泄漏联动」；P1-1 的 `rule` 与 `process` 维度已一并交付（不再拆 PR）；P1-3 拆 Linux 与 Windows 两个独立里程碑；P1-4 拆「固定信封编解码」与「UI/Keychain/备份渠道集成」；P2-1 拆「模型/环路校验」与「composer 注入 + UI」。
