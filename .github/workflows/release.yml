@@ -96,7 +96,7 @@ jobs:
             echo "::warning::TAURI_SIGNING_PRIVATE_KEY_PASSWORD is empty; make sure the signing key has no password."
           fi
 
-      - name: Verify macOS signing secrets
+      - name: Configure macOS signing
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -105,14 +105,39 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
         run: |
-          if [ -z "$VANTA_APPLE_TEAM_ID" ] && [ -z "$APPLE_TEAM_ID" ]; then
-            echo "::error::Configure VANTA_APPLE_TEAM_ID (or APPLE_TEAM_ID) so the privileged service can verify the signed app/helper."
+          team="${VANTA_APPLE_TEAM_ID:-$APPLE_TEAM_ID}"
+          configured=0
+          [ -n "$team" ] && configured=$((configured + 1))
+          [ -n "$APPLE_CERTIFICATE" ] && configured=$((configured + 1))
+          [ -n "$APPLE_CERTIFICATE_PASSWORD" ] && configured=$((configured + 1))
+          [ -n "$APPLE_SIGNING_IDENTITY" ] && configured=$((configured + 1))
+          if [ "$configured" -eq 0 ]; then
+            echo "::warning::macOS signing secrets are not configured; building unsigned bundles (macOS privileged TUN service will be unavailable)."
+            exit 0
+          fi
+          if [ "$configured" -ne 4 ]; then
+            echo "::error::macOS signing is partially configured; set all of VANTA_APPLE_TEAM_ID (or APPLE_TEAM_ID), APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY, or none of them."
             exit 1
           fi
-          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_CERTIFICATE_PASSWORD" ] || [ -z "$APPLE_SIGNING_IDENTITY" ]; then
-            echo "::error::Configure APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD and APPLE_SIGNING_IDENTITY for signed macOS releases."
-            exit 1
+          write_env() {
+            local key="$1" value="$2" delimiter="VANTA_ENV_${1}_EOF"
+            {
+              echo "${key}<<${delimiter}"
+              printf '%s\n' "$value"
+              echo "${delimiter}"
+            } >> "$GITHUB_ENV"
+          }
+          write_env VANTA_APPLE_TEAM_ID "$team"
+          write_env APPLE_TEAM_ID "$team"
+          write_env APPLE_CERTIFICATE "$APPLE_CERTIFICATE"
+          write_env APPLE_CERTIFICATE_PASSWORD "$APPLE_CERTIFICATE_PASSWORD"
+          write_env APPLE_SIGNING_IDENTITY "$APPLE_SIGNING_IDENTITY"
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ]; then
+            write_env APPLE_ID "$APPLE_ID"
+            write_env APPLE_PASSWORD "$APPLE_PASSWORD"
           fi
 
       - name: Check Google Drive OAuth client
@@ -171,13 +196,6 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VANTA_GDRIVE_CLIENT_ID: ${{ secrets.VANTA_GDRIVE_CLIENT_ID }}
           VANTA_GDRIVE_CLIENT_SECRET: ${{ secrets.VANTA_GDRIVE_CLIENT_SECRET }}
-          VANTA_APPLE_TEAM_ID: ${{ secrets.VANTA_APPLE_TEAM_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
         with:
           tagName: ${{ github.event.inputs.tag || github.ref_name }}
           releaseName: Vanta ${{ github.event.inputs.tag || github.ref_name }}

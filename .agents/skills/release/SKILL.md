@@ -14,7 +14,7 @@ until all assets exist, then publishes it as Latest.
 1. **Preflight**
    - Ensure the working tree is clean and `main` matches `origin/main` (`git status -sb`, `git fetch origin --tags`).
    - Confirm CI is green for the commits being released (`gh run list -L 5`).
-   - Release secrets must be configured on the repo: `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (required). `VANTA_GDRIVE_CLIENT_ID` / `VANTA_GDRIVE_CLIENT_SECRET` are optional (release logs a warning and ships without the built-in Google Drive client if absent).
+   - Release secrets must be configured on the repo: `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (required). `VANTA_GDRIVE_CLIENT_ID` / `VANTA_GDRIVE_CLIENT_SECRET` are optional (release logs a warning and ships without the built-in Google Drive client if absent). Apple Developer ID signing secrets (`VANTA_APPLE_TEAM_ID` or `APPLE_TEAM_ID`, `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`) are optional too: when all are absent the macOS build warns and ships unsigned (privileged TUN service is unavailable there); a partial configuration fails the workflow.
    - If `VERSION=` in `scripts/fetch-mihomo.sh` was bumped, update the pinned hashes in `scripts/mihomo-checksums.txt`; the `core-manifest` job fails on any SHA-256 mismatch.
 
 2. **Choose the version** (semver, matching the existing `vX.Y.Z` tags)
