@@ -1212,14 +1212,17 @@ dns:
 
         #[test]
         fn parses_only_installed_core_pids_from_ps_output() {
-            let output = "\
+            let installed = INSTALLED_CORE_PATH;
+            let output = format!(
+                "\
   101 /usr/bin/mihomo
-  202 /Library/Application Support/Vanta/bin/mihomo
-  bogus /Library/Application Support/Vanta/bin/mihomo
+  202 {installed}
+  bogus {installed}
   303 /Applications/Vanta.app/Contents/MacOS/vanta
-  404 /Library/Application Support/Vanta/bin/mihomo-extra
-";
-            assert_eq!(parse_installed_core_pids(output), vec![202]);
+  404 {installed}-extra
+"
+            );
+            assert_eq!(parse_installed_core_pids(&output), vec![202]);
         }
 
         fn temp_dir(tag: &str) -> PathBuf {
