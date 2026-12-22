@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
-import { Plus, X } from "lucide-react";
+import { Check, Plus, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   Badge,
   Button,
+  DetailRow,
+  DetailSwitchRow,
+  DrawerSection,
+  DrawerSections,
   EmptyState,
   Icon,
   Input,
@@ -12,13 +16,11 @@ import {
   Num,
   RightDrawer,
   SegmentedControl,
-  Switch,
+  TextButton,
 } from "@/components/ui";
 import { DEFAULT_DELAY_TEST_URL } from "@/lib/defaults";
 import { useAppStore } from "@/stores/useAppStore";
 import type { BypassEntry, TunStack } from "@/types/vanta";
-import { SettingsSection } from "./SettingsSection";
-import { SettingsRow } from "./SettingsRow";
 
 const MAX_BYPASS_ENTRIES = 64;
 
@@ -129,6 +131,13 @@ export function CoreTuningDrawer({ open, onClose }: { open: boolean; onClose: ()
     setNewValue("");
   }, [open]);
 
+  const delayUrlDirty = delayUrlInput.trim() !== delayTestUrl;
+  const showResetDelayUrl =
+    delayUrlInput.trim() !== DEFAULT_DELAY_TEST_URL || delayTestUrl !== DEFAULT_DELAY_TEST_URL;
+  const entryKeys = new Set(bypassEntries.map(entryKey));
+  const isPresetApplied = (preset: BypassEntry[]) =>
+    preset.every((entry) => entryKeys.has(entryKey(entry)));
+
   const handleSaveDelayUrl = () => {
     const trimmed = delayUrlInput.trim();
     if (!isValidHttpsUrl(trimmed)) {
@@ -150,29 +159,22 @@ export function CoreTuningDrawer({ open, onClose }: { open: boolean; onClose: ()
       setEntryError(t("settings.network.coreTuning.bypass.maxEntries"));
       return;
     }
-    if (newKind === "cidr") {
-      const value = newValue.trim();
-      if (!isValidCidr(value)) {
-        setEntryError(t("settings.network.coreTuning.bypass.invalidCidr"));
-        return;
-      }
-      setEntryError(null);
-      setNewValue("");
-      void updateSettings({
-        bypassEntries: mergeBypassEntries(bypassEntries, [{ kind: "cidr", value }]),
-      });
-      return;
-    }
-
-    const value = normalizeDomainSuffix(newValue);
-    if (!isValidDomainSuffix(value)) {
-      setEntryError(t("settings.network.coreTuning.bypass.invalidDomain"));
+    const value = newKind === "cidr" ? newValue.trim() : normalizeDomainSuffix(newValue);
+    const valid = newKind === "cidr" ? isValidCidr(value) : isValidDomainSuffix(value);
+    if (!valid) {
+      setEntryError(
+        t(
+          newKind === "cidr"
+            ? "settings.network.coreTuning.bypass.invalidCidr"
+            : "settings.network.coreTuning.bypass.invalidDomain"
+        )
+      );
       return;
     }
     setEntryError(null);
     setNewValue("");
     void updateSettings({
-      bypassEntries: mergeBypassEntries(bypassEntries, [{ kind: "domainSuffix", value }]),
+      bypassEntries: mergeBypassEntries(bypassEntries, [{ kind: newKind, value }]),
     });
   };
 
@@ -190,52 +192,72 @@ export function CoreTuningDrawer({ open, onClose }: { open: boolean; onClose: ()
     });
   };
 
+  const presetButton = (preset: BypassEntry[], label: string) => {
+    const applied = isPresetApplied(preset);
+    return (
+      <TextButton
+        tone="muted"
+        disabled={applied}
+        className="gap-1 text-caption"
+        onClick={() => handleApplyPreset(preset)}
+      >
+        <Icon icon={applied ? Check : Plus} size="xs" />
+        {label}
+      </TextButton>
+    );
+  };
+
   return (
     <RightDrawer
       open={open}
       onClose={onClose}
       title={t("settings.network.coreTuning.title")}
       closeLabel={t("settings.common.close")}
-      className="max-w-xl"
+      className="max-w-lg"
     >
-      <div className="space-y-5">
-        <SettingsSection label={t("settings.network.coreTuning.stack.title")}>
-          <SettingsRow title={t("settings.network.coreTuning.stack.title")}>
-            <SegmentedControl<TunStack>
-              value={tunStack}
-              disabled={!tunSupported}
-              ariaLabel={t("settings.network.coreTuning.stack.aria")}
-              options={[
-                { id: "mixed", label: "mixed" },
-                { id: "system", label: "system" },
-                { id: "gvisor", label: "gvisor" },
-              ]}
-              onChange={(next) => void updateSettings({ tunStack: next })}
-            />
-          </SettingsRow>
-          <SettingsRow
-            title={t("settings.network.coreTuning.strictRoute.title")}
-            description={t("settings.network.coreTuning.strictRoute.description")}
-          >
-            <Switch
+      <DrawerSections>
+        <DrawerSection title={t("settings.network.coreTuning.stack.section")}>
+          <div className="border-y border-line">
+            <DetailRow title={t("settings.network.coreTuning.stack.title")}>
+              <SegmentedControl<TunStack>
+                value={tunStack}
+                disabled={!tunSupported}
+                ariaLabel={t("settings.network.coreTuning.stack.aria")}
+                options={[
+                  { id: "mixed", label: "mixed" },
+                  { id: "system", label: "system" },
+                  { id: "gvisor", label: "gvisor" },
+                ]}
+                onChange={(next) => void updateSettings({ tunStack: next })}
+              />
+            </DetailRow>
+            <DetailSwitchRow
+              title={t("settings.network.coreTuning.strictRoute.title")}
+              description={t("settings.network.coreTuning.strictRoute.description")}
               checked={tunStrictRoute}
               disabled={!tunSupported}
               onCheckedChange={(v) => void updateSettings({ tunStrictRoute: v })}
               label={t("settings.network.coreTuning.strictRoute.title")}
             />
-          </SettingsRow>
-          {!tunSupported && (
-            <div className="border-t border-line px-3 py-2 text-caption leading-4 text-fg-muted">
-              {t("settings.network.tun.unsupported")}
-            </div>
-          )}
-        </SettingsSection>
+            {!tunSupported && (
+              <p className="border-t border-line px-3 py-2 text-caption leading-4 text-fg-muted">
+                {t("settings.network.tun.unsupported")}
+              </p>
+            )}
+          </div>
+        </DrawerSection>
 
-        <SettingsSection label={t("settings.network.coreTuning.delayUrl.title")}>
-          <div className="space-y-2 px-3 py-2.5">
+        <DrawerSection
+          title={t("settings.network.coreTuning.delayUrl.title")}
+          className="space-y-1.5"
+        >
+          <div className="flex items-center gap-2">
             <Input
               value={delayUrlInput}
               mono
+              clearable={false}
+              containerClassName="min-w-0 flex-1"
+              className={delayUrlError ? "border-danger/70 focus:border-danger" : undefined}
               aria-label={t("settings.network.coreTuning.delayUrl.aria")}
               placeholder={DEFAULT_DELAY_TEST_URL}
               onChange={(event) => {
@@ -246,37 +268,34 @@ export function CoreTuningDrawer({ open, onClose }: { open: boolean; onClose: ()
                 if (event.key === "Enter") handleSaveDelayUrl();
               }}
             />
-            {delayUrlError && <p className="text-caption text-danger">{delayUrlError}</p>}
-            <div className="flex items-center gap-2">
-              <Button variant="primary" size="sm" onClick={handleSaveDelayUrl}>
-                {t("settings.network.coreTuning.delayUrl.save")}
-              </Button>
-              <Button variant="ghost" size="sm" onClick={handleResetDelayUrl}>
-                {t("settings.network.coreTuning.delayUrl.reset")}
-              </Button>
-            </div>
+            <Button variant="primary" disabled={!delayUrlDirty} onClick={handleSaveDelayUrl}>
+              {t("settings.network.coreTuning.delayUrl.save")}
+            </Button>
           </div>
-        </SettingsSection>
+          <div className="flex min-h-4 items-center justify-between gap-2">
+            {delayUrlError ? <p className="text-caption text-danger">{delayUrlError}</p> : <span />}
+            {showResetDelayUrl && (
+              <TextButton tone="muted" className="text-caption" onClick={handleResetDelayUrl}>
+                {t("settings.network.coreTuning.delayUrl.reset")}
+              </TextButton>
+            )}
+          </div>
+        </DrawerSection>
 
-        <SettingsSection label={t("settings.network.coreTuning.bypass.title")}>
-          <div className="space-y-3 px-3 py-2.5">
-            <p className="text-caption leading-4 text-fg-muted">
-              {t("settings.network.coreTuning.bypass.hint")}
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                variant="secondary"
-                size="xs"
-                onClick={() => handleApplyPreset(TAILSCALE_PRESET)}
-              >
-                {t("settings.network.coreTuning.bypass.presetTailscale")}
-              </Button>
-              <Button variant="secondary" size="xs" onClick={() => handleApplyPreset(LAN_PRESET)}>
-                {t("settings.network.coreTuning.bypass.presetLan")}
-              </Button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
+        <DrawerSection
+          title={t("settings.network.coreTuning.bypass.title")}
+          badge={
+            bypassEntries.length > 0 ? (
+              <Badge variant="neutral" mono>
+                {bypassEntries.length}
+              </Badge>
+            ) : undefined
+          }
+          description={t("settings.network.coreTuning.bypass.hint")}
+          className="space-y-2"
+        >
+          <div className="space-y-1.5">
+            <div className="flex items-center gap-2">
               <SegmentedControl<BypassEntry["kind"]>
                 value={newKind}
                 ariaLabel={t("settings.network.coreTuning.bypass.kindAria")}
@@ -295,7 +314,8 @@ export function CoreTuningDrawer({ open, onClose }: { open: boolean; onClose: ()
               <Input
                 value={newValue}
                 mono
-                containerClassName="min-w-40 flex-1"
+                containerClassName="min-w-0 flex-1"
+                className={entryError ? "border-danger/70 focus:border-danger" : undefined}
                 aria-label={t("settings.network.coreTuning.bypass.valueAria")}
                 placeholder={
                   newKind === "cidr"
@@ -310,48 +330,48 @@ export function CoreTuningDrawer({ open, onClose }: { open: boolean; onClose: ()
                   if (event.key === "Enter") handleAddEntry();
                 }}
               />
-              <Button variant="primary" size="sm" onClick={handleAddEntry}>
+              <Button variant="secondary" onClick={handleAddEntry}>
                 <Icon icon={Plus} />
                 {t("settings.network.coreTuning.bypass.add")}
               </Button>
             </div>
-
             {entryError && <p className="text-caption text-danger">{entryError}</p>}
-
-            {bypassEntries.length === 0 ? (
-              <EmptyState className="border-y border-line py-6">
-                {t("settings.network.coreTuning.bypass.empty")}
-              </EmptyState>
-            ) : (
-              <ListGroup as="ul">
-                {bypassEntries.map((entry) => (
-                  <ListRow key={entryKey(entry)} as="li" dense>
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Badge variant="neutral">
-                        {entry.kind === "cidr"
-                          ? t("settings.network.coreTuning.bypass.kindCidr")
-                          : t("settings.network.coreTuning.bypass.kindDomain")}
-                      </Badge>
-                      <Num className="truncate text-xs text-fg">{entry.value}</Num>
-                    </div>
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      className="shrink-0 text-fg-muted hover:text-danger"
-                      aria-label={t("settings.network.coreTuning.bypass.removeAria", {
-                        value: entry.value,
-                      })}
-                      onClick={() => handleRemoveEntry(entry)}
-                    >
-                      <Icon icon={X} />
-                    </Button>
-                  </ListRow>
-                ))}
-              </ListGroup>
-            )}
           </div>
-        </SettingsSection>
-      </div>
+
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            {presetButton(
+              TAILSCALE_PRESET,
+              t("settings.network.coreTuning.bypass.presetTailscale")
+            )}
+            {presetButton(LAN_PRESET, t("settings.network.coreTuning.bypass.presetLan"))}
+          </div>
+
+          {bypassEntries.length === 0 ? (
+            <EmptyState className="py-6">
+              {t("settings.network.coreTuning.bypass.empty")}
+            </EmptyState>
+          ) : (
+            <ListGroup as="ul">
+              {bypassEntries.map((entry) => (
+                <ListRow key={entryKey(entry)} as="li" dense>
+                  <Num className="min-w-0 flex-1 truncate text-xs text-fg">{entry.value}</Num>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    className="shrink-0 text-fg-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 hover:text-danger focus-visible:opacity-100"
+                    aria-label={t("settings.network.coreTuning.bypass.removeAria", {
+                      value: entry.value,
+                    })}
+                    onClick={() => handleRemoveEntry(entry)}
+                  >
+                    <Icon icon={X} />
+                  </Button>
+                </ListRow>
+              ))}
+            </ListGroup>
+          )}
+        </DrawerSection>
+      </DrawerSections>
     </RightDrawer>
   );
 }

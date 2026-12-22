@@ -99,7 +99,12 @@
           "toggleTun": "Toggle TUN mode",
           "cycleMode": "Cycle proxy mode",
           "toggleWindow": "Show / hide main window"
-        }
+        },
+        "listTitle": "Shortcuts",
+        "captureHint": "Click a field and press a combo; Backspace clears, Esc cancels.",
+        "configured": "{{count}} configured",
+        "hint": "Click to configure global shortcuts",
+        "clearAria": "Clear {{action}} shortcut"
       }
     },
     "softwareUpdate": {
@@ -346,7 +351,13 @@
           "fakeIpBadge": "Fake-IP",
           "realIpBadge": "Upstream DNS",
           "empty": "No DNS records returned",
-          "failed": "DNS query failed"
+          "failed": "DNS query failed",
+          "needsCore": "Core is not running; start it to query",
+          "staleHint": "Query changed; run it again to refresh the result.",
+          "querying": "Querying…",
+          "domainLabel": "Domain",
+          "typeLabel": "Record type",
+          "resultTitle": "Result"
         }
       }
     },
@@ -388,14 +399,15 @@
       },
       "coreTuning": {
         "title": "TUN & core tuning",
-        "description": "TUN stack, strict-route, Fake-IP exceptions, Tailscale coexistence, and delay-test URL",
+        "description": "TUN stack, strict route, direct bypass, and delay-test URL",
         "summary": "{{stack}} · {{count}} bypass",
         "stack": {
-          "title": "TUN stack",
-          "aria": "TUN network stack"
+          "title": "Network stack",
+          "aria": "TUN network stack",
+          "section": "TUN mode"
         },
         "strictRoute": {
-          "title": "Strict route (strict-route)",
+          "title": "Strict route",
           "description": "Prevents traffic from bypassing TUN; disable if it conflicts with another VPN."
         },
         "delayUrl": {
@@ -406,8 +418,8 @@
           "reset": "Reset default"
         },
         "bypass": {
-          "title": "Direct bypass (VPN / Fake-IP coexistence)",
-          "hint": "One list derives to tun.route-exclude-address, dns.fake-ip-filter, and Guard DIRECT rules.",
+          "title": "Direct bypass",
+          "hint": "Derives to tun.route-exclude-address, dns.fake-ip-filter, and Guard DIRECT rules.",
           "presetTailscale": "Add Tailscale",
           "presetLan": "Add LAN / RFC1918",
           "kindAria": "Bypass entry kind",

@@ -47,10 +47,12 @@ describe("GeneralSection", () => {
   });
 
   it("records Control and Command distinctly on macOS and allows bare function keys", async () => {
+    const user = userEvent.setup();
     const originalPlatform = navigator.platform;
     Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true });
     try {
       render(<GeneralSection />);
+      await user.click(screen.getByRole("button", { name: /全局快捷键/ }));
       const input = screen.getByLabelText("切换系统代理");
 
       fireEvent.keyDown(input, { key: "K", ctrlKey: true, shiftKey: true });

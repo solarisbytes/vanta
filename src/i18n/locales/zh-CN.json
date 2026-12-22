@@ -99,7 +99,12 @@
           "toggleTun": "切换 TUN 模式",
           "cycleMode": "切换代理模式",
           "toggleWindow": "显示 / 隐藏主窗口"
-        }
+        },
+        "listTitle": "快捷键列表",
+        "captureHint": "点击输入框后按下组合键；Backspace 清除，Esc 取消录入。",
+        "configured": "已配置 {{count}} 项",
+        "hint": "点击配置全局快捷键",
+        "clearAria": "清除 {{action}} 快捷键"
       }
     },
     "softwareUpdate": {
@@ -346,7 +351,13 @@
           "fakeIpBadge": "Fake-IP",
           "realIpBadge": "上游解析",
           "empty": "未返回 DNS 记录",
-          "failed": "DNS 查询失败"
+          "failed": "DNS 查询失败",
+          "needsCore": "内核未运行，启动后可查询",
+          "staleHint": "查询条件已更改，重新查询以刷新结果。",
+          "querying": "查询中…",
+          "domainLabel": "域名",
+          "typeLabel": "记录类型",
+          "resultTitle": "查询结果"
         }
       }
     },
@@ -388,14 +399,15 @@
       },
       "coreTuning": {
         "title": "TUN 与内核高级参数",
-        "description": "TUN stack、strict-route、Fake-IP 例外、Tailscale 共存与测速 URL (delay-test)",
+        "description": "TUN 网络栈、严格路由、直连绕过与测速 URL",
         "summary": "{{stack}} · {{count}} 条绕过",
         "stack": {
-          "title": "TUN 网络栈 (stack)",
-          "aria": "TUN 网络栈"
+          "title": "网络栈",
+          "aria": "TUN 网络栈",
+          "section": "TUN 模式"
         },
         "strictRoute": {
-          "title": "严格路由 (strict-route)",
+          "title": "严格路由",
           "description": "开启可防止部分流量绕过 TUN；与部分 VPN 共存时可按需关闭。"
         },
         "delayUrl": {
@@ -406,8 +418,8 @@
           "reset": "恢复默认"
         },
         "bypass": {
-          "title": "绕过代理直连（VPN / Fake-IP 共存）",
-          "hint": "单一列表自动派生至 tun.route-exclude-address、dns.fake-ip-filter 与 Guard 直连规则。",
+          "title": "绕过代理直连",
+          "hint": "自动派生至 tun.route-exclude-address、dns.fake-ip-filter 与 Guard 直连规则。",
           "presetTailscale": "添加 Tailscale",
           "presetLan": "添加局域网 / RFC1918",
           "kindAria": "绕过条目类型",

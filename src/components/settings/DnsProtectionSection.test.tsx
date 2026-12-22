@@ -2,10 +2,13 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { flushMihomoFakeipCacheMock, getProtectionOverviewMock } = vi.hoisted(() => ({
-  flushMihomoFakeipCacheMock: vi.fn(),
-  getProtectionOverviewMock: vi.fn(),
-}));
+const { flushMihomoFakeipCacheMock, getProtectionOverviewMock, queryMihomoDnsMock } = vi.hoisted(
+  () => ({
+    flushMihomoFakeipCacheMock: vi.fn(),
+    getProtectionOverviewMock: vi.fn(),
+    queryMihomoDnsMock: vi.fn(),
+  })
+);
 
 vi.mock("@/services/tauri", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/tauri")>();
@@ -13,6 +16,7 @@ vi.mock("@/services/tauri", async (importOriginal) => {
     ...actual,
     flushMihomoFakeipCache: (...args: unknown[]) => flushMihomoFakeipCacheMock(...args),
     getProtectionOverview: (...args: unknown[]) => getProtectionOverviewMock(...args),
+    queryMihomoDns: (...args: unknown[]) => queryMihomoDnsMock(...args),
   };
 });
 
@@ -22,6 +26,7 @@ import { DnsProtectionSection } from "./DnsProtectionSection";
 beforeEach(() => {
   flushMihomoFakeipCacheMock.mockReset();
   getProtectionOverviewMock.mockReset();
+  queryMihomoDnsMock.mockReset();
   getProtectionOverviewMock.mockResolvedValue(null);
   useAppStore.setState({ coreRunning: false, toasts: [] });
 });
@@ -58,5 +63,28 @@ describe("DnsProtectionSection", () => {
         useAppStore.getState().toasts.some((toast) => toast.title === "清空 Fake-IP 缓存失败")
       ).toBe(true)
     );
+  });
+
+  it("runs a DNS query from the drawer and marks Fake-IP answers", async () => {
+    const user = userEvent.setup();
+    useAppStore.setState({ coreRunning: true });
+    queryMihomoDnsMock.mockResolvedValueOnce({
+      name: "example.com",
+      recordType: "A",
+      status: 0,
+      isFakeIp: true,
+      answers: [{ name: "example.com", recordType: 1, ttl: 1, data: "198.18.0.12" }],
+    });
+
+    render(<DnsProtectionSection />);
+    await user.click(screen.getByRole("button", { name: "DNS 解析诊断" }));
+
+    expect(screen.getByRole("dialog", { name: "DNS 解析诊断" })).toBeTruthy();
+    await user.type(screen.getByLabelText("要查询的域名"), "example.com");
+    await user.click(screen.getByRole("button", { name: "查询" }));
+
+    await waitFor(() => expect(queryMihomoDnsMock).toHaveBeenCalledWith("example.com", "A"));
+    expect(await screen.findByText("Fake-IP")).toBeTruthy();
+    expect(screen.getByText("198.18.0.12")).toBeTruthy();
   });
 });
