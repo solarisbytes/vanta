@@ -12,6 +12,7 @@ set -euo pipefail
 #                             re-verified against scripts/mihomo-checksums.txt.
 #   MIHOMO_BASE_URL           Override the download base URL (https only).
 #   MIHOMO_SHA256             Fallback pinned checksum for the archive.
+#   MIHOMO_TARGET_TRIPLE      Cross-compile target triple (e.g. aarch64-apple-darwin).
 
 FORCE=false
 VERSION="v1.19.35"
@@ -58,6 +59,34 @@ case "$ARCH" in
     ARCH="x86_64"
     ;;
 esac
+
+case "${MIHOMO_TARGET_TRIPLE:-}" in
+  "")
+    ;;
+  *-apple-darwin)
+    PLATFORM="darwin"
+    ;;
+  *-unknown-linux-gnu)
+    PLATFORM="linux"
+    ;;
+  *-pc-windows-msvc)
+    PLATFORM="windows"
+    ;;
+  *)
+    echo "Unsupported target triple: ${MIHOMO_TARGET_TRIPLE}" >&2
+    exit 1
+    ;;
+esac
+if [ -n "${MIHOMO_TARGET_TRIPLE:-}" ]; then
+  case "${MIHOMO_TARGET_TRIPLE%%-*}" in
+    aarch64) ARCH="arm64" ;;
+    x86_64) ARCH="x86_64" ;;
+    *)
+      echo "Unsupported target triple: ${MIHOMO_TARGET_TRIPLE}" >&2
+      exit 1
+      ;;
+  esac
+fi
 
 case "${PLATFORM}:${ARCH}" in
   darwin:arm64)
