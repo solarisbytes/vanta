@@ -1277,50 +1277,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn auto_fetch_falls_back_to_direct_on_proxy_502() {
+    async fn auto_fetch_falls_back_to_direct_on_proxy_gateway_status() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let direct_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let direct_addr = direct_listener.local_addr().unwrap();
-        let direct_server = tokio::spawn(async move {
-            let (mut socket, _) = direct_listener.accept().await.unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = socket.read(&mut buf).await;
-            let body = "rules:\n  - MATCH,DIRECT\n";
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = socket.write_all(resp.as_bytes()).await;
-        });
+        for status in [502u16, 503, 504] {
+            let direct_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let direct_addr = direct_listener.local_addr().unwrap();
+            let direct_server = tokio::spawn(async move {
+                let (mut socket, _) = direct_listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let body = "rules:\n  - MATCH,DIRECT\n";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
 
-        let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let proxy_port = proxy_listener.local_addr().unwrap().port();
-        let proxy_server = tokio::spawn(async move {
-            let (mut socket, _) = proxy_listener.accept().await.unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = socket.read(&mut buf).await;
-            let _ = socket
-                .write_all(
-                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .await;
-        });
+            let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy_port = proxy_listener.local_addr().unwrap().port();
+            let proxy_server = tokio::spawn(async move {
+                let (mut socket, _) = proxy_listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status} Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            });
 
-        let (body, _) = fetch_remote_profile(
-            &format!("http://{direct_addr}/sub?token=secret502"),
-            &BTreeMap::new(),
-            RemoteFetchContext {
-                mode: ProfileFetchMode::Auto,
-                core_running: true,
-                mixed_port: proxy_port,
-            },
-        )
-        .await
-        .expect("auto mode should fall back to direct when local proxy returns 502");
-        assert!(body.contains("MATCH,DIRECT"));
-        proxy_server.await.unwrap();
-        direct_server.await.unwrap();
+            let (body, _) = fetch_remote_profile(
+                &format!("http://{direct_addr}/sub?token=secret{status}"),
+                &BTreeMap::new(),
+                RemoteFetchContext {
+                    mode: ProfileFetchMode::Auto,
+                    core_running: true,
+                    mixed_port: proxy_port,
+                },
+            )
+            .await
+            .unwrap_or_else(|err| {
+                panic!("auto mode should fall back to direct on proxy {status}: {err}")
+            });
+            assert!(body.contains("MATCH,DIRECT"));
+            proxy_server.await.unwrap();
+            direct_server.await.unwrap();
+        }
     }
 
     #[test]
