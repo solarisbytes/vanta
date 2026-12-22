@@ -104,7 +104,12 @@ export function ProfileMetaModal({
                 mono
               />
             </FormField>
-            <FormField label={t("profiles.fields.fetchMode")}>
+            {/* Not a <label>: it would name every radio after the group label
+                instead of the option's own visible text. */}
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-fg-secondary">
+                {t("profiles.fields.fetchMode")}
+              </span>
               <SegmentedControl<ProfileFetchMode>
                 value={fetchMode}
                 disabled={saving}
@@ -116,7 +121,7 @@ export function ProfileMetaModal({
                 ]}
                 onChange={setFetchMode}
               />
-            </FormField>
+            </div>
             <FormField label={t("profiles.fields.userAgent")} htmlFor="profile-meta-ua">
               <Input
                 id="profile-meta-ua"

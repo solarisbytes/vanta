@@ -69,7 +69,12 @@ export function RemoteProfileFields({
         />
       </FormField>
       {onFetchModeChange && (
-        <FormField label={t("profiles.fields.fetchMode")}>
+        // Not a <label>: it would name every radio after the group label
+        // instead of the option's own visible text.
+        <div className="space-y-1.5">
+          <span className="block text-xs font-medium text-fg-secondary">
+            {t("profiles.fields.fetchMode")}
+          </span>
           <SegmentedControl<ProfileFetchMode>
             value={fetchMode}
             disabled={disabled}
@@ -81,7 +86,7 @@ export function RemoteProfileFields({
             ]}
             onChange={onFetchModeChange}
           />
-        </FormField>
+        </div>
       )}
       {onUserAgentChange && (
         <FormField label={t("profiles.fields.userAgent")} htmlFor="profile-remote-ua">

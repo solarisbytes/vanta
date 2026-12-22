@@ -192,4 +192,14 @@ describe("AddProfileModal deep link and fetch options", () => {
     const snippet = "rules:\n  - DOMAIN,example.com,DIRECT\n";
     expect(pasteInto(textarea, snippet)).toBe(false);
   });
+
+  it("names each fetch-mode radio after its visible option label", () => {
+    render(<AddProfileModal open onClose={vi.fn()} />);
+
+    expect(
+      screen.getByRole("radio", { name: "自动（代理优先）" }).getAttribute("aria-checked")
+    ).toBe("true");
+    expect(screen.getByRole("radio", { name: "仅代理" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "仅直连" })).toBeTruthy();
+  });
 });
