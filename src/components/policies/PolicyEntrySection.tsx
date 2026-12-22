@@ -362,8 +362,10 @@ export function PolicyEntrySection({
             </div>
 
             {filteredGroups.length === 0 ? (
-              <EmptyState className="border-y border-line py-4 text-caption">
-                {t("policies.detail.entry.noProfileGroups")}
+              <EmptyState className="border-y border-line py-8">
+                {groupOptions.length === 0
+                  ? t("policies.detail.entry.noProfileGroups")
+                  : t("policies.detail.entry.noMatchingProfileGroups")}
               </EmptyState>
             ) : (
               <div className="divide-y divide-line border-y border-line">
@@ -598,8 +600,10 @@ export function PolicyEntrySection({
                 items={filteredExistingRules}
                 estimateSize={36}
                 empty={
-                  <EmptyState className="py-4 text-caption">
-                    {t("policies.detail.entry.noExistingRules")}
+                  <EmptyState className="h-full py-8">
+                    {existingRuleItems.length === 0
+                      ? t("policies.detail.entry.noAvailableExistingRules")
+                      : t("policies.detail.entry.noExistingRules")}
                   </EmptyState>
                 }
                 renderItem={(item) => {
@@ -689,6 +693,12 @@ export function PolicyEntrySection({
                 }}
                 onCancel={() => setAddingRule(false)}
               />
+            )}
+
+            {!addingRule && ownedRules.length === 0 && (
+              <EmptyState className="border-y border-line py-8">
+                {t("policies.detail.rules.empty")}
+              </EmptyState>
             )}
 
             {ownedRules.length > 0 && (

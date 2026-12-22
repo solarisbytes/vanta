@@ -69,7 +69,6 @@ export function NetworkSection() {
         <SettingsRow
           id="network-dev-toolkit"
           title={t("settings.network.toolkit.title")}
-          description={t("settings.network.toolkit.description")}
           onClick={() => setToolkitOpen(true)}
         >
           <SettingsRowChevron />

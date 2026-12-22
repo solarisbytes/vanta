@@ -186,6 +186,90 @@ describe("PoliciesPage", () => {
     await waitFor(() => expect(dismissMigrationReportMock).toHaveBeenCalledTimes(1));
   });
 
+  it("renders a single create CTA and unified empty state when there are no policies", async () => {
+    const emptyOverrides: OverrideFileV2 = { version: 2, policies: [], rules: [] };
+    useAppStore.setState({ policySaved: emptyOverrides, policyDraft: emptyOverrides });
+
+    render(<PoliciesPage />);
+
+    expect(screen.getByText("还没有自定义策略")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "新建策略" })).toHaveLength(1);
+    expect(screen.queryByPlaceholderText("搜索策略…")).toBeNull();
+  });
+
+  it("shows a no-match empty state when the policy search has no results", async () => {
+    const user = userEvent.setup();
+    render(<PoliciesPage />);
+
+    await user.type(screen.getByPlaceholderText("搜索策略…"), "不存在");
+
+    expect(screen.getByText("没有匹配的策略")).toBeTruthy();
+  });
+
+  it("shows the custom-rule empty state, replaces it with the builder, and restores on cancel", async () => {
+    const user = userEvent.setup();
+    render(<PoliciesPage />);
+
+    await user.click(screen.getByRole("button", { name: "新建策略" }));
+    await user.click(screen.getByRole("radio", { name: /自定义规则/ }));
+    expect(screen.getByText("还没有自定义规则")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "添加规则" }));
+    expect(screen.queryByText("还没有自定义规则")).toBeNull();
+
+    const cancelButtons = screen.getAllByRole("button", { name: "取消" });
+    await user.click(cancelButtons[cancelButtons.length - 1]);
+    expect(screen.getByText("还没有自定义规则")).toBeTruthy();
+  });
+
+  it("distinguishes an empty group filter from having no groups at all", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<PoliciesPage />);
+
+    await user.click(screen.getByRole("button", { name: "编辑策略 AI 专用" }));
+    await user.type(screen.getByPlaceholderText("搜索订阅策略组…"), "不存在");
+
+    expect(screen.getByText("没有匹配的策略组")).toBeTruthy();
+    unmount();
+
+    const emptyWorkspace: PolicyWorkspace = {
+      ...baseWorkspace,
+      topology: {
+        ...baseWorkspace.topology,
+        mainGroup: "",
+        sources: [],
+        groupNames: [],
+        profileRulesByTarget: {},
+      },
+    };
+    getPolicyWorkspaceMock.mockResolvedValue(emptyWorkspace);
+    useAppStore.setState({ selectedPolicyId: null, policyWorkspace: emptyWorkspace });
+    render(<PoliciesPage />);
+
+    await user.click(screen.getByRole("button", { name: "编辑策略 AI 专用" }));
+    expect(screen.getByText("当前已启用订阅中没有可合并的策略组")).toBeTruthy();
+  });
+
+  it("clears stale policy list search query after the list becomes empty and repopulates", async () => {
+    const user = userEvent.setup();
+    render(<PoliciesPage />);
+
+    await user.type(screen.getByPlaceholderText("搜索策略…"), "不存在");
+    expect(screen.getByText("没有匹配的策略")).toBeTruthy();
+
+    const emptyOverrides: OverrideFileV2 = { version: 2, policies: [], rules: [] };
+    act(() => {
+      useAppStore.setState({ policySaved: emptyOverrides, policyDraft: emptyOverrides });
+    });
+    await waitFor(() => expect(screen.getByText("还没有自定义策略")).toBeTruthy());
+
+    act(() => {
+      useAppStore.setState({ policySaved: sampleOverrides, policyDraft: sampleOverrides });
+    });
+    await waitFor(() => expect(screen.getByText("AI 专用")).toBeTruthy());
+    expect((screen.getByPlaceholderText("搜索策略…") as HTMLInputElement).value).toBe("");
+  });
+
   it("applies list toggle and priority move immediately without leaving a dirty draft", async () => {
     const user = userEvent.setup();
     applyOverridesMock.mockResolvedValue({

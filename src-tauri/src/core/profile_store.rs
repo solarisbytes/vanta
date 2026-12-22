@@ -775,11 +775,30 @@ const FETCH_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 const AUTO_PROXY_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const AUTO_PROXY_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone)]
+pub struct FakeIpDnsContext {
+    pub controller_base: String,
+    pub controller_secret: String,
+    pub fake_ip_range: String,
+    pub fake_ip_range6: String,
+    pub ipv6: bool,
+}
+
+impl FakeIpDnsContext {
+    fn is_configured_fake_ip(&self, ip: IpAddr) -> bool {
+        match ip {
+            IpAddr::V4(_) => crate::core::runtime_dns::ip_in_cidr(ip, &self.fake_ip_range),
+            IpAddr::V6(_) => crate::core::runtime_dns::ip_in_cidr(ip, &self.fake_ip_range6),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct RemoteFetchContext {
     pub mode: ProfileFetchMode,
     pub core_running: bool,
     pub mixed_port: u16,
+    pub fake_ip_dns: Option<FakeIpDnsContext>,
 }
 
 enum FetchError {
@@ -813,29 +832,144 @@ impl FetchError {
     }
 }
 
-fn format_reqwest_error(err: reqwest::Error) -> String {
-    err.without_url().to_string()
+fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut message = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !text.is_empty() && !message.contains(&text) {
+            message.push_str(": ");
+            message.push_str(&text);
+        }
+        source = cause.source();
+    }
+    message
 }
 
-struct PublicOnlyResolver;
+fn format_reqwest_error(err: reqwest::Error) -> String {
+    let err = err.without_url();
+    format_error_chain(&err)
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ControllerDnsResponse {
+    #[serde(rename = "Answer", default)]
+    answer: Option<Vec<ControllerDnsAnswer>>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ControllerDnsAnswer {
+    #[serde(rename = "type", default)]
+    record_type: u32,
+    #[serde(default)]
+    data: String,
+}
+
+fn blocked_destination_error() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "blocked non-public profile destination",
+    )
+}
+
+async fn resolve_real_public_ips_via_controller(
+    host: &str,
+    dns_ctx: &FakeIpDnsContext,
+) -> Result<Vec<std::net::SocketAddr>, std::io::Error> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| std::io::Error::other(format_reqwest_error(e)))?;
+
+    let base = dns_ctx.controller_base.trim_end_matches('/');
+    let mut verified = Vec::new();
+    let record_types: &[&str] = if dns_ctx.ipv6 { &["A", "AAAA"] } else { &["A"] };
+
+    for record_type in record_types {
+        let mut url = reqwest::Url::parse(&format!("{base}/dns/query"))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+        url.query_pairs_mut()
+            .append_pair("name", host)
+            .append_pair("type", record_type);
+        let mut req = client.get(url);
+        if !dns_ctx.controller_secret.is_empty() {
+            req = req.header(
+                reqwest::header::AUTHORIZATION,
+                format!("Bearer {}", dns_ctx.controller_secret),
+            );
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| std::io::Error::other(format_reqwest_error(e)))?;
+        if !resp.status().is_success() {
+            continue;
+        }
+        let parsed: ControllerDnsResponse = resp
+            .json()
+            .await
+            .map_err(|e| std::io::Error::other(format_reqwest_error(e)))?;
+        for ans in parsed.answer.unwrap_or_default() {
+            if !matches!(ans.record_type, 1 | 28) {
+                continue;
+            }
+            let Ok(ip) = ans.data.trim().parse::<IpAddr>() else {
+                continue;
+            };
+            if is_non_public_ip(ip) {
+                return Err(blocked_destination_error());
+            }
+            let addr = std::net::SocketAddr::new(ip, 0);
+            if !verified.contains(&addr) {
+                verified.push(addr);
+            }
+        }
+    }
+
+    if verified.is_empty() {
+        return Err(blocked_destination_error());
+    }
+    Ok(verified)
+}
+
+async fn resolve_filtered_addrs(
+    host: &str,
+    os_addrs: Vec<std::net::SocketAddr>,
+    fake_ip_dns: Option<&FakeIpDnsContext>,
+) -> Result<Vec<std::net::SocketAddr>, std::io::Error> {
+    if !os_addrs.iter().any(|addr| is_non_public_ip(addr.ip())) {
+        return Ok(os_addrs);
+    }
+    let Some(dns_ctx) = fake_ip_dns else {
+        return Err(blocked_destination_error());
+    };
+    let all_non_public_are_fake = os_addrs
+        .iter()
+        .filter(|addr| is_non_public_ip(addr.ip()))
+        .all(|addr| dns_ctx.is_configured_fake_ip(addr.ip()));
+    if !all_non_public_are_fake {
+        return Err(blocked_destination_error());
+    }
+    resolve_real_public_ips_via_controller(host, dns_ctx).await
+}
+
+struct PublicOnlyResolver {
+    fake_ip_dns: Option<FakeIpDnsContext>,
+}
 
 impl reqwest::dns::Resolve for PublicOnlyResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let host = name.as_str().to_string();
+        let fake_ip_dns = self.fake_ip_dns.clone();
         Box::pin(async move {
-            let addrs = tokio::net::lookup_host((host.as_str(), 0)).await?;
-            let mut public = Vec::new();
-            for addr in addrs {
-                if is_non_public_ip(addr.ip()) {
-                    return Err(Box::new(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "blocked non-public profile destination",
-                    ))
-                        as Box<dyn std::error::Error + Send + Sync>);
-                }
-                public.push(addr);
-            }
-            Ok(Box::new(public.into_iter()) as reqwest::dns::Addrs)
+            let addrs: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let filtered = resolve_filtered_addrs(&host, addrs, fake_ip_dns.as_ref())
+                .await
+                .map_err(|err| Box::new(err) as Box<dyn std::error::Error + Send + Sync>)?;
+            Ok(Box::new(filtered.into_iter()) as reqwest::dns::Addrs)
         })
     }
 }
@@ -853,6 +987,7 @@ fn build_fetch_client(
     connect_timeout: std::time::Duration,
     total_timeout: std::time::Duration,
     policy: RemoteUrlPolicy,
+    fake_ip_dns: Option<FakeIpDnsContext>,
 ) -> Result<reqwest::Client, String> {
     let mut builder = reqwest::Client::builder()
         .connect_timeout(connect_timeout)
@@ -872,7 +1007,7 @@ fn build_fetch_client(
         builder = builder.no_proxy();
     }
     if !policy.allow_insecure_test_targets {
-        builder = builder.dns_resolver(Arc::new(PublicOnlyResolver));
+        builder = builder.dns_resolver(Arc::new(PublicOnlyResolver { fake_ip_dns }));
     }
     builder.build().map_err(|e| {
         t!(
@@ -998,8 +1133,13 @@ async fn fetch_remote_profile_with_policy(
     let proxy_available = ctx.core_running && ctx.mixed_port > 0;
     match ctx.mode {
         ProfileFetchMode::Direct => {
-            let client =
-                build_fetch_client(None, FETCH_CONNECT_TIMEOUT, FETCH_TOTAL_TIMEOUT, policy)?;
+            let client = build_fetch_client(
+                None,
+                FETCH_CONNECT_TIMEOUT,
+                FETCH_TOTAL_TIMEOUT,
+                policy,
+                ctx.fake_ip_dns,
+            )?;
             fetch_remote_with_client(&client, url, headers, policy)
                 .await
                 .map_err(FetchError::into_message)
@@ -1013,6 +1153,7 @@ async fn fetch_remote_profile_with_policy(
                 FETCH_CONNECT_TIMEOUT,
                 FETCH_TOTAL_TIMEOUT,
                 policy,
+                ctx.fake_ip_dns,
             )?;
             fetch_remote_with_client(&client, url, headers, policy)
                 .await
@@ -1025,6 +1166,7 @@ async fn fetch_remote_profile_with_policy(
                     AUTO_PROXY_CONNECT_TIMEOUT,
                     AUTO_PROXY_TOTAL_TIMEOUT,
                     policy,
+                    ctx.fake_ip_dns.clone(),
                 )?;
                 match fetch_remote_with_client(&proxy_client, url, headers, policy).await {
                     Ok(ok) => return Ok(ok),
@@ -1032,8 +1174,13 @@ async fn fetch_remote_profile_with_policy(
                     Err(err) => return Err(err.into_message()),
                 }
             }
-            let direct_client =
-                build_fetch_client(None, FETCH_CONNECT_TIMEOUT, FETCH_TOTAL_TIMEOUT, policy)?;
+            let direct_client = build_fetch_client(
+                None,
+                FETCH_CONNECT_TIMEOUT,
+                FETCH_TOTAL_TIMEOUT,
+                policy,
+                ctx.fake_ip_dns,
+            )?;
             fetch_remote_with_client(&direct_client, url, headers, policy)
                 .await
                 .map_err(FetchError::into_message)
@@ -1398,8 +1545,167 @@ mod tests {
     async fn public_only_resolver_rejects_loopback_answers() {
         use reqwest::dns::{Name, Resolve};
         let name: Name = "localhost".parse().unwrap();
-        let result = PublicOnlyResolver.resolve(name).await;
+        let result = PublicOnlyResolver { fake_ip_dns: None }.resolve(name).await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn resolve_filtered_addrs_blocks_fake_ip_when_inactive_and_pins_real_public_ips_when_active(
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fake_v4: std::net::SocketAddr = "198.18.0.161:0".parse().unwrap();
+        let fake_v6: std::net::SocketAddr = "[fc00::42]:0".parse().unwrap();
+        assert!(
+            resolve_filtered_addrs("sub.example.com", vec![fake_v4], None)
+                .await
+                .is_err()
+        );
+        assert!(
+            resolve_filtered_addrs("sub.example.com", vec![fake_v6], None)
+                .await
+                .is_err()
+        );
+
+        async fn spawn_mock_dns(
+            a_body: &'static str,
+            aaaa_body: &'static str,
+        ) -> (String, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let mut buf = [0u8; 2048];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body = if req.contains("type=AAAA") {
+                        aaaa_body
+                    } else {
+                        a_body
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                }
+            });
+            (format!("http://{addr}"), handle)
+        }
+
+        let (base, server) = spawn_mock_dns(
+            r#"{"Status":0,"Answer":[{"name":"sub.example.com","type":1,"TTL":60,"data":"93.184.216.34"}]}"#,
+            r#"{"Status":0,"Answer":[{"name":"sub.example.com","type":28,"TTL":60,"data":"2606:2800:220:1:248:1893:25c8:1946"}]}"#,
+        )
+        .await;
+        let dns_ctx = FakeIpDnsContext {
+            controller_base: base,
+            controller_secret: "secret".to_string(),
+            fake_ip_range: "198.18.0.1/16".to_string(),
+            fake_ip_range6: "fc00::/18".to_string(),
+            ipv6: true,
+        };
+        let pinned =
+            resolve_filtered_addrs("sub.example.com", vec![fake_v4, fake_v6], Some(&dns_ctx))
+                .await
+                .expect("mixed IPv4+IPv6 fake-ip should resolve to pinned real public IPs");
+        server.await.unwrap();
+        assert_eq!(
+            pinned,
+            vec![
+                "93.184.216.34:0".parse().unwrap(),
+                "[2606:2800:220:1:248:1893:25c8:1946]:0".parse().unwrap(),
+            ]
+        );
+
+        let non_fake_ula: std::net::SocketAddr = "[fd00::1]:0".parse().unwrap();
+        assert!(resolve_filtered_addrs(
+            "sub.example.com",
+            vec![fake_v4, non_fake_ula],
+            Some(&dns_ctx)
+        )
+        .await
+        .is_err());
+
+        let (ssrf_base, ssrf_server) = spawn_mock_dns(
+            r#"{"Status":0,"Answer":[{"name":"ssrf.example","type":1,"TTL":60,"data":"127.0.0.1"}]}"#,
+            r#"{"Status":0,"Answer":[]}"#,
+        )
+        .await;
+        let ssrf_ctx = FakeIpDnsContext {
+            controller_base: ssrf_base,
+            controller_secret: String::new(),
+            fake_ip_range: "100.64.0.1/16".to_string(),
+            fake_ip_range6: "fd12:3456::/64".to_string(),
+            ipv6: false,
+        };
+        let custom_fake: std::net::SocketAddr = "100.64.0.9:0".parse().unwrap();
+        let err = resolve_filtered_addrs("ssrf.example", vec![custom_fake], Some(&ssrf_ctx))
+            .await
+            .unwrap_err();
+        ssrf_server.abort();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn format_reqwest_error_preserves_nested_cause_and_redacts_url_token() {
+        let client = build_fetch_client(
+            None,
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_secs(2),
+            STRICT_REMOTE_URL_POLICY,
+            None,
+        )
+        .unwrap();
+        let err = client
+            .get("https://localhost/sub?token=super-secret-token")
+            .send()
+            .await
+            .unwrap_err();
+        let formatted = format_reqwest_error(err);
+        assert!(
+            formatted.contains("blocked non-public profile destination"),
+            "missing nested resolver cause: {formatted}"
+        );
+        assert!(
+            !formatted.contains("super-secret-token"),
+            "leaked URL token: {formatted}"
+        );
+    }
+
+    #[test]
+    fn error_chain_formatting_includes_nested_sources() {
+        #[derive(Debug)]
+        struct TestError(&'static str, Option<Box<TestError>>);
+
+        impl std::fmt::Display for TestError {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+
+        impl std::error::Error for TestError {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.1
+                    .as_deref()
+                    .map(|err| err as &(dyn std::error::Error + 'static))
+            }
+        }
+
+        let err = TestError(
+            "error sending request",
+            Some(Box::new(TestError(
+                "client error (Connect)",
+                Some(Box::new(TestError("connection refused", None))),
+            ))),
+        );
+        assert_eq!(
+            format_error_chain(&err),
+            "error sending request: client error (Connect): connection refused"
+        );
     }
 
     #[test]
@@ -1533,6 +1839,7 @@ mod tests {
                 mode: ProfileFetchMode::Proxy,
                 core_running: false,
                 mixed_port: 0,
+                fake_ip_dns: None,
             },
         )
         .await
@@ -1569,6 +1876,7 @@ mod tests {
                 mode: ProfileFetchMode::Auto,
                 core_running: true,
                 mixed_port: closed_port,
+                fake_ip_dns: None,
             },
             TEST_REMOTE_URL_POLICY,
         )
@@ -1584,6 +1892,7 @@ mod tests {
                 mode: ProfileFetchMode::Direct,
                 core_running: false,
                 mixed_port: 0,
+                fake_ip_dns: None,
             },
             TEST_REMOTE_URL_POLICY,
         )
@@ -1621,6 +1930,7 @@ mod tests {
                 mode: ProfileFetchMode::Auto,
                 core_running: true,
                 mixed_port: proxy_port,
+                fake_ip_dns: None,
             },
             TEST_REMOTE_URL_POLICY,
         )
@@ -1670,6 +1980,7 @@ mod tests {
                     mode: ProfileFetchMode::Auto,
                     core_running: true,
                     mixed_port: proxy_port,
+                    fake_ip_dns: None,
                 },
                 TEST_REMOTE_URL_POLICY,
             )

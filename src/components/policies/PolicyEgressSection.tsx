@@ -546,7 +546,7 @@ export function PolicyEgressSection({
               {previewExpanded && (
                 <div className="max-h-40 divide-y divide-line overflow-y-auto border-y border-line">
                   {matchedNodes.length === 0 ? (
-                    <EmptyState className="py-3 text-caption">
+                    <EmptyState className="py-8">
                       {t("policies.detail.egress.noMatchedNodes")}
                     </EmptyState>
                   ) : (
@@ -738,7 +738,7 @@ export function PolicyEgressSection({
                     items={manualCandidates}
                     estimateSize={32}
                     empty={
-                      <EmptyState className="py-4 text-caption">
+                      <EmptyState className="h-full py-8">
                         {!manualQuery.trim() && topology && topology.staticNodes.length === 0
                           ? t("policies.detail.egress.noStaticNodes")
                           : t("policies.detail.egress.noMatchedNodes")}

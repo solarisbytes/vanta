@@ -12,10 +12,11 @@ use crate::core::models::{
     AppMeta, AppSettings, AppSettingsView, AppUpdateStatus, ApplyOverridesResult,
     ApplyRuntimeError, CompiledPolicySummary, ComposeDiagnostics, CompositionSource,
     CompositionSourceMode, CoreUpdateStatus, GeodataStatus, GroupTargetRef, ImportPreview,
-    LanAddress, LeakCheckReport, LeakProtectionStatus, LocalizedDiagnostic, LogExport, LogRecord,
-    OverrideFileV2, OverridesUpdatedEvent, PendingDeepLink, PolicyWorkspace, ProfileComposition,
-    ProfileFetchMode, ProfileMeta, Rule, RuleSource, RuleTestPair, RuleTestResult, RuleWorkspace,
-    RuntimeStatus, SettingsPatch, TrafficQuarters, TrafficStats, UiState, UiStatePatch,
+    LanAddress, LeakCheckReport, LeakProtectionStatus, LocalGeodataImportResult,
+    LocalizedDiagnostic, LogExport, LogRecord, OverrideFileV2, OverridesUpdatedEvent,
+    PendingDeepLink, PolicyWorkspace, ProfileComposition, ProfileFetchMode, ProfileMeta, Rule,
+    RuleSource, RuleTestPair, RuleTestResult, RuleWorkspace, RuntimeStatus, SettingsPatch,
+    TrafficQuarters, TrafficStats, UiState, UiStatePatch,
 };
 use crate::core::policy;
 use crate::core::profile_store;
@@ -1023,17 +1024,9 @@ pub async fn import_profile_url(
     profile_store::validate_profile_headers(&headers)?;
 
     // Perform network I/O without holding `state_lock`.
-    let status = core.status().await;
-    let (body, userinfo) = profile_store::fetch_remote_profile(
-        &trimmed_url,
-        &headers,
-        profile_store::RemoteFetchContext {
-            mode,
-            core_running: status.core_running,
-            mixed_port: status.mixed_port,
-        },
-    )
-    .await?;
+    let fetch_ctx = core.remote_fetch_context(mode).await;
+    let (body, userinfo) =
+        profile_store::fetch_remote_profile(&trimmed_url, &headers, fetch_ctx).await?;
     if !core.validate_candidate_yaml(&body).await? {
         return Err(t!("core.nodeParser.coreValidationUnavailable"));
     }
@@ -1924,10 +1917,9 @@ pub fn get_global_shortcut_status(
 pub async fn import_local_geodata(
     app: AppHandle,
     core: State<'_, SharedCore>,
-    file_name: String,
     source_path: String,
-) -> Result<GeodataStatus, String> {
-    core.import_local_geodata(&app, &file_name, std::path::Path::new(&source_path))
+) -> Result<LocalGeodataImportResult, String> {
+    core.import_local_geodata(&app, std::path::Path::new(&source_path))
         .await
 }
 

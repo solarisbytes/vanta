@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -121,19 +121,29 @@ export function PolicyListView({
   };
 
   const isFiltered = normalizedQuery.length > 0;
+  const hasPolicies = overrides.policies.length > 0;
+  const emptyMessage = hasPolicies ? t("policies.list.noMatch") : t("policies.list.empty");
+
+  useEffect(() => {
+    if (!hasPolicies && query !== "") {
+      setQuery("");
+    }
+  }, [hasPolicies, query]);
 
   return (
     <div className="space-y-3">
-      <Toolbar className="justify-between">
-        <SearchInput
-          value={query}
-          onChange={setQuery}
-          ariaLabel={t("policies.list.searchPlaceholder")}
-          placeholder={t("policies.list.searchPlaceholder")}
-          className="w-64"
-        />
+      <Toolbar className={hasPolicies ? "justify-between" : "justify-end"}>
+        {hasPolicies && (
+          <SearchInput
+            value={query}
+            onChange={setQuery}
+            ariaLabel={t("policies.list.searchPlaceholder")}
+            placeholder={t("policies.list.searchPlaceholder")}
+            className="w-64"
+          />
+        )}
         <ToolbarGroup>
-          <Button variant="primary" size="md" disabled={applying} onClick={onCreatePolicy}>
+          <Button variant="primary" size="sm" disabled={applying} onClick={onCreatePolicy}>
             <Icon icon={Plus} />
             {t("policies.list.create")}
           </Button>
@@ -144,20 +154,8 @@ export function PolicyListView({
         <p className="px-1 text-caption text-fg-muted">{t("policies.list.priorityHint")}</p>
       )}
 
-      {overrides.policies.length === 0 ? (
-        <EmptyState
-          className="rounded-lg border border-line bg-card py-12"
-          action={
-            <Button variant="primary" size="md" disabled={applying} onClick={onCreatePolicy}>
-              <Icon icon={Plus} />
-              {t("policies.list.create")}
-            </Button>
-          }
-        >
-          {t("policies.list.empty")}
-        </EmptyState>
-      ) : visibleEntries.length === 0 ? (
-        <EmptyState className="py-10">{t("policies.list.noMatch")}</EmptyState>
+      {visibleEntries.length === 0 ? (
+        <EmptyState className="border-y border-line py-16">{emptyMessage}</EmptyState>
       ) : (
         <ListGroup>
           {visibleEntries.map(({ policy, rank, index }) => {

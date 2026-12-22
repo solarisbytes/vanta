@@ -26,6 +26,7 @@ const MIN_DATABASE_BYTES: u64 = 512 * 1024;
 /// Upper bound for offline local GeoData imports.
 pub const MAX_LOCAL_GEODATA_BYTES: u64 = 128 * 1024 * 1024;
 
+#[derive(Debug)]
 pub struct LocalGeodataSwap {
     target: PathBuf,
     prev: PathBuf,
@@ -85,20 +86,388 @@ fn remove_file_checked(path: &Path, name: &Path) -> Result<(), String> {
     }
 }
 
-/// Validate and atomically swap a user-selected local Geo database into `dest_dir`,
-/// keeping the previous file as `<name>.prev` so callers can roll back on reload failure.
-pub fn stage_local_geodata(
-    dest_dir: &Path,
-    file_name: &str,
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DatKind {
+    GeoSite(Option<String>),
+    GeoIp,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedLocalGeodata {
+    pub file_name: &'static str,
+    pub geosite_probe_code: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct PreparedLocalGeodata {
+    pub file_name: &'static str,
+    pub geosite_probe_code: Option<String>,
+    staging_dir: PathBuf,
+    staged_file: PathBuf,
+    dest_dir: PathBuf,
+}
+
+impl PreparedLocalGeodata {
+    pub fn validation_dir(&self) -> &Path {
+        &self.staging_dir
+    }
+
+    pub fn install(self) -> Result<LocalGeodataSwap, String> {
+        let canonical_name = self.file_name;
+        let target = self.dest_dir.join(canonical_name);
+        let prev = self.dest_dir.join(format!("{canonical_name}.prev"));
+        let had_prev = target.exists();
+        if had_prev {
+            let _ = fs::remove_file(&prev);
+            if let Err(err) = fs::rename(&target, &prev) {
+                return Err(t!(
+                    "geodata.replaceFileFailed",
+                    name = canonical_name,
+                    e = err
+                ));
+            }
+        }
+        if let Err(err) = fs::rename(&self.staged_file, &target) {
+            let mut message = t!("geodata.replaceFileFailed", name = canonical_name, e = err);
+            if had_prev && prev.exists() {
+                if let Err(restore_err) = fs::rename(&prev, &target) {
+                    message.push_str(&format!("; rollback: {restore_err}"));
+                }
+            }
+            return Err(message);
+        }
+        Ok(LocalGeodataSwap {
+            target,
+            prev,
+            had_prev,
+        })
+    }
+}
+
+impl Drop for PreparedLocalGeodata {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.staging_dir);
+    }
+}
+
+fn is_safe_geosite_probe_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 64
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'!'))
+}
+
+fn read_proto_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut result = 0u64;
+    let mut shift = 0u32;
+    while *pos < buf.len() && shift < 64 {
+        let byte = buf[*pos];
+        *pos += 1;
+        result |= ((byte & 0x7f) as u64) << shift;
+        if byte & 0x80 == 0 {
+            return Some(result);
+        }
+        shift += 7;
+    }
+    None
+}
+
+fn read_proto_bytes<'a>(buf: &'a [u8], pos: &mut usize) -> Option<&'a [u8]> {
+    let len = usize::try_from(read_proto_varint(buf, pos)?).ok()?;
+    let end = pos.checked_add(len)?;
+    if end > buf.len() {
+        return None;
+    }
+    let slice = &buf[*pos..end];
+    *pos = end;
+    Some(slice)
+}
+
+fn skip_proto_field(buf: &[u8], pos: &mut usize, wire_type: u64) -> Option<()> {
+    match wire_type {
+        0 => {
+            read_proto_varint(buf, pos)?;
+            Some(())
+        }
+        1 => {
+            *pos = pos.checked_add(8)?;
+            (*pos <= buf.len()).then_some(())
+        }
+        2 => {
+            read_proto_bytes(buf, pos)?;
+            Some(())
+        }
+        5 => {
+            *pos = pos.checked_add(4)?;
+            (*pos <= buf.len()).then_some(())
+        }
+        _ => None,
+    }
+}
+
+fn classify_dat_item(item: &[u8]) -> DatKind {
+    let mut pos = 0usize;
+    let mut has_domain_type = false;
+    let mut has_domain_value = false;
+    let mut has_cidr_ip = false;
+    let mut has_cidr_prefix = false;
+
+    while pos < item.len() {
+        let Some(tag) = read_proto_varint(item, &mut pos) else {
+            return DatKind::Unknown;
+        };
+        let field_num = tag >> 3;
+        let wire_type = tag & 0x07;
+        match (field_num, wire_type) {
+            (1, 0) => {
+                let Some(val) = read_proto_varint(item, &mut pos) else {
+                    return DatKind::Unknown;
+                };
+                if val > 3 {
+                    return DatKind::Unknown;
+                }
+                has_domain_type = true;
+            }
+            (2, 2) => {
+                let Some(bytes) = read_proto_bytes(item, &mut pos) else {
+                    return DatKind::Unknown;
+                };
+                if bytes.is_empty() || std::str::from_utf8(bytes).is_err() {
+                    return DatKind::Unknown;
+                }
+                has_domain_value = true;
+            }
+            (1, 2) => {
+                let Some(bytes) = read_proto_bytes(item, &mut pos) else {
+                    return DatKind::Unknown;
+                };
+                if bytes.len() != 4 && bytes.len() != 16 {
+                    return DatKind::Unknown;
+                }
+                has_cidr_ip = true;
+            }
+            (2, 0) => {
+                let Some(prefix) = read_proto_varint(item, &mut pos) else {
+                    return DatKind::Unknown;
+                };
+                if prefix > 128 {
+                    return DatKind::Unknown;
+                }
+                has_cidr_prefix = true;
+            }
+            _ => {
+                if skip_proto_field(item, &mut pos, wire_type).is_none() {
+                    return DatKind::Unknown;
+                }
+            }
+        }
+    }
+
+    if has_domain_value && !has_cidr_ip && !has_cidr_prefix {
+        DatKind::GeoSite(None)
+    } else if has_cidr_ip && !has_domain_type && !has_domain_value {
+        DatKind::GeoIp
+    } else {
+        DatKind::Unknown
+    }
+}
+
+fn inspect_dat_bytes(buf: &[u8]) -> DatKind {
+    let mut pos = 0usize;
+    let mut entries_checked = 0usize;
+
+    while pos < buf.len() && entries_checked < 16 {
+        let Some(tag) = read_proto_varint(buf, &mut pos) else {
+            return DatKind::Unknown;
+        };
+        if tag != 0x0a {
+            return DatKind::Unknown;
+        }
+        let Some(entry_len) =
+            read_proto_varint(buf, &mut pos).and_then(|n| usize::try_from(n).ok())
+        else {
+            return DatKind::Unknown;
+        };
+        if entry_len == 0 {
+            return DatKind::Unknown;
+        }
+        let exact_end = pos.checked_add(entry_len);
+        let entry_end = exact_end.map_or(buf.len(), |end| end.min(buf.len()));
+        let entry_slice = &buf[pos..entry_end];
+
+        let mut inner = 0usize;
+        let mut entry_code: Option<String> = None;
+        while inner < entry_slice.len() {
+            let Some(field_tag) = read_proto_varint(entry_slice, &mut inner) else {
+                break;
+            };
+            let field_num = field_tag >> 3;
+            let wire_type = field_tag & 0x07;
+            match (field_num, wire_type) {
+                (1, 2) => {
+                    let Some(bytes) = read_proto_bytes(entry_slice, &mut inner) else {
+                        return DatKind::Unknown;
+                    };
+                    let Ok(code_str) = std::str::from_utf8(bytes) else {
+                        return DatKind::Unknown;
+                    };
+                    entry_code = Some(code_str.to_string());
+                }
+                (2, 2) => {
+                    let Some(bytes) = read_proto_bytes(entry_slice, &mut inner) else {
+                        return DatKind::Unknown;
+                    };
+                    if bytes.is_empty() {
+                        return DatKind::Unknown;
+                    }
+                    return match classify_dat_item(bytes) {
+                        DatKind::GeoSite(_) => DatKind::GeoSite(
+                            entry_code
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|code| is_safe_geosite_probe_code(code))
+                                .map(str::to_ascii_lowercase),
+                        ),
+                        DatKind::GeoIp => DatKind::GeoIp,
+                        DatKind::Unknown => DatKind::Unknown,
+                    };
+                }
+                _ => {
+                    if skip_proto_field(entry_slice, &mut inner, wire_type).is_none() {
+                        return DatKind::Unknown;
+                    }
+                }
+            }
+        }
+
+        if entry_code.is_none() {
+            return DatKind::Unknown;
+        }
+        match exact_end {
+            Some(end) if end <= buf.len() => {
+                pos = end;
+                entries_checked += 1;
+            }
+            _ => return DatKind::Unknown,
+        }
+    }
+
+    DatKind::Unknown
+}
+
+const MMDB_METADATA_MARKER: &[u8] = b"\xab\xcd\xefMaxMind.com";
+const MMDB_METADATA_MAX_TAIL_BYTES: u64 = 128 * 1024;
+
+fn read_local_err(path: &Path, e: std::io::Error) -> String {
+    t!(
+        "geodata.readLocalSourceFailed",
+        name = path.display().to_string(),
+        e = e
+    )
+}
+
+fn has_mmdb_metadata_marker(path: &Path) -> Result<bool, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path).map_err(|e| read_local_err(path, e))?;
+    let len = file.metadata().map_err(|e| read_local_err(path, e))?.len();
+    let start = len.saturating_sub(MMDB_METADATA_MAX_TAIL_BYTES);
+    file.seek(SeekFrom::Start(start))
+        .map_err(|e| read_local_err(path, e))?;
+    let mut tail = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut tail)
+        .map_err(|e| read_local_err(path, e))?;
+    Ok(tail
+        .windows(MMDB_METADATA_MARKER.len())
+        .any(|window| window == MMDB_METADATA_MARKER))
+}
+
+fn inspect_dat_file(path: &Path) -> Result<DatKind, String> {
+    use std::io::Read;
+    let mut file = fs::File::open(path).map_err(|e| read_local_err(path, e))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0usize;
+    while total < buf.len() {
+        let read = file
+            .read(&mut buf[total..])
+            .map_err(|e| read_local_err(path, e))?;
+        if read == 0 {
+            break;
+        }
+        total += read;
+    }
+    Ok(inspect_dat_bytes(&buf[..total]))
+}
+
+fn normalized_local_extension(source_path: &Path) -> Option<String> {
+    source_path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .filter(|ext| matches!(ext.as_str(), "metadb" | "dat" | "mmdb"))
+}
+
+pub fn detect_local_geodata_target(
     source_path: &Path,
-) -> Result<LocalGeodataSwap, String> {
-    let Some(canonical_name) = GEODATA_FILES
-        .iter()
-        .copied()
-        .find(|name| *name == file_name)
-    else {
-        return Err(t!("geodata.invalidLocalFileName", name = file_name));
+    staged_path: &Path,
+) -> Result<DetectedLocalGeodata, String> {
+    let Some(ext) = normalized_local_extension(source_path) else {
+        return Err(t!("geodata.unsupportedLocalFormat"));
     };
+
+    match ext.as_str() {
+        "metadb" | "mmdb" => {
+            let reader = maxminddb::Reader::open_readfile(staged_path)
+                .map_err(|_| t!("geodata.unrecognizedLocalDatabase"))?;
+            let db_type = reader.metadata.database_type.to_ascii_uppercase();
+            if db_type.contains("ASN") {
+                Ok(DetectedLocalGeodata {
+                    file_name: ASN_FILE,
+                    geosite_probe_code: None,
+                })
+            } else if db_type.contains("META-GEOIP")
+                || db_type.contains("SING-GEOIP")
+                || db_type.contains("COUNTRY")
+                || db_type.contains("CITY")
+                || ext == "metadb"
+            {
+                Ok(DetectedLocalGeodata {
+                    file_name: GEOIP_FILE,
+                    geosite_probe_code: None,
+                })
+            } else {
+                Err(t!("geodata.unrecognizedLocalDatabase"))
+            }
+        }
+        "dat" => {
+            if has_mmdb_metadata_marker(staged_path)? {
+                return Err(t!("geodata.unrecognizedLocalDatabase"));
+            }
+            match inspect_dat_file(staged_path)? {
+                DatKind::GeoSite(probe_code) => Ok(DetectedLocalGeodata {
+                    file_name: GEOSITE_FILE,
+                    geosite_probe_code: probe_code,
+                }),
+                DatKind::GeoIp => Err(t!("geodata.geoipDatNotSupported")),
+                DatKind::Unknown => Err(t!("geodata.unrecognizedLocalDatabase")),
+            }
+        }
+        _ => Err(t!("geodata.unsupportedLocalFormat")),
+    }
+}
+
+pub fn prepare_local_geodata(
+    dest_dir: &Path,
+    source_path: &Path,
+) -> Result<PreparedLocalGeodata, String> {
+    if normalized_local_extension(source_path).is_none() {
+        return Err(t!("geodata.unsupportedLocalFormat"));
+    }
+    let display_name = source_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("geodata");
     let mut source_options = fs::OpenOptions::new();
     source_options.read(true);
     #[cfg(unix)]
@@ -114,97 +483,86 @@ pub fn stage_local_geodata(
     let mut src = source_options.open(source_path).map_err(|e| {
         #[cfg(unix)]
         if e.raw_os_error() == Some(libc::ELOOP) {
-            return t!("geodata.localSourceNotRegularFile", name = canonical_name);
+            return t!("geodata.localSourceNotRegularFile", name = display_name);
         }
-        t!(
-            "geodata.readLocalSourceFailed",
-            name = canonical_name,
-            e = e
-        )
+        t!("geodata.readLocalSourceFailed", name = display_name, e = e)
     })?;
-    let meta = src.metadata().map_err(|e| {
-        t!(
-            "geodata.readLocalSourceFailed",
-            name = canonical_name,
-            e = e
-        )
-    })?;
+    let meta = src
+        .metadata()
+        .map_err(|e| t!("geodata.readLocalSourceFailed", name = display_name, e = e))?;
     if !meta.is_file() {
-        return Err(t!(
-            "geodata.localSourceNotRegularFile",
-            name = canonical_name
-        ));
+        return Err(t!("geodata.localSourceNotRegularFile", name = display_name));
     }
     if meta.len() == 0 {
-        return Err(t!("geodata.localSourceEmpty", name = canonical_name));
+        return Err(t!("geodata.localSourceEmpty", name = display_name));
     }
     if meta.len() > MAX_LOCAL_GEODATA_BYTES {
-        return Err(t!("geodata.fileTooLarge", name = canonical_name));
+        return Err(t!("geodata.fileTooLarge", name = display_name));
     }
 
     fs::create_dir_all(dest_dir).map_err(|e| t!("geodata.createDataDirFailed", e = e))?;
-    let target = dest_dir.join(canonical_name);
-    let prev = dest_dir.join(format!("{canonical_name}.prev"));
-    let temp = dest_dir.join(format!(
-        ".{canonical_name}.local.{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let staging_dir = dest_dir.join(format!(".geodata-import-{}", uuid::Uuid::new_v4().simple()));
+    fs::create_dir_all(&staging_dir).map_err(|e| t!("geodata.createDataDirFailed", e = e))?;
 
-    let copy_res = (|| -> Result<(), String> {
+    let stage_result = (|| -> Result<PreparedLocalGeodata, String> {
         use std::io::Read;
+        let raw_temp = staging_dir.join(".candidate");
         let mut dst = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&temp)
-            .map_err(|e| t!("geodata.writeFileFailed", name = canonical_name, e = e))?;
+            .open(&raw_temp)
+            .map_err(|e| t!("geodata.writeFileFailed", name = display_name, e = e))?;
         let copied = std::io::copy(
             &mut src.by_ref().take(MAX_LOCAL_GEODATA_BYTES + 1),
             &mut dst,
         )
-        .map_err(|e| t!("geodata.writeFileFailed", name = canonical_name, e = e))?;
+        .map_err(|e| t!("geodata.writeFileFailed", name = display_name, e = e))?;
         if copied == 0 {
-            return Err(t!("geodata.localSourceEmpty", name = canonical_name));
+            return Err(t!("geodata.localSourceEmpty", name = display_name));
         }
         if copied > MAX_LOCAL_GEODATA_BYTES {
-            return Err(t!("geodata.fileTooLarge", name = canonical_name));
+            return Err(t!("geodata.fileTooLarge", name = display_name));
         }
         dst.sync_all()
-            .map_err(|e| t!("geodata.writeFileFailed", name = canonical_name, e = e))?;
-        Ok(())
-    })();
-    if let Err(err) = copy_res {
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
+            .map_err(|e| t!("geodata.writeFileFailed", name = display_name, e = e))?;
+        drop(dst);
 
-    let had_prev = target.exists();
-    if had_prev {
-        let _ = fs::remove_file(&prev);
-        if let Err(err) = fs::rename(&target, &prev) {
-            let _ = fs::remove_file(&temp);
-            return Err(t!(
+        let detected = detect_local_geodata_target(source_path, &raw_temp)?;
+        let staged_file = staging_dir.join(detected.file_name);
+        fs::rename(&raw_temp, &staged_file).map_err(|e| {
+            t!(
                 "geodata.replaceFileFailed",
-                name = canonical_name,
-                e = err
-            ));
-        }
-    }
-    if let Err(err) = fs::rename(&temp, &target) {
-        let _ = fs::remove_file(&temp);
-        let mut message = t!("geodata.replaceFileFailed", name = canonical_name, e = err);
-        if had_prev && prev.exists() {
-            if let Err(restore_err) = fs::rename(&prev, &target) {
-                message.push_str(&format!("; rollback: {restore_err}"));
-            }
-        }
-        return Err(message);
-    }
+                name = detected.file_name,
+                e = e
+            )
+        })?;
 
-    Ok(LocalGeodataSwap {
-        target,
-        prev,
-        had_prev,
-    })
+        Ok(PreparedLocalGeodata {
+            file_name: detected.file_name,
+            geosite_probe_code: detected.geosite_probe_code,
+            staging_dir: staging_dir.clone(),
+            staged_file,
+            dest_dir: dest_dir.to_path_buf(),
+        })
+    })();
+
+    if stage_result.is_err() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    stage_result
+}
+
+/// Validate and atomically swap a user-selected local Geo database into `dest_dir`,
+/// keeping the previous file as `<name>.prev` so callers can roll back on reload failure.
+#[cfg(test)]
+pub fn stage_local_geodata(
+    dest_dir: &Path,
+    source_path: &Path,
+) -> Result<(&'static str, LocalGeodataSwap), String> {
+    let prepared = prepare_local_geodata(dest_dir, source_path)?;
+    let file_name = prepared.file_name;
+    let swap = prepared.install()?;
+    Ok((file_name, swap))
 }
 
 fn rule_has(rule: &str, prefixes: &[&str], tokens: &[&str]) -> bool {
@@ -294,11 +652,26 @@ pub fn required_files(yaml: &str) -> Vec<&'static str> {
 /// profile has no rule that references it. Used when importing a local
 /// database; the returned YAML is for validation only and must never be
 /// written as the runtime config.
+#[cfg(test)]
 pub fn yaml_with_forced_geodata_reference(yaml: &str, file_name: &str) -> Result<String, String> {
-    let probe_rule = match file_name {
-        GEOIP_FILE => "GEOIP,CN,DIRECT",
-        GEOSITE_FILE => "GEOSITE,cn,DIRECT",
-        ASN_FILE => "IP-ASN,13335,DIRECT",
+    yaml_with_forced_geodata_reference_probe(yaml, file_name, None)
+}
+
+pub fn yaml_with_forced_geodata_reference_probe(
+    yaml: &str,
+    file_name: &str,
+    geosite_code: Option<&str>,
+) -> Result<String, String> {
+    let probe_rule: String = match file_name {
+        GEOIP_FILE => "GEOIP,CN,DIRECT".to_string(),
+        GEOSITE_FILE => {
+            let code = geosite_code
+                .map(str::trim)
+                .filter(|code| is_safe_geosite_probe_code(code))
+                .unwrap_or("cn");
+            format!("GEOSITE,{code},DIRECT")
+        }
+        ASN_FILE => "IP-ASN,13335,DIRECT".to_string(),
         _ => return Err(t!("geodata.invalidLocalFileName", name = file_name)),
     };
     let mut doc: serde_yaml_ng::Value =
@@ -395,12 +768,31 @@ pub fn strip_missing_geodata_references(yaml: &str, missing: &[&str]) -> Result<
                     .and_then(|v| v.as_mapping_mut())
                 {
                     // Mihomo defaults `fallback-filter.geoip` to true when omitted.
+                    if missing_geoip {
+                        filter.insert(
+                            serde_yaml_ng::Value::String("geoip".to_string()),
+                            serde_yaml_ng::Value::Bool(false),
+                        );
+                        filter.remove("geoip-code");
+                    }
+                    if missing_geosite {
+                        filter.remove("geosite");
+                    }
+                } else if missing_geoip
+                    && dns
+                        .get("fallback")
+                        .and_then(|v| v.as_sequence())
+                        .is_some_and(|seq| !seq.is_empty())
+                {
+                    let mut filter = serde_yaml_ng::Mapping::new();
                     filter.insert(
                         serde_yaml_ng::Value::String("geoip".to_string()),
                         serde_yaml_ng::Value::Bool(false),
                     );
-                    filter.remove("geoip-code");
-                    filter.remove("geosite");
+                    dns.insert(
+                        serde_yaml_ng::Value::String("fallback-filter".to_string()),
+                        serde_yaml_ng::Value::Mapping(filter),
+                    );
                 }
             }
         }
@@ -871,40 +1263,212 @@ mod tests {
         ));
     }
 
+    fn encode_mmdb_string(out: &mut Vec<u8>, s: &str) {
+        let bytes = s.as_bytes();
+        assert!(bytes.len() <= 28);
+        out.push(0x40 | (bytes.len() as u8));
+        out.extend_from_slice(bytes);
+    }
+
+    fn minimal_mmdb_bytes(database_type: &str) -> Vec<u8> {
+        let mut out = vec![0u8; 6 + 16];
+        out.extend_from_slice(b"\xab\xcd\xefMaxMind.com");
+        out.push(0xe0 | 9);
+        encode_mmdb_string(&mut out, "binary_format_major_version");
+        out.extend_from_slice(&[0xa1, 2]);
+        encode_mmdb_string(&mut out, "binary_format_minor_version");
+        out.push(0xa0);
+        encode_mmdb_string(&mut out, "build_epoch");
+        out.extend_from_slice(&[0x00, 2]);
+        encode_mmdb_string(&mut out, "database_type");
+        encode_mmdb_string(&mut out, database_type);
+        encode_mmdb_string(&mut out, "description");
+        out.push(0xe0);
+        encode_mmdb_string(&mut out, "ip_version");
+        out.extend_from_slice(&[0xa1, 6]);
+        encode_mmdb_string(&mut out, "languages");
+        out.extend_from_slice(&[0x00, 4]);
+        encode_mmdb_string(&mut out, "node_count");
+        out.extend_from_slice(&[0xc1, 1]);
+        encode_mmdb_string(&mut out, "record_size");
+        out.extend_from_slice(&[0xa1, 24]);
+        out
+    }
+
+    fn minimal_geosite_dat_bytes_for_code(code: &str, include_domain_type: bool) -> Vec<u8> {
+        let mut domain = Vec::new();
+        if include_domain_type {
+            domain.extend_from_slice(&[0x08, 3]);
+        }
+        domain.push(0x12);
+        domain.push(b"example.com".len() as u8);
+        domain.extend_from_slice(b"example.com");
+
+        let mut entry = Vec::new();
+        entry.push(0x0a);
+        entry.push(code.len() as u8);
+        entry.extend_from_slice(code.as_bytes());
+        entry.push(0x12);
+        entry.push(domain.len() as u8);
+        entry.extend_from_slice(&domain);
+
+        let mut out = vec![0x0a, entry.len() as u8];
+        out.extend_from_slice(&entry);
+        out
+    }
+
+    fn minimal_geosite_dat_bytes(include_domain_type: bool) -> Vec<u8> {
+        minimal_geosite_dat_bytes_for_code("cn", include_domain_type)
+    }
+
+    fn minimal_geoip_dat_bytes() -> Vec<u8> {
+        let cidr = vec![0x0a, 4, 1, 0, 1, 0, 0x10, 24];
+        let mut entry = vec![0x0a, 2, b'C', b'N', 0x12, cidr.len() as u8];
+        entry.extend_from_slice(&cidr);
+        let mut out = vec![0x0a, entry.len() as u8];
+        out.extend_from_slice(&entry);
+        out
+    }
+
+    #[test]
+    fn stage_local_geodata_auto_detects_formats_and_rejects_invalid_files() {
+        let dest = temp_dir("local-detect-dest");
+        let src_dir = temp_dir("local-detect-src");
+
+        let geoip = src_dir.join("custom-geoip.metadb");
+        fs::write(&geoip, minimal_mmdb_bytes("Meta-geoip0")).unwrap();
+        let (detected, swap) = stage_local_geodata(&dest, &geoip).unwrap();
+        assert_eq!(detected, GEOIP_FILE);
+        swap.commit().unwrap();
+
+        let asn = src_dir.join("GeoLite2-ASN.mmdb");
+        fs::write(&asn, minimal_mmdb_bytes("GeoLite2-ASN")).unwrap();
+        let (detected, swap) = stage_local_geodata(&dest, &asn).unwrap();
+        assert_eq!(detected, ASN_FILE);
+        swap.commit().unwrap();
+
+        let asn_as_metadb = src_dir.join("renamed-asn.metadb");
+        fs::write(&asn_as_metadb, minimal_mmdb_bytes("GeoLite2-ASN")).unwrap();
+        let (detected, swap) = stage_local_geodata(&dest, &asn_as_metadb).unwrap();
+        assert_eq!(detected, ASN_FILE);
+        swap.commit().unwrap();
+
+        let country_mmdb = src_dir.join("Country.mmdb");
+        fs::write(&country_mmdb, minimal_mmdb_bytes("GeoLite2-Country")).unwrap();
+        let (detected, swap) = stage_local_geodata(&dest, &country_mmdb).unwrap();
+        assert_eq!(detected, GEOIP_FILE);
+        swap.commit().unwrap();
+
+        let isp_mmdb = src_dir.join("GeoIP2-ISP.mmdb");
+        fs::write(&isp_mmdb, minimal_mmdb_bytes("GeoIP2-ISP")).unwrap();
+        assert!(stage_local_geodata(&dest, &isp_mmdb).is_err());
+
+        let geosite_plain = src_dir.join("geosite-plain.dat");
+        fs::write(&geosite_plain, minimal_geosite_dat_bytes(false)).unwrap();
+        let (detected, swap) = stage_local_geodata(&dest, &geosite_plain).unwrap();
+        assert_eq!(detected, GEOSITE_FILE);
+        swap.commit().unwrap();
+
+        let geoip_dat = src_dir.join("custom.dat");
+        fs::write(&geoip_dat, minimal_geoip_dat_bytes()).unwrap();
+        let err = stage_local_geodata(&dest, &geoip_dat).unwrap_err();
+        assert!(err.contains(".metadb"), "unexpected error: {err}");
+
+        let garbage_dat = src_dir.join("garbage.dat");
+        write(&garbage_dat, "not-a-protobuf");
+        assert!(stage_local_geodata(&dest, &garbage_dat).is_err());
+
+        let mmdb_as_dat = src_dir.join("disguised.dat");
+        fs::write(&mmdb_as_dat, minimal_mmdb_bytes("Meta-geoip0")).unwrap();
+        assert!(stage_local_geodata(&dest, &mmdb_as_dat).is_err());
+
+        let txt = src_dir.join("notes.txt");
+        write(&txt, "hello");
+        assert!(stage_local_geodata(&dest, &txt).is_err());
+
+        let custom_geosite = src_dir.join("custom-only-openai.dat");
+        fs::write(
+            &custom_geosite,
+            minimal_geosite_dat_bytes_for_code("OPENAI", true),
+        )
+        .unwrap();
+        let prepared = prepare_local_geodata(&dest, &custom_geosite).unwrap();
+        assert_eq!(prepared.file_name, GEOSITE_FILE);
+        assert_eq!(prepared.geosite_probe_code.as_deref(), Some("openai"));
+        let forced = yaml_with_forced_geodata_reference_probe(
+            "rules:\n  - MATCH,DIRECT\n",
+            prepared.file_name,
+            prepared.geosite_probe_code.as_deref(),
+        )
+        .unwrap();
+        assert!(forced.contains("GEOSITE,openai,DIRECT"), "forced: {forced}");
+        let staging_dir = prepared.validation_dir().to_path_buf();
+        assert!(staging_dir.join(GEOSITE_FILE).is_file());
+        drop(prepared);
+        assert!(!staging_dir.exists());
+
+        let fallback_yaml = "\
+dns:
+  enable: true
+  nameserver:
+    - https://1.1.1.1/dns-query
+  fallback:
+    - https://8.8.8.8/dns-query
+rules:
+  - GEOSITE,openai,DIRECT
+  - MATCH,DIRECT
+";
+        let stripped = strip_missing_geodata_references(fallback_yaml, &[GEOIP_FILE]).unwrap();
+        let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(&stripped).unwrap();
+        assert_eq!(
+            parsed["dns"]["fallback-filter"]["geoip"].as_bool(),
+            Some(false)
+        );
+
+        let _ = fs::remove_dir_all(&dest);
+        let _ = fs::remove_dir_all(&src_dir);
+    }
+
     #[test]
     fn stage_local_geodata_validates_swaps_and_rolls_back() {
         let dest = temp_dir("local-dest");
         let src_dir = temp_dir("local-src");
 
-        let unknown = src_dir.join("evil.dat");
+        let unknown = src_dir.join("evil.yaml");
         write(&unknown, "data");
-        assert!(stage_local_geodata(&dest, "evil.dat", &unknown).is_err());
+        assert!(stage_local_geodata(&dest, &unknown).is_err());
 
         let empty = src_dir.join("empty.dat");
         write(&empty, "");
-        assert!(stage_local_geodata(&dest, GEOSITE_FILE, &empty).is_err());
+        assert!(stage_local_geodata(&dest, &empty).is_err());
 
-        assert!(stage_local_geodata(&dest, GEOSITE_FILE, &src_dir).is_err());
+        let dir_with_ext = src_dir.join("folder.dat");
+        fs::create_dir(&dir_with_ext).unwrap();
+        assert!(stage_local_geodata(&dest, &dir_with_ext).is_err());
+
+        let replacement = src_dir.join("new-geosite.dat");
+        let replacement_bytes = minimal_geosite_dat_bytes(true);
+        fs::write(&replacement, &replacement_bytes).unwrap();
 
         #[cfg(unix)]
         {
             let link = src_dir.join("link.dat");
-            std::os::unix::fs::symlink(&unknown, &link).unwrap();
-            assert!(stage_local_geodata(&dest, GEOSITE_FILE, &link).is_err());
+            std::os::unix::fs::symlink(&replacement, &link).unwrap();
+            assert!(stage_local_geodata(&dest, &link).is_err());
         }
 
         let existing = dest.join(GEOSITE_FILE);
         write(&existing, "old-content");
-        let replacement = src_dir.join("new-geosite.dat");
-        write(&replacement, "new-content");
-        let swap = stage_local_geodata(&dest, GEOSITE_FILE, &replacement).unwrap();
-        assert_eq!(fs::read_to_string(&existing).unwrap(), "new-content");
+        let (detected, swap) = stage_local_geodata(&dest, &replacement).unwrap();
+        assert_eq!(detected, GEOSITE_FILE);
+        assert_eq!(fs::read(&existing).unwrap(), replacement_bytes);
         swap.rollback().unwrap();
         assert_eq!(fs::read_to_string(&existing).unwrap(), "old-content");
 
-        let swap = stage_local_geodata(&dest, GEOSITE_FILE, &replacement).unwrap();
+        let (detected, swap) = stage_local_geodata(&dest, &replacement).unwrap();
+        assert_eq!(detected, GEOSITE_FILE);
         swap.commit().unwrap();
-        assert_eq!(fs::read_to_string(&existing).unwrap(), "new-content");
+        assert_eq!(fs::read(&existing).unwrap(), replacement_bytes);
         assert!(!dest.join(format!("{GEOSITE_FILE}.prev")).exists());
 
         let _ = fs::remove_dir_all(&dest);

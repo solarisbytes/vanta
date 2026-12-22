@@ -138,6 +138,7 @@ export interface CoreSliceState {
   globalShortcuts: GlobalShortcutSettings;
   geodataStatus: GeodataStatus | null;
   geodataUpdating: boolean;
+  geodataImporting: boolean;
   coreUpdateStatus: CoreUpdateStatus | null;
   coreUpdating: boolean;
   appUpdateStatus: AppUpdateStatus | null;
@@ -159,6 +160,7 @@ export interface CoreSliceState {
   updateSettings: (patch: SettingsPatch) => Promise<void>;
   applyGeodataStatus: (status: GeodataStatus) => void;
   refreshGeodata: () => Promise<void>;
+  importLocalGeodataFile: (sourcePath: string) => Promise<boolean>;
   applyCoreUpdateStatus: (status: CoreUpdateStatus) => void;
   updateCore: () => Promise<void>;
   applyAppUpdateStatus: (status: AppUpdateStatus) => void;

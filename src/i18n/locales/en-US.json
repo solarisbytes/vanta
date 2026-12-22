@@ -331,7 +331,9 @@
       "ops": {
         "flushFakeIp": {
           "title": "Flush Fake-IP cache",
-          "button": "Flush cache",
+          "confirmTitle": "Flush Fake-IP cache?",
+          "confirmDescription": "Clears current Fake-IP to domain mappings. Active connections using cached mappings may briefly reconnect.",
+          "confirm": "Flush",
           "done": "Fake-IP cache flushed",
           "failed": "Failed to flush Fake-IP cache"
         },
@@ -374,8 +376,7 @@
         "title": "Allow LAN connections"
       },
       "toolkit": {
-        "title": "Terminal Proxy & LAN Sharing",
-        "description": "Copy zsh / fish / PowerShell / git / npm / curl proxy snippets, or view LAN addresses and QR code"
+        "title": "Terminal Proxy & LAN Sharing"
       },
       "mixedPort": {
         "title": "Mixed port"
@@ -491,10 +492,15 @@
       "updateNow": {
         "title": "Update now"
       },
+      "importLocal": {
+        "title": "Local import",
+        "description": "Supports geoip.metadb, geosite.dat, and ASN.mmdb (auto-detected)",
+        "filterName": "Geo databases"
+      },
       "actions": {
         "updating": "Checking…",
         "update": "Check for updates",
-        "importLocal": "Import local",
+        "chooseFile": "Choose file",
         "importing": "Importing…",
         "importSuccess": "Imported {{name}}",
         "importFailed": "Failed to import Geo data"
@@ -1892,7 +1898,7 @@
     "list": {
       "searchPlaceholder": "Search policies…",
       "create": "New Policy",
-      "empty": "No custom policies yet. Click \"New Policy\" to get started.",
+      "empty": "No custom policies yet",
       "noMatch": "No matching policies",
       "unnamed": "Untitled policy",
       "priorityHint": "Evaluated top to bottom; higher policies win when rules or merged groups overlap",
@@ -2035,7 +2041,8 @@
         "conditionRequired": "Condition is required",
         "toggleAria": "Toggle rule",
         "editAria": "Edit rule",
-        "deleteAria": "Delete rule"
+        "deleteAria": "Delete rule",
+        "empty": "No custom rules yet"
       },
       "entry": {
         "title": "Traffic Entry (Bridge Rules)",
@@ -2058,6 +2065,7 @@
         "selectedGroupsCount_one": "{{count}} group selected ({{rules}} rules)",
         "selectedGroupsCount_other": "{{count}} groups selected ({{rules}} rules)",
         "searchExistingRulesPlaceholder": "Search profile or custom rules (domain / IP / group)…",
+        "noAvailableExistingRules": "No rules available in active profiles",
         "noExistingRules": "No matching rules",
         "myRuleTag": "My rule",
         "selectedMatchedRulesCount_one": "{{count}} rule picked",
@@ -2065,7 +2073,8 @@
         "reassignCustomHint": "Selecting a custom rule redirects its target to this policy on save",
         "advancedPlacementTitle": "Advanced: attach as candidate in parent groups (keeps original group rules)",
         "addPlacementParent": "Add parent group",
-        "placementListEmpty": "Not attached to any parent group"
+        "placementListEmpty": "Not attached to any parent group",
+        "noMatchingProfileGroups": "No matching groups"
       },
       "usage": {
         "mainGroup": "Main group",
@@ -2180,8 +2189,9 @@
     "lan": {
       "title": "LAN Sharing & QR Code",
       "description": "QR codes contain only the proxy host and port — never the controller secret.",
-      "enable": "Enable Allow LAN",
-      "disabledHint": "Enable Allow LAN to inspect local IPv4 addresses and generate a setup QR code.",
+      "disabledHint": "View local IPv4 addresses and generate a mobile setup QR code.",
+      "copyEndpointAria": "Copy {{label}} address",
+      "endpointCopied": "Proxy address copied",
       "interfaceLabel": "LAN interface",
       "noAddresses": "No usable IPv4 address found",
       "refreshAria": "Refresh LAN addresses",

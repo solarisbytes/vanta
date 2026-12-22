@@ -68,6 +68,13 @@ pub struct GeodataStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LocalGeodataImportResult {
+    pub file_name: String,
+    pub status: GeodataStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CoreUpdateStatus {
     /// Version tag of the binary currently in use (from `mihomo -v`), if executable.
     pub current_version: Option<String>,

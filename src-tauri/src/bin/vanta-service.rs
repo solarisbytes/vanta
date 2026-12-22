@@ -812,19 +812,28 @@ mod unix_daemon {
         Ok((bin, config_directory, config))
     }
 
-    /// Copy user-provided Geo databases into a root-owned data dir so the root
-    /// Mihomo process never reads files from the user-writable app data directory.
-    fn prepare_root_data_dir(source_dir: &Path) -> Result<PathBuf, String> {
-        let data_dir = ensure_root_data_dir()?;
+    fn sync_geodata_into_dir(source_dir: &Path, data_dir: &Path) -> Result<(), String> {
         for name in GEODATA_FILES {
             let source = source_dir.join(name);
             let (file, metadata) = match open_regular_no_follow(&source) {
                 Ok(pair) => pair,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    match fs::remove_file(data_dir.join(name)) {
+                        Ok(()) => {}
+                        Err(rm_err) if rm_err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(rm_err) => {
+                            return Err(t!(
+                                "service.daemon.replaceServiceFileFailed",
+                                name = name,
+                                e = rm_err
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 Err(err)
-                    if matches!(
-                        err.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput
-                    ) || err.raw_os_error() == Some(libc::ELOOP) =>
+                    if err.kind() == std::io::ErrorKind::InvalidInput
+                        || err.raw_os_error() == Some(libc::ELOOP) =>
                 {
                     continue;
                 }
@@ -839,8 +848,16 @@ mod unix_daemon {
             if metadata.len() > MAX_GEODATA_BYTES {
                 continue;
             }
-            write_root_owned_reader(&data_dir, name, file, MAX_GEODATA_BYTES)?;
+            write_root_owned_reader(data_dir, name, file, MAX_GEODATA_BYTES)?;
         }
+        Ok(())
+    }
+
+    /// Copy user-provided Geo databases into a root-owned data dir so the root
+    /// Mihomo process never reads files from the user-writable app data directory.
+    fn prepare_root_data_dir(source_dir: &Path) -> Result<PathBuf, String> {
+        let data_dir = ensure_root_data_dir()?;
+        sync_geodata_into_dir(source_dir, &data_dir)?;
         Ok(data_dir)
     }
 
@@ -1071,6 +1088,33 @@ mod unix_daemon {
             assert!(GEODATA_FILES.contains(&"geoip.metadb"));
             assert!(GEODATA_FILES.contains(&"geosite.dat"));
             assert!(GEODATA_FILES.contains(&"ASN.mmdb"));
+        }
+
+        #[test]
+        fn sync_geodata_into_dir_removes_stale_files_absent_from_source() {
+            let root = std::env::temp_dir()
+                .join(format!("vanta-service-geodata-sync-{}", std::process::id()));
+            let source_dir = root.join("source");
+            let data_dir = root.join("data");
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&source_dir).unwrap();
+            fs::create_dir_all(&data_dir).unwrap();
+
+            fs::write(source_dir.join("geoip.metadb"), b"geoip-v1").unwrap();
+            fs::write(source_dir.join("ASN.mmdb"), b"asn-v1").unwrap();
+            sync_geodata_into_dir(&source_dir, &data_dir).unwrap();
+            assert_eq!(
+                fs::read(data_dir.join("geoip.metadb")).unwrap(),
+                b"geoip-v1"
+            );
+            assert_eq!(fs::read(data_dir.join("ASN.mmdb")).unwrap(), b"asn-v1");
+
+            fs::remove_file(source_dir.join("ASN.mmdb")).unwrap();
+            sync_geodata_into_dir(&source_dir, &data_dir).unwrap();
+            assert!(data_dir.join("geoip.metadb").exists());
+            assert!(!data_dir.join("ASN.mmdb").exists());
+
+            let _ = fs::remove_dir_all(&root);
         }
 
         #[test]

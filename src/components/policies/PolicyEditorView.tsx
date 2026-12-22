@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import {
   Badge,
   Button,
+  EmptyState,
   FormField,
   Icon,
   InlineAlert,
@@ -578,9 +579,9 @@ export function PolicyEditorView({
             )}
 
             {policy.placements.length === 0 ? (
-              <p className="text-caption text-fg-muted">
+              <EmptyState className="border-y border-line py-8">
                 {t("policies.detail.entry.placementListEmpty")}
-              </p>
+              </EmptyState>
             ) : (
               <div className="divide-y divide-line border-y border-line">
                 {policy.placements.map((pl: Placement, idx: number) => {

@@ -331,7 +331,9 @@
       "ops": {
         "flushFakeIp": {
           "title": "清空 Fake-IP 缓存",
-          "button": "清空缓存",
+          "confirmTitle": "清空 Fake-IP 缓存？",
+          "confirmDescription": "将清除当前 Fake-IP 与域名的映射记录，正在使用旧映射的连接可能会短暂中断并重新解析。",
+          "confirm": "确认清空",
           "done": "已清空 Fake-IP 缓存",
           "failed": "清空 Fake-IP 缓存失败"
         },
@@ -374,8 +376,7 @@
         "title": "允许局域网连接"
       },
       "toolkit": {
-        "title": "终端代理与局域网共享",
-        "description": "复制 zsh / fish / PowerShell / git / npm / curl 代理命令，或查看 LAN 地址与二维码 (QR)"
+        "title": "终端代理与局域网共享"
       },
       "mixedPort": {
         "title": "混合端口"
@@ -491,10 +492,15 @@
       "updateNow": {
         "title": "立即更新"
       },
+      "importLocal": {
+        "title": "本地导入",
+        "description": "支持 geoip.metadb、geosite.dat、ASN.mmdb，自动识别类型",
+        "filterName": "Geo 数据库"
+      },
       "actions": {
         "updating": "检查中…",
         "update": "检查更新",
-        "importLocal": "本地导入",
+        "chooseFile": "选择文件",
         "importing": "导入中…",
         "importSuccess": "已导入 {{name}}",
         "importFailed": "导入 Geo 数据失败"
@@ -1890,7 +1896,7 @@
     "list": {
       "searchPlaceholder": "搜索策略…",
       "create": "新建策略",
-      "empty": "还没有自定义策略，点击「新建策略」开始配置",
+      "empty": "还没有自定义策略",
       "noMatch": "没有匹配的策略",
       "unnamed": "未命名策略",
       "priorityHint": "按列表顺序自上而下匹配，重叠时排在上面的策略优先生效",
@@ -2033,7 +2039,8 @@
         "conditionRequired": "请填写规则条件",
         "toggleAria": "启用或停用规则",
         "editAria": "编辑规则",
-        "deleteAria": "删除规则"
+        "deleteAria": "删除规则",
+        "empty": "还没有自定义规则"
       },
       "entry": {
         "title": "流量入口（桥接规则）",
@@ -2056,6 +2063,7 @@
         "selectedGroupsCount_one": "已选 {{count}} 个组（共 {{rules}} 条规则）",
         "selectedGroupsCount_other": "已选 {{count}} 个组（共 {{rules}} 条规则）",
         "searchExistingRulesPlaceholder": "搜索订阅规则或已有自定义规则（域名 / IP / 目标组）…",
+        "noAvailableExistingRules": "当前已启用订阅中没有可选规则",
         "noExistingRules": "没有匹配的已有规则",
         "myRuleTag": "我的规则",
         "selectedMatchedRulesCount_one": "已选用 {{count}} 条规则",
@@ -2063,7 +2071,8 @@
         "reassignCustomHint": "勾选「我的规则」将在保存时把目标改为当前策略",
         "advancedPlacementTitle": "高级：挂载为其他策略组的候选项（不接管原组规则）",
         "addPlacementParent": "添加父策略组",
-        "placementListEmpty": "未挂载到任何父策略组"
+        "placementListEmpty": "未挂载到任何父策略组",
+        "noMatchingProfileGroups": "没有匹配的策略组"
       },
       "usage": {
         "mainGroup": "默认主组",
@@ -2178,8 +2187,9 @@
     "lan": {
       "title": "局域网共享与二维码",
       "description": "二维码仅包含代理主机与端口，绝不包含控制器密钥。",
-      "enable": "开启局域网连接",
-      "disabledHint": "开启「允许局域网连接」后，可查看本机 IPv4 地址并生成二维码供移动端配置。",
+      "disabledHint": "开启后可查看本机 IPv4 地址并生成移动端扫码配置。",
+      "copyEndpointAria": "复制 {{label}} 地址",
+      "endpointCopied": "已复制代理地址",
       "interfaceLabel": "局域网网卡",
       "noAddresses": "未检测到可用 IPv4 地址",
       "refreshAria": "刷新局域网地址",

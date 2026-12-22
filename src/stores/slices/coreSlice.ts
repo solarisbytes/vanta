@@ -4,6 +4,7 @@ import { DEFAULT_DELAY_TEST_URL } from "@/lib/defaults";
 import { showErrorToast } from "@/lib/toast";
 import {
   checkAppUpdate as ipcCheckAppUpdate,
+  importLocalGeodata as ipcImportLocalGeodata,
   installService as ipcInstallService,
   installAppUpdate as ipcInstallAppUpdate,
   isTauriRuntime,
@@ -115,6 +116,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
   },
   geodataStatus: null,
   geodataUpdating: false,
+  geodataImporting: false,
   coreUpdateStatus: null,
   coreUpdating: false,
   appUpdateStatus: null,
@@ -419,7 +421,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
   applyGeodataStatus: (status) => set({ geodataStatus: status }),
   refreshGeodata: async () => {
     if (!desktopActionAvailable(get)) return;
-    if (get().geodataUpdating) return;
+    if (get().geodataUpdating || get().geodataImporting) return;
     set({ geodataUpdating: true });
     try {
       const status = await ipcUpdateGeodata();
@@ -429,6 +431,26 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
       showErrorToast(get().pushToast, i18n.t("store.core.geodataUpdateFailed"), err);
     } finally {
       set({ geodataUpdating: false });
+    }
+  },
+  importLocalGeodataFile: async (sourcePath) => {
+    if (!isTauriRuntime()) return false;
+    if (get().geodataImporting || get().geodataUpdating) return false;
+    set({ geodataImporting: true });
+    try {
+      const result = await ipcImportLocalGeodata(sourcePath);
+      if (!result) return false;
+      set({ geodataStatus: result.status });
+      get().pushToast({
+        title: i18n.t("settings.geodata.actions.importSuccess", { name: result.fileName }),
+        variant: "success",
+      });
+      return true;
+    } catch (err) {
+      showErrorToast(get().pushToast, i18n.t("settings.geodata.actions.importFailed"), err);
+      return false;
+    } finally {
+      set({ geodataImporting: false });
     }
   },
   applyCoreUpdateStatus: (status) => set({ coreUpdateStatus: status }),

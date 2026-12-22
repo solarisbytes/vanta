@@ -15,6 +15,7 @@ import type {
   LanAddress,
   LeakCheckReport,
   LeakProtectionStatus,
+  LocalGeodataImportResult,
   NetworkDiagnosticsReport,
   PendingDeepLink,
   ProfileAlertEvent,
@@ -181,11 +182,10 @@ export async function updateGeodata(): Promise<GeodataStatus | null> {
 }
 
 export async function importLocalGeodata(
-  fileName: string,
   sourcePath: string
-): Promise<GeodataStatus | null> {
+): Promise<LocalGeodataImportResult | null> {
   if (!isTauriRuntime()) return null;
-  return invokeCmd<GeodataStatus>("import_local_geodata", { fileName, sourcePath });
+  return invokeCmd<LocalGeodataImportResult>("import_local_geodata", { sourcePath });
 }
 
 export async function getGlobalShortcutStatus(): Promise<GlobalShortcutActionStatus[]> {

@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { Check, Copy, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
+  Badge,
   Button,
+  DetailSwitchRow,
   DrawerSection,
   DrawerSections,
-  EmptyState,
+  FormField,
   Icon,
   InlineAlert,
   Num,
@@ -24,7 +26,14 @@ import { listLanAddresses } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
 import type { LanAddress } from "@/types/vanta";
 
-export function ProxyToolkitDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
+type CopyKey = "snippet" | "http" | "socks5";
+
+interface ProxyToolkitDrawerProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+export function ProxyToolkitDrawer({ open, onClose }: ProxyToolkitDrawerProps) {
   const { t } = useTranslation();
   const mixedPort = useAppStore((s) => s.mixedPort);
   const allowLan = useAppStore((s) => s.allowLan);
@@ -37,12 +46,24 @@ export function ProxyToolkitDrawer({ open, onClose }: { open: boolean; onClose: 
   const [selectedLanIp, setSelectedLanIp] = useState("");
   const [loadingLan, setLoadingLan] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<CopyKey | null>(null);
+  const refreshSeqRef = useRef(0);
+  const lanActiveRef = useRef(open && allowLan);
+
+  useEffect(() => {
+    lanActiveRef.current = open && allowLan;
+    if (!open || !allowLan) {
+      refreshSeqRef.current += 1;
+      setLoadingLan(false);
+    }
+  }, [open, allowLan]);
 
   const refreshLan = useCallback(async () => {
+    const seq = ++refreshSeqRef.current;
     setLoadingLan(true);
     try {
       const list = await listLanAddresses();
+      if (refreshSeqRef.current !== seq || !lanActiveRef.current) return;
       setLanAddresses(list);
       setSelectedLanIp((prev) =>
         prev && list.some((a) => a.ip === prev) ? prev : (list[0]?.ip ?? "")
@@ -53,9 +74,12 @@ export function ProxyToolkitDrawer({ open, onClose }: { open: boolean; onClose: 
         prev === "127.0.0.1" || list.some((a) => a.ip === prev) ? prev : "127.0.0.1"
       );
     } catch (err) {
+      if (refreshSeqRef.current !== seq || !lanActiveRef.current) return;
       showErrorToast(pushToast, t("toolkit.lan.loadFailed"), err);
     } finally {
-      setLoadingLan(false);
+      if (refreshSeqRef.current === seq) {
+        setLoadingLan(false);
+      }
     }
   }, [pushToast, t]);
 
@@ -71,10 +95,10 @@ export function ProxyToolkitDrawer({ open, onClose }: { open: boolean; onClose: 
   }, [allowLan, selectedHost]);
 
   useEffect(() => {
-    if (!copied) return;
-    const timer = window.setTimeout(() => setCopied(false), 1500);
+    if (!copiedKey) return;
+    const timer = window.setTimeout(() => setCopiedKey(null), 1500);
     return () => window.clearTimeout(timer);
-  }, [copied]);
+  }, [copiedKey]);
 
   const snippet = useMemo(
     () => buildProxyEnvSnippet(template, selectedHost, mixedPort),
@@ -104,21 +128,34 @@ export function ProxyToolkitDrawer({ open, onClose }: { open: boolean; onClose: 
     };
   }, [open, qrPayload]);
 
-  const handleCopySnippet = async () => {
+  const handleCopyText = async (text: string, key: CopyKey, successTitle: string) => {
     try {
-      await navigator.clipboard.writeText(snippet);
-      setCopied(true);
-      pushToast({ title: t("toolkit.copied"), variant: "success" });
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      pushToast({ title: successTitle, variant: "success" });
     } catch (err) {
       showErrorToast(pushToast, t("toolkit.copyFailed"), err);
     }
   };
+
+  const lanEndpoints: Array<{ key: Exclude<CopyKey, "snippet">; label: string; value: string }> =
+    selectedLanIp
+      ? [
+          { key: "http", label: "HTTP / Mixed", value: `${selectedLanIp}:${mixedPort}` },
+          { key: "socks5", label: "SOCKS5", value: `socks5://${selectedLanIp}:${mixedPort}` },
+        ]
+      : [];
 
   return (
     <RightDrawer
       open={open}
       onClose={onClose}
       title={t("toolkit.title")}
+      trailing={
+        <Badge mono variant="neutral">
+          :{mixedPort}
+        </Badge>
+      }
       closeLabel={t("toolkit.closeLabel")}
       className="max-w-md"
     >
@@ -126,131 +163,168 @@ export function ProxyToolkitDrawer({ open, onClose }: { open: boolean; onClose: 
         <DrawerSection
           title={t("toolkit.envSection.title")}
           description={t("toolkit.envSection.description")}
+          className="space-y-3"
         >
-          <div className="grid grid-cols-2 gap-2">
-            <Select
-              size="sm"
-              aria-label={t("toolkit.envSection.templateLabel")}
-              value={template}
-              onChange={(e) => setTemplate(e.target.value as ProxyShellTemplateId)}
-            >
-              {PROXY_SHELL_TEMPLATES.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {t(opt.labelKey)}
-                </option>
-              ))}
-            </Select>
-            <Select
-              size="sm"
-              mono
-              aria-label={t("toolkit.envSection.hostLabel")}
-              value={selectedHost}
-              onChange={(e) => setSelectedHost(e.target.value)}
-            >
-              <option value="127.0.0.1">127.0.0.1</option>
-              {allowLan &&
-                lanAddresses.map((addr) => (
-                  <option key={addr.ip} value={addr.ip}>
-                    {addr.ip} ({addr.interface})
+          <div className="grid grid-cols-2 gap-2.5">
+            <FormField label={t("toolkit.envSection.templateLabel")}>
+              <Select
+                size="sm"
+                aria-label={t("toolkit.envSection.templateLabel")}
+                value={template}
+                onChange={(e) => setTemplate(e.target.value as ProxyShellTemplateId)}
+              >
+                {PROXY_SHELL_TEMPLATES.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {t(opt.labelKey)}
                   </option>
                 ))}
-            </Select>
+              </Select>
+            </FormField>
+            <FormField label={t("toolkit.envSection.hostLabel")}>
+              <Select
+                size="sm"
+                mono
+                aria-label={t("toolkit.envSection.hostLabel")}
+                value={selectedHost}
+                onChange={(e) => setSelectedHost(e.target.value)}
+              >
+                <option value="127.0.0.1">127.0.0.1</option>
+                {allowLan &&
+                  lanAddresses.map((addr) => (
+                    <option key={addr.ip} value={addr.ip}>
+                      {addr.ip} ({addr.interface})
+                    </option>
+                  ))}
+              </Select>
+            </FormField>
           </div>
-          <Num
-            as="pre"
-            className="m-0 overflow-x-auto rounded-md border border-line bg-subtle/40 p-3 text-caption leading-relaxed break-all whitespace-pre-wrap text-fg select-text"
-          >
-            {snippet}
-          </Num>
-          <div>
-            <Button size="sm" variant="secondary" onClick={() => void handleCopySnippet()}>
-              <Icon icon={copied ? Check : Copy} />
-              {copied ? t("toolkit.copied") : t("toolkit.copy")}
-            </Button>
+
+          <div className="overflow-hidden rounded-lg border border-line bg-canvas">
+            <div className="px-3.5 py-3">
+              <Num
+                as="pre"
+                className="m-0 overflow-x-auto text-xs leading-relaxed break-words whitespace-pre-wrap text-fg select-text"
+              >
+                {snippet}
+              </Num>
+            </div>
+            <div className="flex items-center justify-between gap-2 border-t border-line bg-subtle/40 px-3 py-2">
+              <Num className="truncate text-caption text-fg-muted">
+                {selectedHost}:{mixedPort}
+              </Num>
+              <Button
+                size="xs"
+                variant="primary"
+                onClick={() => void handleCopyText(snippet, "snippet", t("toolkit.copied"))}
+              >
+                <Icon icon={copiedKey === "snippet" ? Check : Copy} size="xs" />
+                {copiedKey === "snippet" ? t("toolkit.copied") : t("toolkit.copy")}
+              </Button>
+            </div>
           </div>
         </DrawerSection>
 
-        <DrawerSection title={t("toolkit.lan.title")} description={t("toolkit.lan.description")}>
-          {!allowLan ? (
-            <EmptyState
-              className="border border-line rounded-md py-6"
-              action={
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onClick={() => void updateSettings({ allowLan: true })}
-                >
-                  {t("toolkit.lan.enable")}
-                </Button>
-              }
-            >
-              {t("toolkit.lan.disabledHint")}
-            </EmptyState>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <Select
-                  size="sm"
-                  mono
-                  aria-label={t("toolkit.lan.interfaceLabel")}
-                  value={selectedLanIp}
-                  onChange={(e) => setSelectedLanIp(e.target.value)}
-                  disabled={lanAddresses.length === 0}
-                >
-                  {lanAddresses.length === 0 ? (
-                    <option value="">{t("toolkit.lan.noAddresses")}</option>
-                  ) : (
-                    lanAddresses.map((addr) => (
-                      <option key={addr.ip} value={addr.ip}>
-                        {addr.interface} · {addr.ip}
-                      </option>
-                    ))
-                  )}
-                </Select>
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label={t("toolkit.lan.refreshAria")}
-                  disabled={loadingLan}
-                  onClick={() => void refreshLan()}
-                >
-                  <Icon icon={RefreshCw} className={loadingLan ? "animate-spin" : undefined} />
-                </Button>
-              </div>
+        <DrawerSection
+          title={t("toolkit.lan.title")}
+          description={t("toolkit.lan.description")}
+          className="space-y-3 border-t border-line pt-6"
+        >
+          <div className="overflow-hidden rounded-lg border border-line bg-subtle/20">
+            <DetailSwitchRow
+              title={t("settings.network.allowLan.title")}
+              description={!allowLan ? t("toolkit.lan.disabledHint") : undefined}
+              checked={allowLan}
+              onCheckedChange={(checked) => void updateSettings({ allowLan: checked })}
+            />
 
-              {selectedLanIp && (
-                <div className="space-y-3 rounded-md border border-line bg-subtle/30 p-3">
-                  <div className="space-y-1 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-fg-muted">HTTP / Mixed</span>
-                      <Num className="font-medium text-fg">
-                        {selectedLanIp}:{mixedPort}
-                      </Num>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-fg-muted">SOCKS5</span>
-                      <Num className="font-medium text-fg">
-                        socks5://{selectedLanIp}:{mixedPort}
-                      </Num>
-                    </div>
-                  </div>
-                  {qrDataUrl && (
-                    <div className="flex flex-col items-center gap-2 pt-1">
-                      <img
-                        src={qrDataUrl}
-                        alt={t("toolkit.lan.qrAlt", { payload: qrPayload })}
-                        width={168}
-                        height={168}
-                        className="rounded border border-line bg-white p-1"
-                      />
-                      <span className="text-caption text-fg-muted">{t("toolkit.lan.qrNote")}</span>
-                    </div>
-                  )}
+            {allowLan && (
+              <>
+                <div className="flex items-center gap-2 border-t border-line px-3 py-2.5">
+                  <Select
+                    size="sm"
+                    mono
+                    aria-label={t("toolkit.lan.interfaceLabel")}
+                    value={selectedLanIp}
+                    onChange={(e) => setSelectedLanIp(e.target.value)}
+                    disabled={lanAddresses.length === 0}
+                  >
+                    {lanAddresses.length === 0 ? (
+                      <option value="">{t("toolkit.lan.noAddresses")}</option>
+                    ) : (
+                      lanAddresses.map((addr) => (
+                        <option key={addr.ip} value={addr.ip}>
+                          {addr.interface} · {addr.ip}
+                        </option>
+                      ))
+                    )}
+                  </Select>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    aria-label={t("toolkit.lan.refreshAria")}
+                    disabled={loadingLan}
+                    onClick={() => void refreshLan()}
+                  >
+                    <Icon icon={RefreshCw} className={loadingLan ? "animate-spin" : undefined} />
+                  </Button>
                 </div>
-              )}
 
-              <InlineAlert variant="warning">{t("toolkit.lan.securityWarning")}</InlineAlert>
-            </div>
+                {selectedLanIp && (
+                  <>
+                    <div className="divide-y divide-line border-t border-line bg-canvas/50">
+                      {lanEndpoints.map((endpoint) => (
+                        <div
+                          key={endpoint.key}
+                          className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                        >
+                          <span className="shrink-0 text-fg-muted">{endpoint.label}</span>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <Num className="truncate font-medium text-fg select-text">
+                              {endpoint.value}
+                            </Num>
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={t("toolkit.lan.copyEndpointAria", {
+                                label: endpoint.label,
+                              })}
+                              onClick={() =>
+                                void handleCopyText(
+                                  endpoint.value,
+                                  endpoint.key,
+                                  t("toolkit.lan.endpointCopied")
+                                )
+                              }
+                            >
+                              <Icon icon={copiedKey === endpoint.key ? Check : Copy} size="xs" />
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {qrDataUrl && (
+                      <div className="flex flex-col items-center gap-2 border-t border-line px-3 py-4">
+                        <img
+                          src={qrDataUrl}
+                          alt={t("toolkit.lan.qrAlt", { payload: qrPayload })}
+                          width={168}
+                          height={168}
+                          className="rounded-lg border border-line bg-white p-2 shadow-xs"
+                        />
+                        <span className="text-caption text-fg-muted">
+                          {t("toolkit.lan.qrNote")}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+          </div>
+
+          {allowLan && (
+            <InlineAlert variant="warning">{t("toolkit.lan.securityWarning")}</InlineAlert>
           )}
         </DrawerSection>
       </DrawerSections>

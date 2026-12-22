@@ -191,6 +191,11 @@ export interface GeodataStatus {
   source: string;
 }
 
+export interface LocalGeodataImportResult {
+  fileName: string;
+  status: GeodataStatus;
+}
+
 export interface EffectiveDnsConfig {
   mode: "disabled" | "fake-ip" | "redir-host" | string;
   ipv6: boolean;

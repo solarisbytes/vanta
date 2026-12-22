@@ -9,7 +9,7 @@ use crate::core::models::{
     ProxyGroupView, ProxyNodeView, ProxyProviderSubscriptionInfoView, ProxyProviderSummaryView,
     RuleHitExtraView, RuleItemView, RuleProviderSummaryView, DEFAULT_DELAY_TEST_URL,
 };
-use crate::core::runtime_dns::RuntimeDnsConfig;
+use crate::core::runtime_dns::{ip_in_cidr, RuntimeDnsConfig};
 use crate::t;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -544,37 +544,6 @@ fn build_proxy_providers_view(raw: RawProxyProvidersResponse) -> Vec<ProxyProvid
             }
         })
         .collect()
-}
-
-fn ip_in_cidr(ip: IpAddr, cidr: &str) -> bool {
-    let Some((net_str, prefix_str)) = cidr.trim().split_once('/') else {
-        return false;
-    };
-    let (Ok(net), Ok(prefix)) = (
-        net_str.trim().parse::<IpAddr>(),
-        prefix_str.trim().parse::<u8>(),
-    ) else {
-        return false;
-    };
-    match (ip, net) {
-        (IpAddr::V4(ip_v4), IpAddr::V4(net_v4)) if prefix <= 32 => {
-            let mask = if prefix == 0 {
-                0u32
-            } else {
-                u32::MAX << (32 - prefix)
-            };
-            (u32::from(ip_v4) & mask) == (u32::from(net_v4) & mask)
-        }
-        (IpAddr::V6(ip_v6), IpAddr::V6(net_v6)) if prefix <= 128 => {
-            let mask = if prefix == 0 {
-                0u128
-            } else {
-                u128::MAX << (128 - prefix)
-            };
-            (u128::from(ip_v6) & mask) == (u128::from(net_v6) & mask)
-        }
-        _ => false,
-    }
 }
 
 fn is_valid_dns_record_type(record_type: &str) -> bool {

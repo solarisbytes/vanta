@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import {
   Badge,
   Button,
+  ConfirmDialog,
   Icon,
   Input,
   Num,
@@ -326,6 +327,7 @@ export function DnsProtectionSection() {
     formatNameserverLines(tunDnsNameservers)
   );
   const [yamlDrawerOpen, setYamlDrawerOpen] = useState(false);
+  const [confirmFlushOpen, setConfirmFlushOpen] = useState(false);
 
   const [report, setReport] = useState<LeakCheckReport | null>(null);
   const [reportFingerprint, setReportFingerprint] = useState<string | null>(null);
@@ -450,6 +452,7 @@ export function DnsProtectionSection() {
     runFlushFakeIp(async () => {
       try {
         await flushMihomoFakeipCache();
+        setConfirmFlushOpen(false);
         pushToast({
           title: t("settings.dnsProtection.ops.flushFakeIp.done"),
           variant: "success",
@@ -711,12 +714,13 @@ export function DnsProtectionSection() {
 
         <SettingsRow title={t("settings.dnsProtection.ops.flushFakeIp.title")}>
           <Button
-            variant="secondary"
+            variant="danger"
+            aria-label={t("settings.dnsProtection.ops.flushFakeIp.title")}
             disabled={!coreRunning || flushing}
-            onClick={() => void handleFlushFakeIp()}
+            onClick={() => setConfirmFlushOpen(true)}
           >
             {flushing ? <Icon icon={Loader2} className="animate-spin" /> : null}
-            {t("settings.dnsProtection.ops.flushFakeIp.button")}
+            {t("settings.common.clear")}
           </Button>
         </SettingsRow>
 
@@ -886,6 +890,19 @@ export function DnsProtectionSection() {
           {config?.dnsYaml ?? ""}
         </Num>
       </RightDrawer>
+
+      <ConfirmDialog
+        open={confirmFlushOpen}
+        title={t("settings.dnsProtection.ops.flushFakeIp.confirmTitle")}
+        description={t("settings.dnsProtection.ops.flushFakeIp.confirmDescription")}
+        confirmText={t("settings.dnsProtection.ops.flushFakeIp.confirm")}
+        cancelText={t("settings.common.cancel")}
+        loading={flushing}
+        onCancel={() => {
+          if (!flushing) setConfirmFlushOpen(false);
+        }}
+        onConfirm={handleFlushFakeIp}
+      />
     </>
   );
 }

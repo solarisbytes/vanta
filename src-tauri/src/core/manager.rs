@@ -5,8 +5,8 @@ use crate::core::geodata;
 use crate::core::logging::{level_for_mihomo_line, LogPolicy, LogStore};
 use crate::core::models::{
     AppSettings, AppUpdateProgress, AppUpdateStatus, CompositionSourceMode, CoreUpdateStatus,
-    Diagnostic, GeodataStatus, LegacyOverrideConfigV1, OverrideFileV2, ProfileComposition,
-    RuntimeStatus, UiState,
+    Diagnostic, GeodataStatus, LegacyOverrideConfigV1, LocalGeodataImportResult, OverrideFileV2,
+    ProfileComposition, RuntimeStatus, UiState,
 };
 use crate::core::paths::{discover_mihomo_binary, AppPaths};
 use crate::core::policy;
@@ -1152,58 +1152,62 @@ impl CoreManager {
             .await
     }
 
+    async fn prepare_and_validate_local_geodata(
+        &self,
+        source_path: &Path,
+    ) -> Result<geodata::PreparedLocalGeodata, String> {
+        let dest_dir = self.paths.root.clone();
+        let source_owned = source_path.to_path_buf();
+        let prepared = tokio::task::spawn_blocking(move || {
+            geodata::prepare_local_geodata(&dest_dir, &source_owned)
+        })
+        .await
+        .map_err(|e| t!("geodata.writeFileFailed", name = "geodata", e = e))??;
+
+        let yaml = self.synthesize_active_config().await?;
+        // Always make the candidate reference the imported database, otherwise
+        // an unreferenced corrupt ASN/Geo file can pass `mihomo -t` untouched.
+        let validation_yaml = geodata::yaml_with_forced_geodata_reference_probe(
+            &yaml,
+            prepared.file_name,
+            prepared.geosite_probe_code.as_deref(),
+        )?;
+        if !self
+            .validate_candidate_yaml_in_dir(prepared.validation_dir(), &validation_yaml)
+            .await?
+        {
+            return Err(t!("core.manager.coreValidationUnavailable"));
+        }
+        Ok(prepared)
+    }
+
     /// Import a local Geo database file with `.prev` backup and automatic rollback
     /// if validation or hot reload fails.
     pub async fn import_local_geodata(
         &self,
         app: &AppHandle,
-        file_name: &str,
         source_path: &Path,
-    ) -> Result<GeodataStatus, String> {
+    ) -> Result<LocalGeodataImportResult, String> {
         let _guard = self.geodata_lock.lock().await;
+        let prepared = self.prepare_and_validate_local_geodata(source_path).await?;
+        let file_name = prepared.file_name;
+
         let was_running = self.status().await.core_running;
-        let swap = geodata::stage_local_geodata(&self.paths.root, file_name, source_path)?;
-        let yaml = match self.synthesize_active_config().await {
-            Ok(yaml) => yaml,
-            Err(err) => {
-                return Err(match swap.rollback() {
-                    Ok(()) => err,
-                    Err(rollback_err) => format!("{err}; {rollback_err}"),
-                });
-            }
-        };
-        // Always make the candidate reference the imported database, otherwise
-        // an unreferenced corrupt ASN/Geo file can pass `mihomo -t` untouched.
-        let validation_yaml = match geodata::yaml_with_forced_geodata_reference(&yaml, file_name) {
-            Ok(value) => value,
-            Err(err) => {
-                return Err(match swap.rollback() {
-                    Ok(()) => err,
-                    Err(rollback_err) => format!("{err}; {rollback_err}"),
-                });
-            }
-        };
-        match self.validate_candidate_yaml(&validation_yaml).await {
-            Ok(true) => {}
-            Ok(false) => {
-                let err = t!("core.manager.coreValidationUnavailable");
-                return Err(match swap.rollback() {
-                    Ok(()) => err,
-                    Err(rollback_err) => format!("{err}; {rollback_err}"),
-                });
-            }
-            Err(err) => {
-                return Err(match swap.rollback() {
-                    Ok(()) => err,
-                    Err(rollback_err) => format!("{err}; {rollback_err}"),
-                });
-            }
-        }
+        let swap = tokio::task::spawn_blocking(move || prepared.install())
+            .await
+            .map_err(|e| t!("geodata.replaceFileFailed", name = file_name, e = e))??;
+
         if was_running {
             if let Err(err) = self.reload_or_start(app).await {
                 let mut message = t!("core.manager.reloadFailedAfterUpdate", err = err);
-                if let Err(rollback_err) = swap.rollback() {
-                    message.push_str(&format!("; {rollback_err}"));
+                let rollback_res = tokio::task::spawn_blocking(move || swap.rollback())
+                    .await
+                    .map_err(|e| t!("geodata.replaceFileFailed", name = file_name, e = e));
+                match rollback_res {
+                    Ok(Ok(())) => {}
+                    Ok(Err(rollback_err)) | Err(rollback_err) => {
+                        message.push_str(&format!("; {rollback_err}"));
+                    }
                 }
                 // The failed reload fallback may have stopped the previously healthy
                 // core. Restore the old database on disk, rebuild runtime.yaml from it,
@@ -1213,16 +1217,22 @@ impl CoreManager {
                 {
                     message.push_str(&format!("; {recover_err}"));
                 }
+                let status = self.geodata_status().await;
+                let _ = app.emit("geodata-updated", &status);
                 return Err(message);
             }
         }
-        let commit_result = swap.commit();
+        let commit_result = tokio::task::spawn_blocking(move || swap.commit())
+            .await
+            .map_err(|e| t!("geodata.replaceFileFailed", name = file_name, e = e))
+            .and_then(|res| res);
         let status = self.geodata_status().await;
         let _ = app.emit("geodata-updated", &status);
-        match commit_result {
-            Ok(()) => Ok(status),
-            Err(err) => Err(err),
-        }
+        commit_result?;
+        Ok(LocalGeodataImportResult {
+            file_name: file_name.to_string(),
+            status,
+        })
     }
 
     async fn recover_after_geodata_rollback(
@@ -1296,6 +1306,8 @@ impl CoreManager {
                 if let Err(recover_err) = self.recover_after_geodata_rollback(app, true).await {
                     message.push_str(&format!("; {recover_err}"));
                 }
+                let rolled_back = self.geodata_status().await;
+                let _ = app.emit("geodata-updated", &rolled_back);
                 return Err(message);
             }
         }
@@ -1753,12 +1765,30 @@ impl CoreManager {
         write_error: &str,
         validation_error: &str,
     ) -> Result<ValidationOutcome, String> {
+        self.write_and_validate_synthesized_in_dir(
+            &self.paths.root,
+            synthesized,
+            temp_path,
+            write_error,
+            validation_error,
+        )
+        .await
+    }
+
+    async fn write_and_validate_synthesized_in_dir(
+        &self,
+        home_dir: &Path,
+        synthesized: &str,
+        temp_path: &Path,
+        write_error: &str,
+        validation_error: &str,
+    ) -> Result<ValidationOutcome, String> {
         // Geo databases are never bundled and are only downloaded after the proxy is
         // connected. When a profile references GEOIP/GEOSITE/IP-ASN while the databases
         // are still absent, strip only the entries backed by missing databases for a
         // bootstrap config so Mihomo can start and connect, then download via the local
         // proxy and hot-reload. Missing ASN keeps working GEOIP/GEOSITE rules intact.
-        let missing = geodata::missing_geodata(&self.paths.root, synthesized);
+        let missing = geodata::missing_geodata(home_dir, synthesized);
         let needs_geodata_bootstrap = !missing.is_empty();
         let config_to_write: std::borrow::Cow<'_, str> = if needs_geodata_bootstrap {
             std::borrow::Cow::Owned(geodata::strip_missing_geodata_references(
@@ -1784,7 +1814,7 @@ impl CoreManager {
         command
             .arg("-t")
             .arg("-d")
-            .arg(&self.paths.root)
+            .arg(home_dir)
             .arg("-f")
             .arg(temp_path);
         // Mihomo's config validation is a short-lived, mostly serial workload.
@@ -1868,12 +1898,22 @@ impl CoreManager {
     /// Validate a standalone candidate YAML string via `mihomo -t` without
     /// mutating `runtime.yaml` or live state.
     pub async fn validate_candidate_yaml(&self, yaml: &str) -> Result<bool, String> {
-        let temp_path = self.paths.root.join(format!(
+        self.validate_candidate_yaml_in_dir(&self.paths.root, yaml)
+            .await
+    }
+
+    pub async fn validate_candidate_yaml_in_dir(
+        &self,
+        home_dir: &Path,
+        yaml: &str,
+    ) -> Result<bool, String> {
+        let temp_path = home_dir.join(format!(
             "candidate.{}.validate.yaml",
             uuid::Uuid::new_v4().simple()
         ));
         let result = self
-            .write_and_validate_synthesized(
+            .write_and_validate_synthesized_in_dir(
+                home_dir,
                 yaml,
                 &temp_path,
                 &t!("core.manager.writeCandidateConfigFailed"),
@@ -1937,6 +1977,39 @@ impl CoreManager {
         result
     }
 
+    pub async fn remote_fetch_context(
+        &self,
+        mode: crate::core::models::ProfileFetchMode,
+    ) -> profile_store::RemoteFetchContext {
+        let status = self.status().await;
+        let fake_ip_dns = if status.core_running {
+            let runtime_dns = tokio::fs::read_to_string(&self.paths.runtime_yaml)
+                .await
+                .map(|yaml| crate::core::runtime_dns::RuntimeDnsConfig::parse(&yaml))
+                .unwrap_or_default();
+            if runtime_dns.enhanced_mode.as_deref() == Some("fake-ip") {
+                let settings = self.settings.lock().await;
+                Some(profile_store::FakeIpDnsContext {
+                    controller_base: format!("http://127.0.0.1:{}", settings.controller_port),
+                    controller_secret: settings.controller_secret.clone(),
+                    fake_ip_range: runtime_dns.fake_ip_range,
+                    fake_ip_range6: runtime_dns.fake_ip_range6,
+                    ipv6: runtime_dns.ipv6,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        profile_store::RemoteFetchContext {
+            mode,
+            core_running: status.core_running,
+            mixed_port: status.mixed_port,
+            fake_ip_dns,
+        }
+    }
+
     /// Refresh a remote profile and validate it against `active_composition` when present.
     /// Rolls back both YAML and profile metadata and notifies the frontend if validation fails.
     ///
@@ -1961,17 +2034,9 @@ impl CoreManager {
             .url
             .clone()
             .ok_or_else(|| t!("core.profile.localProfileNoRemoteUpdate"))?;
-        let status = self.status().await;
-        let (body, userinfo) = profile_store::fetch_remote_profile_legacy(
-            &url,
-            &profile.headers,
-            profile_store::RemoteFetchContext {
-                mode: profile.fetch_mode,
-                core_running: status.core_running,
-                mixed_port: status.mixed_port,
-            },
-        )
-        .await?;
+        let fetch_ctx = self.remote_fetch_context(profile.fetch_mode).await;
+        let (body, userinfo) =
+            profile_store::fetch_remote_profile_legacy(&url, &profile.headers, fetch_ctx).await?;
 
         // Serialize with settings/composition transactions without holding the
         // settings-apply lock during network fetch.
@@ -3451,6 +3516,70 @@ mod service_core_tests {
             last_error.contains("authorization cancelled"),
             "{last_error}"
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    fn minimal_geosite_bytes() -> Vec<u8> {
+        let domain = b"\x08\x03\x12\x0bexample.com";
+        let mut entry = vec![0x0a, 6];
+        entry.extend_from_slice(b"openai");
+        entry.push(0x12);
+        entry.push(domain.len() as u8);
+        entry.extend_from_slice(domain);
+        let mut out = vec![0x0a, entry.len() as u8];
+        out.extend_from_slice(&entry);
+        out
+    }
+
+    #[tokio::test]
+    async fn prepare_and_validate_local_geodata_fails_closed_without_touching_live_file() {
+        let root = temp_root("geodata-validate-closed");
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let core = CoreManager::new(paths);
+        *core.binary_path.lock().await = None;
+
+        let live_file = root.join(geodata::GEOSITE_FILE);
+        fs::write(&live_file, b"healthy-live-geosite").unwrap();
+        let src = root.join("candidate.dat");
+        fs::write(&src, minimal_geosite_bytes()).unwrap();
+
+        let err = core
+            .prepare_and_validate_local_geodata(&src)
+            .await
+            .unwrap_err();
+        assert_eq!(err, t!("core.manager.coreValidationUnavailable"));
+        assert_eq!(fs::read(&live_file).unwrap(), b"healthy-live-geosite");
+
+        let failing_bin = root.join("failing-mihomo");
+        fs::write(
+            &failing_bin,
+            "#!/bin/sh\necho \"bad geosite\" >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&failing_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        *core.binary_path.lock().await = Some(failing_bin);
+
+        let err = core
+            .prepare_and_validate_local_geodata(&src)
+            .await
+            .unwrap_err();
+        assert!(err.contains("bad geosite"), "{err}");
+        assert_eq!(fs::read(&live_file).unwrap(), b"healthy-live-geosite");
+
+        let passing_bin = root.join("passing-mihomo");
+        fs::write(&passing_bin, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&passing_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        *core.binary_path.lock().await = Some(passing_bin);
+
+        let prepared = core.prepare_and_validate_local_geodata(&src).await.unwrap();
+        assert_eq!(prepared.file_name, geodata::GEOSITE_FILE);
+        assert_eq!(prepared.geosite_probe_code.as_deref(), Some("openai"));
+        assert_eq!(fs::read(&live_file).unwrap(), b"healthy-live-geosite");
+        let swap = prepared.install().unwrap();
+        assert_eq!(fs::read(&live_file).unwrap(), minimal_geosite_bytes());
+        swap.rollback().unwrap();
+        assert_eq!(fs::read(&live_file).unwrap(), b"healthy-live-geosite");
+
         let _ = fs::remove_dir_all(root);
     }
 }
