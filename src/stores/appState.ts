@@ -57,9 +57,14 @@ export interface UiSliceState {
   theme: ThemeMode;
   language: LanguagePreference;
   hydrated: boolean;
+  /** True only after a successful overrides load (or an authoritative external update). */
+  overridesHydrated: boolean;
+  overridesLoadError: string | null;
   toasts: ToastItem[];
 
   hydrateFromBackend: () => Promise<void>;
+  /** Re-fetch overrides after a failed hydration; keeps editing blocked until it succeeds. */
+  retryHydrateOverrides: () => Promise<void>;
   setActivePage: (page: PageId) => void;
   openSettingsSection: (section: SettingsSectionId) => void;
   clearSettingsSectionFocus: () => void;
@@ -174,6 +179,8 @@ export interface TelemetrySliceState {
   totalDownload: number;
   nodes: Record<string, ProxyNode>;
   groups: ProxyGroup[];
+  /** Controller's live GLOBAL selector (kept out of `groups`), for global-mode routing. */
+  globalGroup: ProxyGroup | null;
   proxyProviders: ProxyProviderSummary[];
   connections: ConnectionItem[];
   rules: RuleItem[];

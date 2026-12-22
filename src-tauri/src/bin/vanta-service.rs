@@ -23,10 +23,10 @@ mod unix_daemon {
     use std::os::unix::io::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, Stdio};
+    use std::process::{Child, Command, ExitStatus, Stdio};
     use std::sync::{Arc, Mutex};
     use std::thread::JoinHandle;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use vanta_lib::logging::{LogPolicy, RotatingFile, DEFAULT_LOG_RETENTION_DAYS};
     use vanta_lib::t;
     use vanta_lib::GEODATA_FILES;
@@ -42,7 +42,7 @@ mod unix_daemon {
     #[cfg(target_os = "macos")]
     const LOG_PATH: &str = "/Library/Application Support/Vanta/mihomo.log";
     #[cfg(target_os = "macos")]
-    const ROOT_CONFIG_PATH: &str = "/Library/Application Support/Vanta/runtime.yaml";
+    const ROOT_CONFIG_PATH: &str = "/Library/Application Support/Vanta/data/runtime.yaml";
     #[cfg(target_os = "macos")]
     const ROOT_DATA_DIR: &str = "/Library/Application Support/Vanta/data";
     #[cfg(target_os = "macos")]
@@ -59,7 +59,7 @@ mod unix_daemon {
     #[cfg(target_os = "linux")]
     const LOG_PATH: &str = "/var/lib/vanta/mihomo.log";
     #[cfg(target_os = "linux")]
-    const ROOT_CONFIG_PATH: &str = "/var/lib/vanta/runtime.yaml";
+    const ROOT_CONFIG_PATH: &str = "/var/lib/vanta/data/runtime.yaml";
     #[cfg(target_os = "linux")]
     const ROOT_DATA_DIR: &str = "/var/lib/vanta/data";
     #[cfg(target_os = "linux")]
@@ -76,7 +76,7 @@ mod unix_daemon {
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
     const LOG_PATH: &str = "/var/lib/vanta/mihomo.log";
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-    const ROOT_CONFIG_PATH: &str = "/var/lib/vanta/runtime.yaml";
+    const ROOT_CONFIG_PATH: &str = "/var/lib/vanta/data/runtime.yaml";
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
     const ROOT_DATA_DIR: &str = "/var/lib/vanta/data";
     #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
@@ -85,7 +85,9 @@ mod unix_daemon {
     const MAX_GEODATA_BYTES: u64 = 128 * 1024 * 1024;
     const MAX_CONCURRENT_CONNECTIONS: usize = 8;
     const CONNECTION_QUEUE: usize = 32;
-    const SERVICE_VERSION: &str = "0.5.3";
+    const SERVICE_VERSION: &str = "0.5.4";
+    const STARTUP_READINESS_WINDOW: Duration = Duration::from_millis(1500);
+    const STARTUP_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
     #[derive(Debug, Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -108,6 +110,10 @@ mod unix_daemon {
         Ping,
         Status,
         Stop,
+        Reload {
+            #[serde(rename = "configPath")]
+            config_path: String,
+        },
         Start {
             #[serde(rename = "binPath")]
             bin_path: String,
@@ -261,9 +267,11 @@ mod unix_daemon {
             let _ = fs::write(PID_PATH, pid.to_string());
             let _ = fs::set_permissions(PID_PATH, fs::Permissions::from_mode(0o600));
 
-            // Brief check to catch immediate startup crash
-            std::thread::sleep(Duration::from_millis(160));
-            if let Ok(Some(status)) = child.try_wait() {
+            // Wait for the full startup readiness window. A child that exits at
+            // any point in the window (not only the first 160ms) is a failure.
+            if let Err(status) =
+                wait_for_startup(&mut child, STARTUP_READINESS_WINDOW, STARTUP_POLL_INTERVAL)
+            {
                 let _ = fs::remove_file(PID_PATH);
                 for handle in log_threads {
                     let _ = handle.join();
@@ -380,6 +388,33 @@ mod unix_daemon {
         }
     }
 
+    /// Wait up to `window` for a freshly spawned child to prove it stays alive.
+    /// Returns `Err(exit_status)` if the child exits at any point during that
+    /// window, otherwise `Ok(())` when the window elapses with it still running.
+    fn wait_for_startup(
+        child: &mut Child,
+        window: Duration,
+        poll_interval: Duration,
+    ) -> Result<(), ExitStatus> {
+        let deadline = Instant::now() + window;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Err(status),
+                Ok(None) => {}
+                Err(_) => {}
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let sleep_for = poll_interval.min(remaining);
+            if !sleep_for.is_zero() {
+                std::thread::sleep(sleep_for);
+            }
+        }
+    }
+
     fn signal_pid(pid: u32, signal: &str) {
         let _ = Command::new("/bin/kill")
             .args([signal, &pid.to_string()])
@@ -437,6 +472,27 @@ mod unix_daemon {
         Vec::new()
     }
 
+    /// Poll until every PID has exited or `grace` elapses, returning the PIDs
+    /// still alive so the caller can escalate to SIGKILL only for those.
+    fn wait_for_orphan_exit<F: Fn(u32) -> bool>(
+        pids: &[u32],
+        grace: Duration,
+        is_alive: F,
+    ) -> Vec<u32> {
+        let deadline = Instant::now() + grace;
+        loop {
+            let alive: Vec<u32> = pids.iter().copied().filter(|pid| is_alive(*pid)).collect();
+            if alive.is_empty() || Instant::now() >= deadline {
+                return alive;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let sleep_for = Duration::from_millis(25).min(remaining);
+            if !sleep_for.is_zero() {
+                std::thread::sleep(sleep_for);
+            }
+        }
+    }
+
     fn kill_orphan_cores() {
         let pids = list_orphan_core_pids();
         if pids.is_empty() {
@@ -445,11 +501,9 @@ mod unix_daemon {
         for pid in &pids {
             signal_pid(*pid, "-TERM");
         }
-        std::thread::sleep(Duration::from_millis(300));
-        for pid in &pids {
-            if pid_is_installed_core(*pid) {
-                signal_pid(*pid, "-KILL");
-            }
+        let remaining = wait_for_orphan_exit(&pids, Duration::from_secs(3), pid_is_installed_core);
+        for pid in remaining {
+            signal_pid(pid, "-KILL");
         }
     }
 
@@ -644,23 +698,64 @@ mod unix_daemon {
         Ok(bytes)
     }
 
+    /// Create (or re-assert) the root-owned 0700 Mihomo home directory used for
+    /// both the sanitized runtime config and the copied geodata. Mihomo runs with
+    /// `-d ROOT_DATA_DIR`, so the config must live inside it for `/configs` hot
+    /// reload to accept the path.
+    fn ensure_root_data_dir() -> Result<PathBuf, String> {
+        let data_dir = PathBuf::from(ROOT_DATA_DIR);
+        fs::create_dir_all(&data_dir).map_err(|e| {
+            t!(
+                "service.daemon.createServiceDataDirFailed",
+                ROOT_DATA_DIR = ROOT_DATA_DIR,
+                e = e
+            )
+        })?;
+        fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700))
+            .map_err(|e| t!("service.daemon.setServiceDataDirPermissionsFailed", e = e))?;
+        Ok(data_dir)
+    }
+
     /// Read the user-written runtime config, strip every privileged/profile-controlled
-    /// key, and write a root-owned copy that Mihomo actually loads. This closes the
-    /// TOCTOU window on the user-writable app data file and keeps the root process
-    /// from honoring profile-supplied privileged settings.
+    /// key, and write a root-owned copy inside the root `-d` home (`ROOT_DATA_DIR`)
+    /// that Mihomo actually loads. This closes the TOCTOU window on the user-writable
+    /// app data file and keeps the root process from honoring profile-supplied
+    /// privileged settings. Keeping it in `ROOT_DATA_DIR` also lets the controller
+    /// accept it as a hot-reload config path.
     fn prepare_root_config(config_path: &Path) -> Result<PathBuf, String> {
         let raw_bytes = read_bounded_no_follow(config_path, MAX_CONFIG_BYTES)
             .map_err(|e| t!("service.daemon.readRuntimeConfigFailed", e = e))?;
         let contents =
             String::from_utf8(raw_bytes).map_err(|_| t!("service.daemon.runtimeConfigNotUtf8"))?;
         let sanitized = vanta_lib::sanitize_runtime_yaml(&contents)?;
+        let data_dir = ensure_root_data_dir()?;
         write_root_owned_reader(
-            Path::new(INSTALL_DIR),
+            &data_dir,
             "runtime.yaml",
             sanitized.as_bytes(),
             MAX_CONFIG_BYTES,
         )?;
         Ok(PathBuf::from(ROOT_CONFIG_PATH))
+    }
+
+    /// Validate a client-supplied config path against the policy: it must
+    /// canonicalize to exactly `policy.config_path`. Shared by Start and Reload.
+    fn validate_config_path(policy: &ServicePolicy, config_path: &str) -> Result<PathBuf, String> {
+        let config = canonical(config_path)?;
+        let expected_config = canonical(&policy.config_path)?;
+        if config != expected_config {
+            return Err(t!(
+                "service.daemon.configFileOutsideAllowed",
+                arg0 = config.display()
+            ));
+        }
+        if !config.is_file() {
+            return Err(t!(
+                "service.daemon.configFileNotFound",
+                arg0 = config.display()
+            ));
+        }
+        Ok(config)
     }
 
     fn validate_start_paths(
@@ -712,20 +807,7 @@ mod unix_daemon {
             ));
         }
 
-        let config = canonical(config_path)?;
-        let expected_config = canonical(&policy.config_path)?;
-        if config != expected_config {
-            return Err(t!(
-                "service.daemon.configFileOutsideAllowed",
-                arg0 = config.display()
-            ));
-        }
-        if !config.is_file() {
-            return Err(t!(
-                "service.daemon.configFileNotFound",
-                arg0 = config.display()
-            ));
-        }
+        let config = validate_config_path(policy, config_path)?;
 
         Ok((bin, config_directory, config))
     }
@@ -733,16 +815,7 @@ mod unix_daemon {
     /// Copy user-provided Geo databases into a root-owned data dir so the root
     /// Mihomo process never reads files from the user-writable app data directory.
     fn prepare_root_data_dir(source_dir: &Path) -> Result<PathBuf, String> {
-        let data_dir = PathBuf::from(ROOT_DATA_DIR);
-        fs::create_dir_all(&data_dir).map_err(|e| {
-            t!(
-                "service.daemon.createServiceDataDirFailed",
-                ROOT_DATA_DIR = ROOT_DATA_DIR,
-                e = e
-            )
-        })?;
-        fs::set_permissions(&data_dir, fs::Permissions::from_mode(0o700))
-            .map_err(|e| t!("service.daemon.setServiceDataDirPermissionsFailed", e = e))?;
+        let data_dir = ensure_root_data_dir()?;
         for name in GEODATA_FILES {
             let source = source_dir.join(name);
             let (file, metadata) = match open_regular_no_follow(&source) {
@@ -833,6 +906,28 @@ mod unix_daemon {
                             let mut core = state.lock().unwrap_or_else(|err| err.into_inner());
                             core.stop();
                             Response::success(false, None)
+                        }
+                        Ok(Request::Reload { config_path }) => {
+                            // Refresh the root config/geodata in place; the client is
+                            // responsible for calling the controller's `/configs`
+                            // endpoint with the in-home path afterwards. No core
+                            // restart happens here.
+                            let reload_result = (|| -> Result<(), String> {
+                                let config = validate_config_path(policy, &config_path)?;
+                                let config_dir = canonical(&policy.config_dir)?;
+                                prepare_root_data_dir(&config_dir)?;
+                                prepare_root_config(&config)?;
+                                Ok(())
+                            })();
+                            match reload_result {
+                                Ok(()) => {
+                                    let mut core =
+                                        state.lock().unwrap_or_else(|err| err.into_inner());
+                                    let (running, pid) = core.is_running();
+                                    Response::success(running, pid)
+                                }
+                                Err(err) => Response::failure(err),
+                            }
                         }
                         Ok(Request::Start {
                             bin_path,
@@ -988,6 +1083,14 @@ mod unix_daemon {
             )
             .unwrap();
             assert!(matches!(start, Request::Start { .. }));
+            let reload: Request = serde_json::from_str(
+                r#"{"cmd":"reload","configPath":"/tmp/runtime.yaml","language":"en-US"}"#,
+            )
+            .unwrap();
+            match reload {
+                Request::Reload { config_path } => assert_eq!(config_path, "/tmp/runtime.yaml"),
+                other => panic!("unexpected request: {other:?}"),
+            }
 
             let en =
                 serde_json::from_str::<serde_json::Value>(r#"{"cmd":"ping","language":"en-US"}"#)
@@ -998,6 +1101,113 @@ mod unix_daemon {
                 language_from_request(&missing),
                 vanta_lib::i18n::Language::ZhCn
             );
+        }
+
+        #[test]
+        fn root_config_path_is_inside_the_root_data_dir() {
+            let root_config = Path::new(ROOT_CONFIG_PATH);
+            assert_eq!(root_config.parent(), Some(Path::new(ROOT_DATA_DIR)));
+            assert_eq!(
+                root_config.file_name().and_then(|name| name.to_str()),
+                Some("runtime.yaml")
+            );
+            assert_eq!(ROOT_CONFIG_PATH, format!("{ROOT_DATA_DIR}/runtime.yaml"));
+        }
+
+        #[test]
+        fn sanitized_root_config_strips_privileged_keys() {
+            let raw = "\
+port: 9999
+mixed-port: 7897
+external-controller: 127.0.0.1:9097
+secret: test-secret
+external-controller-cors:
+  allow-origins:
+    - http://vanta.invalid
+  allow-private-network: false
+dns:
+  listen: 0.0.0.0:53
+";
+            let sanitized = vanta_lib::sanitize_runtime_yaml(raw).unwrap();
+            let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(&sanitized).unwrap();
+            assert!(value.get("port").is_none());
+            assert!(value["dns"].get("listen").is_none());
+            assert_eq!(
+                value.get("mixed-port").and_then(|port| port.as_u64()),
+                Some(7897)
+            );
+        }
+
+        #[test]
+        fn reload_accepts_only_the_policy_config_path() {
+            let root = temp_dir("reload-root");
+            let data = temp_dir("reload-data");
+            let policy = policy_for(&root, &data);
+            let config = data.join("runtime.yaml");
+            assert_eq!(
+                validate_config_path(&policy, &config.to_string_lossy()).unwrap(),
+                fs::canonicalize(&config).unwrap()
+            );
+
+            let other = data.join("other.yaml");
+            fs::write(&other, "mixed-port: 7897\n").unwrap();
+            let err = validate_config_path(&policy, &other.to_string_lossy()).unwrap_err();
+            assert!(err.contains("配置文件不在允许范围内"), "{err}");
+            let _ = fs::remove_dir_all(root);
+            let _ = fs::remove_dir_all(data);
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn startup_wait_detects_exit_after_the_old_fixed_window() {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "sleep 0.3; exit 1"])
+                .spawn()
+                .unwrap();
+            let status = wait_for_startup(
+                &mut child,
+                Duration::from_millis(1500),
+                Duration::from_millis(20),
+            )
+            .expect_err("a child exiting at 300ms must fail the readiness window");
+            assert_eq!(status.code(), Some(1));
+            let _ = child.wait();
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn startup_wait_accepts_a_long_lived_child() {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", "sleep 5"])
+                .spawn()
+                .unwrap();
+            let started = Instant::now();
+            assert!(wait_for_startup(
+                &mut child,
+                Duration::from_millis(200),
+                Duration::from_millis(20)
+            )
+            .is_ok());
+            assert!(started.elapsed() < Duration::from_secs(2));
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+
+        #[test]
+        fn orphan_wait_polls_until_exit_and_reports_only_survivors() {
+            let calls = std::cell::Cell::new(0);
+            let alive = wait_for_orphan_exit(&[101], Duration::from_millis(200), |_| {
+                calls.set(calls.get() + 1);
+                calls.get() < 3
+            });
+            assert!(alive.is_empty());
+            assert_eq!(calls.get(), 3);
+
+            let started = Instant::now();
+            let alive =
+                wait_for_orphan_exit(&[202, 303], Duration::from_millis(60), |pid| pid == 303);
+            assert_eq!(alive, vec![303]);
+            assert!(started.elapsed() >= Duration::from_millis(30));
         }
 
         #[test]

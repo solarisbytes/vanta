@@ -26,9 +26,12 @@ import {
   CLASH_YAML_SECTION_RE,
   NODE_URI_RE,
   REMOTE_URL_RE,
+  exceedsFrontendImportLimit,
   looksLikeBase64NodeList,
 } from "@/lib/importPreview";
 import {
+  importProfileLocal,
+  importProfileUrl,
   importNodesAsProfile,
   inspectImportFile,
   inspectImportInput,
@@ -77,6 +80,8 @@ async function decodeQrImage(file: File): Promise<string | null> {
 }
 
 type AddSourceTab = "remote" | "local";
+
+const MAX_QR_IMAGE_BYTES = 16 * 1024 * 1024;
 
 const BROWSER_NODE_LIST_FALLBACK_YAML = `# Imported node list (browser preview)
 mode: rule
@@ -160,46 +165,56 @@ export function AddProfileModal({
   const [localName, setLocalName] = useState("");
   const [localYaml, setLocalYaml] = useState(DEFAULT_LOCAL_YAML);
   const [nodeListInput, setNodeListInput] = useState("");
-  const [nodeImportToken, setNodeImportToken] = useState<string | null>(null);
+  const [importToken, setImportToken] = useState<string | null>(null);
   const [nodeListName, setNodeListName] = useState("");
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [fromDeepLink, setFromDeepLink] = useState(false);
   const { pending: submitting, run } = useAsyncAction();
   const [formError, setFormError] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  // Only the newest inspect request may touch the form, and only while open.
+  const inspectSeqRef = useRef(0);
+  const openRef = useRef(open);
+  openRef.current = open;
+
+  const isInspectCurrent = (seq: number) => seq === inspectSeqRef.current && openRef.current;
 
   const clearNodeListSource = () => {
     setNodeListInput("");
-    setNodeImportToken(null);
   };
 
   const applyImportPreview = (result: ImportPreview, deepLink: boolean, rawFallback?: string) => {
     setFromDeepLink(deepLink);
     if (result.kind === "invalid") {
       setPreview(null);
+      setImportToken(null);
       clearNodeListSource();
       setFormError(result.error ?? t("profiles.errors.fetchFailed"));
       return;
     }
     setPreview(result);
     setFormError(result.error ?? null);
-    if (result.kind === "remoteUrl" && result.remoteUrl) {
+    if (result.kind === "remoteUrl") {
       clearNodeListSource();
       setTab("remote");
-      setRemoteUrl(result.remoteUrl);
+      setRemoteUrl(result.remoteUrl ?? "");
+      setImportToken(result.importToken ?? null);
       if (result.suggestedName) {
         setRemoteName((prev) => prev.trim() || result.suggestedName || "");
       }
-    } else if (result.kind === "clashYaml" && result.yamlContent) {
+    } else if (result.kind === "clashYaml") {
       clearNodeListSource();
       setTab("local");
-      setLocalYaml(result.yamlContent);
+      // Production previews are redacted: the validated content stays behind the
+      // opaque token, so the editor only shows raw YAML when the backend sent it.
+      setLocalYaml(result.yamlContent ?? "");
+      setImportToken(result.importToken ?? null);
       if (result.suggestedName) {
         setLocalName((prev) => prev.trim() || result.suggestedName || "");
       }
     } else if (result.kind === "nodeList") {
       const token = result.importToken ?? null;
-      setNodeImportToken(token);
+      setImportToken(token);
       // Tauri keeps raw node credentials in Rust behind the one-shot token.
       // Only the plain-browser demo fallback needs the raw text locally.
       const browserFallback = !token && !isTauriRuntime() ? (rawFallback ?? "") : "";
@@ -210,6 +225,7 @@ export function AddProfileModal({
 
   const resetNodeListFields = () => {
     clearNodeListSource();
+    setImportToken(null);
     setNodeListName("");
   };
 
@@ -222,6 +238,8 @@ export function AddProfileModal({
   };
 
   useEffect(() => {
+    // Any open/close transition invalidates in-flight inspections.
+    inspectSeqRef.current += 1;
     if (!open) return;
     setFormError(null);
     if (initialDeepLink) {
@@ -266,7 +284,15 @@ export function AddProfileModal({
 
   const handlePasteInspect = (event: ClipboardEvent<HTMLDivElement>) => {
     if (isPartialLocalYamlEdit(event.target)) return;
-    const pasted = event.clipboardData.getData("text")?.trim();
+    const raw = event.clipboardData.getData("text") ?? "";
+    if (!raw) return;
+    if (exceedsFrontendImportLimit(raw)) {
+      // Reject before any regex/whitespace-strip/base64 work on huge payloads.
+      event.preventDefault();
+      setFormError(t("profiles.errors.fileTooLarge"));
+      return;
+    }
+    const pasted = raw.trim();
     if (!pasted) return;
     const deepLink = CLASH_LINK_RE.test(pasted);
     const remoteLike = deepLink || REMOTE_URL_RE.test(pasted);
@@ -279,49 +305,69 @@ export function AddProfileModal({
     // field happened to have focus.
     event.preventDefault();
     setFormError(null);
+    const seq = ++inspectSeqRef.current;
     void inspectImportInput(pasted)
       .then((result) => {
-        if (result) applyImportPreview(result, deepLink, pasted);
+        if (!isInspectCurrent(seq) || !result) return;
+        applyImportPreview(result, deepLink, pasted);
       })
       .catch(() => {
-        setFormError(t("profiles.errors.fetchFailed"));
+        if (isInspectCurrent(seq)) setFormError(t("profiles.errors.fetchFailed"));
       });
   };
 
   const handleImportFileClick = async () => {
     if (!isTauriRuntime()) return;
     setFormError(null);
+    const seq = ++inspectSeqRef.current;
     try {
       const selected = await openDialog({
         multiple: false,
         filters: [{ name: "Profile", extensions: ["yaml", "yml", "txt"] }],
       });
       if (!selected || typeof selected !== "string") return;
+      if (!isInspectCurrent(seq)) return;
       const result = await inspectImportFile(selected);
-      if (result) applyImportPreview(result, false);
+      if (!isInspectCurrent(seq) || !result) return;
+      applyImportPreview(result, false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : String(err));
+      if (isInspectCurrent(seq)) {
+        setFormError(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
   const handleQrFileSelected = async (file: File | undefined) => {
     if (!file) return;
     setFormError(null);
+    if (file.size > MAX_QR_IMAGE_BYTES) {
+      setFormError(t("profiles.errors.fileTooLarge"));
+      return;
+    }
+    const seq = ++inspectSeqRef.current;
     try {
       const decoded = await decodeQrImage(file);
+      if (!isInspectCurrent(seq)) return;
       if (!decoded) {
         setFormError(t("profiles.add.qrNotFound"));
         return;
       }
+      if (exceedsFrontendImportLimit(decoded)) {
+        setFormError(t("profiles.errors.fileTooLarge"));
+        return;
+      }
       const result = await inspectImportInput(decoded);
-      if (result) applyImportPreview(result, CLASH_LINK_RE.test(decoded), decoded);
+      if (!isInspectCurrent(seq) || !result) return;
+      applyImportPreview(result, CLASH_LINK_RE.test(decoded), decoded);
     } catch {
-      setFormError(t("profiles.add.qrDecodeFailed"));
+      if (isInspectCurrent(seq)) setFormError(t("profiles.add.qrDecodeFailed"));
     }
   };
 
   const isNodeListMode =
-    preview?.kind === "nodeList" && (Boolean(nodeImportToken) || nodeListInput.trim().length > 0);
+    preview?.kind === "nodeList" && (Boolean(importToken) || nodeListInput.trim().length > 0);
+  const remoteToken = preview?.kind === "remoteUrl" ? importToken : null;
+  const localToken = preview?.kind === "clashYaml" ? importToken : null;
 
   const handleSubmit = () => {
     setFormError(null);
@@ -347,7 +393,7 @@ export function AddProfileModal({
             const imported = await importNodesAsProfile(
               displayName,
               undefined,
-              nodeImportToken ?? undefined
+              importToken ?? undefined
             );
             if (!imported) {
               setFormError(t("store.profiles.createFailed"));
@@ -368,46 +414,84 @@ export function AddProfileModal({
 
     if (tab === "remote") {
       const trimmedUrl = remoteUrl.trim();
-      if (!trimmedUrl) return;
+      if (!trimmedUrl && !remoteToken) return;
       void run(async () => {
         const displayName =
           remoteName.trim() || extractHostname(trimmedUrl) || t("profiles.defaults.remoteName");
-        const result = await addProfile(
-          displayName,
-          trimmedUrl,
-          undefined,
-          mergeUserAgentHeader(remoteHeaders, remoteUserAgent),
-          remoteFetchMode
-        );
-        if (result.ok) {
-          setRemoteUrl("");
-          setRemoteName("");
-          setRemoteUserAgent("");
-          setRemoteFetchMode("auto");
-          setRemoteHeaders("");
-          setPreview(null);
-          setFromDeepLink(false);
-          onClose();
-        } else {
-          setFormError(result.error || t("profiles.errors.fetchFailed"));
+        try {
+          if (remoteToken) {
+            // Token-validated preview: the raw URL never reached the frontend.
+            const imported = await importProfileUrl(
+              "",
+              displayName,
+              mergeUserAgentHeader(remoteHeaders, remoteUserAgent),
+              remoteFetchMode,
+              remoteToken
+            );
+            if (!imported) {
+              setFormError(t("store.profiles.createFailed"));
+              return;
+            }
+            await reloadProfiles();
+          } else {
+            const result = await addProfile(
+              displayName,
+              trimmedUrl,
+              undefined,
+              mergeUserAgentHeader(remoteHeaders, remoteUserAgent),
+              remoteFetchMode
+            );
+            if (!result.ok) {
+              setFormError(result.error || t("profiles.errors.fetchFailed"));
+              return;
+            }
+          }
+        } catch (err) {
+          setFormError(err instanceof Error ? err.message : String(err));
+          return;
         }
+        setRemoteUrl("");
+        setRemoteName("");
+        setRemoteUserAgent("");
+        setRemoteFetchMode("auto");
+        setRemoteHeaders("");
+        setImportToken(null);
+        setPreview(null);
+        setFromDeepLink(false);
+        onClose();
       });
       return;
     }
 
-    if (!localYaml.trim()) return;
+    if (!localYaml.trim() && !localToken) return;
     void run(async () => {
       const name = localName.trim() || t("profiles.defaults.localName", { number: localCount + 1 });
-      const result = await addProfile(name, undefined, localYaml);
-      if (result.ok) {
-        setLocalName("");
-        setLocalYaml(DEFAULT_LOCAL_YAML);
-        setPreview(null);
-        setFromDeepLink(false);
-        onClose();
-      } else {
-        setFormError(result.error || t("profiles.errors.yamlInvalid"));
+      try {
+        if (localToken) {
+          // Token-validated preview: the raw YAML never reached the frontend.
+          const imported = await importProfileLocal(name, "", localToken);
+          if (!imported) {
+            setFormError(t("store.profiles.createFailed"));
+            return;
+          }
+          await reloadProfiles();
+        } else {
+          const result = await addProfile(name, undefined, localYaml);
+          if (!result.ok) {
+            setFormError(result.error || t("profiles.errors.yamlInvalid"));
+            return;
+          }
+        }
+      } catch (err) {
+        setFormError(err instanceof Error ? err.message : String(err));
+        return;
       }
+      setLocalName("");
+      setLocalYaml(DEFAULT_LOCAL_YAML);
+      setImportToken(null);
+      setPreview(null);
+      setFromDeepLink(false);
+      onClose();
     });
   };
 
@@ -432,7 +516,8 @@ export function AddProfileModal({
       : t("profiles.add.fetching");
   let submitDisabled = submitting;
   if (!submitDisabled && !isNodeListMode) {
-    submitDisabled = tab === "remote" ? !remoteUrl.trim() : !localYaml.trim();
+    submitDisabled =
+      tab === "remote" ? !remoteUrl.trim() && !remoteToken : !localYaml.trim() && !localToken;
   }
 
   return (
@@ -454,8 +539,11 @@ export function AddProfileModal({
           ]}
           onChange={(next) => {
             if (submitting) return;
+            inspectSeqRef.current += 1;
             setTab(next);
             resetNodeListFields();
+            setPreview(null);
+            setFromDeepLink(false);
             setFormError(null);
           }}
         />
@@ -545,6 +633,11 @@ export function AddProfileModal({
                 onUrlChange={(value) => {
                   setRemoteUrl(value);
                   if (fromDeepLink) setFromDeepLink(false);
+                  // Editing the source invalidates a token-validated preview.
+                  if (remoteToken) {
+                    setImportToken(null);
+                    setPreview(null);
+                  }
                 }}
                 onNameChange={setRemoteName}
                 onUserAgentChange={setRemoteUserAgent}
@@ -565,7 +658,14 @@ export function AddProfileModal({
                 localCount={localCount}
                 disabled={submitting}
                 onNameChange={setLocalName}
-                onYamlChange={setLocalYaml}
+                onYamlChange={(value) => {
+                  setLocalYaml(value);
+                  // Editing the YAML invalidates a token-validated preview.
+                  if (localToken) {
+                    setImportToken(null);
+                    setPreview(null);
+                  }
+                }}
                 onError={setFormError}
               />
             </div>

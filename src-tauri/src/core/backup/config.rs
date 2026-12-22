@@ -635,11 +635,92 @@ pub fn load_config(paths: &AppPaths) -> BackupConfig {
     config
 }
 
+fn has_removed_or_changed_secret(
+    previous: Option<&BackupConfig>,
+    persisted: &BackupConfig,
+) -> bool {
+    let Some(previous) = previous else {
+        return false;
+    };
+    previous.channels.iter().any(|old| {
+        if old.secret.is_empty() {
+            return false;
+        }
+        match persisted
+            .channels
+            .iter()
+            .find(|channel| channel.id == old.id)
+        {
+            Some(current) => current.secret != old.secret,
+            None => true,
+        }
+    })
+}
+
+enum PassphraseCommitError {
+    KeyringRead(String),
+    KeyringWrite(String),
+    Save(String),
+    SaveAndRollback { save: String, rollback: String },
+}
+
+/// Persist a changed E2EE passphrase by writing the new keyring value, then the
+/// `backup.json` flag. If the file save fails, restore the previous keyring
+/// value (including deleting it when none existed) so the keyring never points
+/// at a passphrase the persisted configuration does not advertise.
+fn save_with_keyring_passphrase<Read, Write, Save>(
+    account: &str,
+    new_passphrase: &str,
+    read_secret: Read,
+    mut write_secret: Write,
+    save_file: Save,
+) -> Result<(), PassphraseCommitError>
+where
+    Read: FnOnce(&str) -> Result<Option<String>, String>,
+    Write: FnMut(&str, &str) -> Result<(), String>,
+    Save: FnOnce() -> Result<(), String>,
+{
+    let previous = read_secret(account).map_err(PassphraseCommitError::KeyringRead)?;
+    write_secret(account, new_passphrase).map_err(PassphraseCommitError::KeyringWrite)?;
+    match save_file() {
+        Ok(()) => Ok(()),
+        Err(save_err) => match write_secret(account, previous.as_deref().unwrap_or("")) {
+            Ok(()) => Err(PassphraseCommitError::Save(save_err)),
+            Err(rollback_err) => Err(PassphraseCommitError::SaveAndRollback {
+                save: save_err,
+                rollback: rollback_err,
+            }),
+        },
+    }
+}
+
+fn passphrase_commit_error_message(err: PassphraseCommitError) -> String {
+    match err {
+        PassphraseCommitError::KeyringRead(e) | PassphraseCommitError::KeyringWrite(e) => {
+            t!("backup.config.savePassphraseKeyringFailed", e = e)
+        }
+        PassphraseCommitError::Save(e) => e,
+        PassphraseCommitError::SaveAndRollback { save, rollback } => t!(
+            "backup.config.savePassphraseKeyringFailed",
+            e = format!("{rollback} ({save})")
+        ),
+    }
+}
+
 pub fn save_config(paths: &AppPaths, config: &mut BackupConfig) -> Result<(), String> {
+    // Captured before saving: `JsonFile::save` rotates the previous primary into
+    // `.bak`, so removals/changes must be detected against the pre-save state.
+    let previous_persisted = fs::read_to_string(&paths.backup_file)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<BackupConfig>(&raw).ok());
     let mut persisted = config.clone();
+    let mut refresh_backup = false;
     for channel in &mut persisted.channels {
         if channel.secret_from_keyring {
             // Lazily loaded keyring secret: never write it back to the fallback file.
+            if !channel.secret.is_empty() {
+                refresh_backup = true;
+            }
             channel.secret.clear();
             continue;
         }
@@ -654,42 +735,57 @@ pub fn save_config(paths: &AppPaths, config: &mut BackupConfig) -> Result<(), St
                     channel.secret.clear();
                     channel.secret_dirty = false;
                     channel.secret_from_keyring = true;
+                    refresh_backup = true;
                 }
                 Err(err) => {
                     eprintln!(
                         "[vanta] failed to store backup secret in keyring, falling back to 0600 file: {err}"
                     );
+                    // Keep the secret in the 0600 file as a fallback, but retain
+                    // `secret_dirty` so a transient keyring failure is retried on
+                    // the next save instead of permanently downgrading the channel.
                     channel.has_keyring_secret = false;
-                    channel.secret_dirty = false;
+                    channel.secret_dirty = true;
+                    channel.secret_from_keyring = false;
+                    refresh_backup = true;
                 }
             },
             None => {
+                if !channel.secret.is_empty() {
+                    refresh_backup = true;
+                }
                 channel.secret.clear();
                 channel.secret_dirty = false;
+                channel.secret_from_keyring = false;
             }
         }
     }
-    if persisted.passphrase_dirty && !persisted.encryption_passphrase.is_empty() {
-        if keyring_enabled() {
-            write_keyring_secret(E2EE_PASSPHRASE_ACCOUNT, &persisted.encryption_passphrase)
-                .map_err(|e| t!("backup.config.savePassphraseKeyringFailed", e = e))?;
-            persisted.has_encryption_passphrase = true;
-            persisted.passphrase_dirty = false;
-            persisted.passphrase_from_keyring = true;
-        } else {
+    let file = JsonFile::secret(&paths.backup_file);
+    if persisted.passphrase_dirty
+        && !persisted.encryption_passphrase.is_empty()
+        && keyring_enabled()
+    {
+        save_with_keyring_passphrase(
+            E2EE_PASSPHRASE_ACCOUNT,
+            &persisted.encryption_passphrase,
+            read_keyring_secret,
+            write_keyring_secret,
+            || file.save(&persisted),
+        )
+        .map_err(passphrase_commit_error_message)?;
+        persisted.has_encryption_passphrase = true;
+        persisted.passphrase_dirty = false;
+        persisted.passphrase_from_keyring = true;
+    } else {
+        if persisted.passphrase_dirty && !persisted.encryption_passphrase.is_empty() {
             persisted.has_encryption_passphrase = true;
             persisted.passphrase_dirty = false;
         }
+        file.save(&persisted)?;
     }
-    let file = JsonFile::secret(&paths.backup_file);
-    file.save(&persisted)?;
-    if persisted
-        .channels
-        .iter()
-        .all(|channel| channel.secret.is_empty())
-    {
+    if refresh_backup || has_removed_or_changed_secret(previous_persisted.as_ref(), &persisted) {
         // The save rotated the previous primary into `.bak`, which may still hold
-        // a plaintext fallback secret. Replace it with the secretless copy.
+        // a migrated/removed plaintext secret. Mirror the freshly saved primary.
         file.refresh_backup();
     }
     for (live, stored) in config.channels.iter_mut().zip(persisted.channels.iter()) {
@@ -1749,6 +1845,245 @@ mod tests {
         .unwrap();
         assert!(is_channel_configured(&config.channels[0]));
         assert!(config.auto_backup);
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn fallback_keyring_failure_retains_dirty_and_refreshes_backup() {
+        let paths = temp_paths("fallback-dirty");
+        let mut config = BackupConfig {
+            channels: vec![channel("chan1", webdav_backend(), "old-secret")],
+            ..BackupConfig::default()
+        };
+        config.channels[0].secret_dirty = true;
+        save_config(&paths, &mut config).unwrap();
+
+        config.channels[0].secret = "new-secret".to_string();
+        config.channels[0].secret_dirty = true;
+        save_config(&paths, &mut config).unwrap();
+
+        let primary = fs::read_to_string(&paths.backup_file).unwrap();
+        let backup = fs::read_to_string(paths.root.join("backup.json.bak")).unwrap();
+        assert!(primary.contains("new-secret"));
+        // The rotation copied the old secret into `.bak`; fallback saving must refresh it.
+        assert!(backup.contains("new-secret"));
+        assert!(!backup.contains("old-secret"));
+        assert!(config.channels[0].secret_dirty);
+        assert!(!config.channels[0].has_keyring_secret);
+        assert!(!config.channels[0].secret_from_keyring);
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn clearing_one_fallback_secret_refreshes_backup_residue() {
+        let paths = temp_paths("residue");
+        let mut config = BackupConfig {
+            channels: vec![
+                channel("chan1", webdav_backend(), "secret-one"),
+                channel("chan2", webdav_backend(), "secret-two"),
+            ],
+            ..BackupConfig::default()
+        };
+        for channel in &mut config.channels {
+            channel.secret_dirty = true;
+        }
+        save_config(&paths, &mut config).unwrap();
+
+        config.channels[0].clear_secret_state();
+        save_config(&paths, &mut config).unwrap();
+        let primary = fs::read_to_string(&paths.backup_file).unwrap();
+        let backup = fs::read_to_string(paths.root.join("backup.json.bak")).unwrap();
+        assert!(!primary.contains("secret-one"));
+        assert!(primary.contains("secret-two"));
+        assert!(
+            !backup.contains("secret-one"),
+            "cleared channel secret must not survive in .bak: {backup}"
+        );
+        assert!(backup.contains("secret-two"));
+        let _ = fs::remove_dir_all(&paths.root);
+    }
+
+    #[test]
+    fn secret_state_change_detects_removal_replacement_and_deletion() {
+        let previous = BackupConfig {
+            channels: vec![
+                channel("a", webdav_backend(), "secret-a"),
+                channel("b", webdav_backend(), "secret-b"),
+            ],
+            ..BackupConfig::default()
+        };
+        let unchanged = previous.clone();
+        assert!(!has_removed_or_changed_secret(Some(&previous), &unchanged));
+
+        let mut cleared = previous.clone();
+        cleared.channels[0].secret.clear();
+        assert!(has_removed_or_changed_secret(Some(&previous), &cleared));
+
+        let mut replaced = previous.clone();
+        replaced.channels[1].secret = "rotated".to_string();
+        assert!(has_removed_or_changed_secret(Some(&previous), &replaced));
+
+        let mut deleted = previous.clone();
+        deleted.channels.retain(|channel| channel.id != "b");
+        assert!(has_removed_or_changed_secret(Some(&previous), &deleted));
+
+        let no_secrets = BackupConfig {
+            channels: vec![channel("a", webdav_backend(), "")],
+            ..BackupConfig::default()
+        };
+        assert!(!has_removed_or_changed_secret(None, &no_secrets));
+        assert!(!has_removed_or_changed_secret(
+            Some(&no_secrets),
+            &no_secrets
+        ));
+    }
+
+    #[test]
+    fn passphrase_commit_restores_previous_keyring_value_when_file_save_fails() {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        let keyring = RefCell::new(HashMap::from([(
+            "account".to_string(),
+            "old-pass".to_string(),
+        )]));
+        let result: Result<(), PassphraseCommitError> = save_with_keyring_passphrase(
+            "account",
+            "new-pass",
+            |account| Ok(keyring.borrow().get(account).cloned()),
+            |account, value| {
+                let mut entries = keyring.borrow_mut();
+                if value.is_empty() {
+                    entries.remove(account);
+                } else {
+                    entries.insert(account.to_string(), value.to_string());
+                }
+                Ok(())
+            },
+            || Err("disk full".to_string()),
+        );
+        assert!(matches!(result, Err(PassphraseCommitError::Save(err)) if err == "disk full"));
+        assert_eq!(
+            keyring.borrow().get("account").map(String::as_str),
+            Some("old-pass")
+        );
+
+        // Restoring succeeds when there was no previous keyring entry by deleting the new one.
+        let keyring: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+        let result: Result<(), PassphraseCommitError> = save_with_keyring_passphrase(
+            "account",
+            "new-pass",
+            |account| Ok(keyring.borrow().get(account).cloned()),
+            |account, value| {
+                let mut entries = keyring.borrow_mut();
+                if value.is_empty() {
+                    entries.remove(account);
+                } else {
+                    entries.insert(account.to_string(), value.to_string());
+                }
+                Ok(())
+            },
+            || Err("disk full".to_string()),
+        );
+        assert!(matches!(result, Err(PassphraseCommitError::Save(err)) if err == "disk full"));
+        assert!(keyring.borrow().is_empty());
+    }
+
+    #[test]
+    fn passphrase_commit_succeeds_and_surfaces_rollback_failure() {
+        use std::cell::RefCell;
+        use std::collections::HashMap;
+        let keyring = RefCell::new(HashMap::from([(
+            "account".to_string(),
+            "old-pass".to_string(),
+        )]));
+        let result: Result<(), PassphraseCommitError> = save_with_keyring_passphrase(
+            "account",
+            "new-pass",
+            |account| Ok(keyring.borrow().get(account).cloned()),
+            |account, value| {
+                let mut entries = keyring.borrow_mut();
+                if value.is_empty() {
+                    entries.remove(account);
+                } else {
+                    entries.insert(account.to_string(), value.to_string());
+                }
+                Ok(())
+            },
+            || Ok(()),
+        );
+        assert!(result.is_ok());
+        assert_eq!(
+            keyring.borrow().get("account").map(String::as_str),
+            Some("new-pass")
+        );
+
+        // Rollback failure retains both the original save error and the keyring error.
+        let mut writes = 0;
+        let result: Result<(), PassphraseCommitError> = save_with_keyring_passphrase(
+            "account",
+            "new-pass",
+            |_| Ok(Some("old-pass".to_string())),
+            |_, _| {
+                writes += 1;
+                if writes == 1 {
+                    Ok(())
+                } else {
+                    Err("keyring locked".to_string())
+                }
+            },
+            || Err("disk full".to_string()),
+        );
+        match result {
+            Err(PassphraseCommitError::SaveAndRollback { save, rollback }) => {
+                assert_eq!(save, "disk full");
+                assert_eq!(rollback, "keyring locked");
+                let message =
+                    passphrase_commit_error_message(PassphraseCommitError::SaveAndRollback {
+                        save,
+                        rollback,
+                    });
+                assert!(message.contains("disk full"));
+                assert!(message.contains("keyring locked"));
+            }
+            _ => panic!("expected SaveAndRollback"),
+        }
+
+        // Read/write errors before file persistence do not call the file save.
+        let mut saved = false;
+        let read_failed: Result<(), PassphraseCommitError> = save_with_keyring_passphrase(
+            "account",
+            "new-pass",
+            |_| Err("read denied".to_string()),
+            |_, _| Ok(()),
+            || {
+                saved = true;
+                Ok(())
+            },
+        );
+        assert!(matches!(
+            read_failed,
+            Err(PassphraseCommitError::KeyringRead(_))
+        ));
+        assert!(!saved);
+    }
+
+    #[test]
+    fn keyring_disabled_passphrase_save_sets_flag_without_persisting_secret() {
+        let paths = temp_paths("passphrase-flag");
+        let mut config = BackupConfig {
+            encryption_enabled: true,
+            encryption_passphrase: Zeroizing::new("correct-horse-battery".to_string()),
+            has_encryption_passphrase: true,
+            passphrase_dirty: true,
+            ..BackupConfig::default()
+        };
+        save_config(&paths, &mut config).unwrap();
+        let raw = fs::read_to_string(&paths.backup_file).unwrap();
+        assert!(!raw.contains("correct-horse-battery"));
+        let persisted: BackupConfig = serde_json::from_str(&raw).unwrap();
+        assert!(persisted.has_encryption_passphrase);
+        assert!(config.has_encryption_passphrase);
+        assert!(!config.passphrase_dirty);
         let _ = fs::remove_dir_all(&paths.root);
     }
 }

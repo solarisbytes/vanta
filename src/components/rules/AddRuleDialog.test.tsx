@@ -393,4 +393,20 @@ describe("AddRuleDialog", () => {
     await user.click(pathed);
     expect((screen.getByLabelText("匹配内容") as HTMLInputElement).value).toBe("/usr/bin/pathed");
   });
+
+  it("shows a load error instead of an empty app list when listing running apps fails", async () => {
+    const { useAppStore } = await import("@/stores/useAppStore");
+    useAppStore.setState({ findProcessMode: "strict" });
+    listRunningApps.mockRejectedValueOnce(new Error("list failed"));
+
+    render(
+      <Harness
+        onAdd={vi.fn()}
+        initialValues={{ type: "PROCESS-NAME", payload: "", target: "PROXY" }}
+      />
+    );
+
+    expect(await screen.findByText("list failed")).toBeTruthy();
+    expect(screen.queryByText("暂无包含进程信息的活跃连接")).toBeNull();
+  });
 });

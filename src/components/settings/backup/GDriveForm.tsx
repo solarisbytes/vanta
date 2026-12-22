@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Button, FormField, Icon, InlineAlert, Input, TextButton } from "@/components/ui";
 import { signInGoogleDrive } from "@/services/tauri";
 import type { BackupBackendConfig } from "@/types/vanta";
+import { GDRIVE_CREDENTIAL_TOKEN_PREFIX } from "./backupViewModel";
 
 type GDriveBackend = Extract<BackupBackendConfig, { kind: "gdrive" }>;
 
@@ -70,11 +71,9 @@ export function GDriveForm({
         trimmedClientSecret || undefined
       );
       if (!result) return;
-      const credential: { refreshToken: string; clientSecret?: string } = {
-        refreshToken: result.refreshToken,
-      };
-      if (trimmedClientSecret) credential.clientSecret = trimmedClientSecret;
-      onSecretChange(JSON.stringify(credential));
+      // The refresh token and client secret stay in Rust memory; only an
+      // opaque, short-lived handle is kept in the form's secret state.
+      onSecretChange(`${GDRIVE_CREDENTIAL_TOKEN_PREFIX}${result.credentialToken}`);
       onChange({
         ...backend,
         clientId: trimmedClientId,

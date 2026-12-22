@@ -24,6 +24,36 @@ const FOLDER_MARKER_KEY: &str = "vantaBackup";
 const MAX_LIST_PAGES: usize = 50;
 const MULTIPART_LIMIT: usize = 5 * 1024 * 1024;
 const DETAIL_MAX_CHARS: usize = 200;
+const MAX_ERROR_BODY_BYTES: usize = 256 * 1024;
+const MAX_JSON_BODY_BYTES: usize = 1024 * 1024;
+
+async fn read_body_limited(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    crate::core::read_response_bytes_limited(
+        response,
+        max_bytes,
+        || t!("backup.s3.responseTooLarge", label = "Google Drive"),
+        |e| t!("backup.gdrive.connectFailed", e = e),
+    )
+    .await
+}
+
+async fn read_json_limited<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<T, String> {
+    let bytes = read_body_limited(response, max_bytes).await?;
+    serde_json::from_slice(&bytes).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))
+}
+
+async fn read_error_body_limited(response: reqwest::Response) -> String {
+    match read_body_limited(response, MAX_ERROR_BODY_BYTES).await {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => String::new(),
+    }
+}
 
 #[derive(Debug)]
 struct GDriveEndpoints {
@@ -246,12 +276,21 @@ impl GDriveStore {
             .await
             .map_err(|e| t!("backup.gdrive.connectFailed", e = e))?;
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
+        let body = read_body_limited(
+            response,
+            if status.is_success() {
+                MAX_JSON_BODY_BYTES
+            } else {
+                MAX_ERROR_BODY_BYTES
+            },
+        )
+        .await?;
         if !status.is_success() {
+            let body = String::from_utf8_lossy(&body);
             return Err(token_error_message(&body, status));
         }
-        let payload: TokenResponse =
-            serde_json::from_str(&body).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
+        let payload: TokenResponse = serde_json::from_slice(&body)
+            .map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
         let access_token = payload
             .access_token
             .filter(|value| !value.is_empty())
@@ -344,12 +383,7 @@ impl GDriveStore {
         if !response.status().is_success() {
             return Err(response_error(response, &action).await);
         }
-        let body = response
-            .text()
-            .await
-            .map_err(|e| t!("backup.gdrive.connectFailed", e = e))?;
-        let created: FileResource =
-            serde_json::from_str(&body).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
+        let created: FileResource = read_json_limited(response, MAX_JSON_BODY_BYTES).await?;
         if created.id.is_empty() {
             return Err(t!("backup.gdrive.missingFolderId"));
         }
@@ -377,12 +411,7 @@ impl GDriveStore {
             let action = t!("backup.gdrive.resolvingFolder");
             return Err(response_error(response, &action).await);
         }
-        let body = response
-            .text()
-            .await
-            .map_err(|e| t!("backup.gdrive.connectFailed", e = e))?;
-        let folder: FileResource =
-            serde_json::from_str(&body).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
+        let folder: FileResource = read_json_limited(response, MAX_JSON_BODY_BYTES).await?;
         if folder
             .mime_type
             .as_deref()
@@ -409,12 +438,7 @@ impl GDriveStore {
             if !response.status().is_success() {
                 return Err(response_error(response, &action).await);
             }
-            let body = response
-                .text()
-                .await
-                .map_err(|e| t!("backup.gdrive.connectFailed", e = e))?;
-            let page: FileListResponse = serde_json::from_str(&body)
-                .map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
+            let page: FileListResponse = read_json_limited(response, MAX_JSON_BODY_BYTES).await?;
             files.extend(page.files);
             match page.next_page_token {
                 Some(token) if !token.is_empty() => page_token = Some(token),
@@ -808,7 +832,7 @@ fn drive_error_message(body: &str) -> String {
 
 async fn response_error(response: reqwest::Response, action: &str) -> String {
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
+    let body = read_error_body_limited(response).await;
     let detail = drive_error_message(&body);
     let lower = body.to_ascii_lowercase();
     match status {
@@ -898,6 +922,70 @@ mod tests {
     use std::sync::{Arc, Mutex as StdMutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
+
+    async fn fake_response(body: Vec<u8>, with_content_length: bool) -> reqwest::Response {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request).await;
+            if with_content_length {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            } else {
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                for chunk in body.chunks(32) {
+                    let _ = stream
+                        .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                        .await;
+                    let _ = stream.write_all(chunk).await;
+                    let _ = stream.write_all(b"\r\n").await;
+                }
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+            }
+        });
+        reqwest::Client::new()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bounds_gdrive_metadata_and_error_bodies() {
+        for with_content_length in [true, false] {
+            let response = fake_response(vec![b'x'; 256], with_content_length).await;
+            assert!(read_body_limited(response, 64).await.is_err());
+
+            let response = fake_response(vec![b'x'; 256], with_content_length).await;
+            assert!(read_json_limited::<serde_json::Value>(response, 64)
+                .await
+                .is_err());
+
+            let response =
+                fake_response(vec![b'x'; MAX_ERROR_BODY_BYTES + 1], with_content_length).await;
+            assert!(read_error_body_limited(response).await.is_empty());
+        }
+
+        let response = fake_response(br#"{"ok":true}"#.to_vec(), true).await;
+        let value: serde_json::Value = read_json_limited(response, 64).await.unwrap();
+        assert_eq!(value["ok"], true);
+
+        let response = fake_response(vec![b'x'; MAX_ERROR_BODY_BYTES + 1], false).await;
+        let err = response_error(response, "test").await;
+        assert!(err.len() < 1024);
+    }
 
     #[derive(Default)]
     struct FakeDriveState {

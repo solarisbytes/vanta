@@ -34,6 +34,12 @@ const EMPTY_ADD_PROFILE_MODAL: UiSliceState["addProfileModal"] = {
   initialImportPreview: null,
 };
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+let overridesRetrySeq = 0;
+
 export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set, get) => {
   const persistUiState = (patch: UiStatePatch) => {
     const { theme, language, sidebarCollapsed, activePage } = get();
@@ -50,12 +56,23 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
     theme: INITIAL_UI_STATE.theme,
     language: INITIAL_UI_STATE.language,
     hydrated: false,
+    overridesHydrated: false,
+    overridesLoadError: null,
     toasts: [],
 
     hydrateFromBackend: async () => {
       if (!isTauriRuntime()) {
         const appUpdate = await ipcGetAppUpdateStatus();
-        set({ appUpdateStatus: appUpdate, hydrated: true });
+        // The plain-browser Vite dev demo has no backend to load from; treat the
+        // empty overrides as ready only in DEV. A production web bundle cannot
+        // reach the desktop backend, so keep policy editing blocked and say why.
+        const demoBrowser = import.meta.env.DEV;
+        set({
+          appUpdateStatus: appUpdate,
+          hydrated: true,
+          overridesHydrated: demoBrowser,
+          overridesLoadError: demoBrowser ? null : i18n.t("rules.test.unavailable"),
+        });
         return;
       }
       try {
@@ -78,7 +95,7 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
         const settings = pick(settled[1]);
         const uiState = pick(settled[2]);
         const profiles = pick(settled[3]);
-        const overrides = pick(settled[4]);
+        const overridesResult = settled[4];
         const geodata = pick(settled[5]);
         const coreUpdate = pick(settled[6]);
         const appUpdate = pick(settled[7]);
@@ -161,7 +178,19 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
         // Apply runtime status AFTER settings so observed OS/core state wins over persisted intent
         if (status) get().applyRuntimeStatus(status);
         if (profiles) set({ profiles });
-        if (overrides) get().hydrateOverrides(overrides);
+        if (overridesResult.status === "fulfilled") {
+          // A null payload in the desktop runtime means "no overrides file yet":
+          // that is an authoritative empty state, not a load failure.
+          if (overridesResult.value) get().hydrateOverrides(overridesResult.value);
+          else set({ overridesHydrated: true, overridesLoadError: null });
+        } else {
+          // Never let a failed load look like an empty overrides file: policy
+          // edits/apply stay blocked until an explicit retry succeeds.
+          set({
+            overridesHydrated: false,
+            overridesLoadError: errorMessage(overridesResult.reason),
+          });
+        }
         if (geodata) set({ geodataStatus: geodata });
         if (coreUpdate) set({ coreUpdateStatus: coreUpdate });
         if (appUpdate) set({ appUpdateStatus: appUpdate });
@@ -184,6 +213,29 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
         showErrorToast(get().pushToast, i18n.t("store.ui.loadBackendFailed"), err);
       } finally {
         set({ hydrated: true });
+      }
+    },
+    retryHydrateOverrides: async () => {
+      const seq = ++overridesRetrySeq;
+      if (!isTauriRuntime()) {
+        if (import.meta.env.DEV) {
+          set({ overridesHydrated: true, overridesLoadError: null });
+        } else {
+          const message = i18n.t("rules.test.unavailable");
+          set({ overridesHydrated: false, overridesLoadError: message });
+          get().pushToast({ title: message, variant: "error" });
+        }
+        return;
+      }
+      try {
+        const overrides = await ipcGetOverrides();
+        if (seq !== overridesRetrySeq) return;
+        if (overrides) get().hydrateOverrides(overrides);
+        else set({ overridesHydrated: true, overridesLoadError: null });
+      } catch (err) {
+        if (seq !== overridesRetrySeq) return;
+        set({ overridesHydrated: false, overridesLoadError: errorMessage(err) });
+        showErrorToast(get().pushToast, i18n.t("store.ui.loadBackendFailed"), err);
       }
     },
     setActivePage: (activePage) => {

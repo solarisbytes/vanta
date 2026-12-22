@@ -13,6 +13,14 @@ export type ConnectionView =
 
 export const BACKUP_BACKENDS: BackupBackendConfig["kind"][] = ["webdav", "folder", "s3", "gdrive"];
 
+/**
+ * Prefix of the opaque credential marker stored in the channel secret state.
+ * Must match `CREDENTIAL_TOKEN_PREFIX` in
+ * `src-tauri/src/core/backup/gdrive_auth.rs`; the backend resolves it to the
+ * real credential kept in Rust memory.
+ */
+export const GDRIVE_CREDENTIAL_TOKEN_PREFIX = "vanta-gdrive-token:";
+
 export function defaultBackendConfig(kind: BackupBackendConfig["kind"]): BackupBackendConfig {
   switch (kind) {
     case "webdav":

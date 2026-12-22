@@ -140,6 +140,8 @@ export function AddRuleDialog({
   const [runningApps, setRunningApps] = useState<RunningAppInfo[]>([]);
   const [appsLoading, setAppsLoading] = useState(false);
   const [appsLoaded, setAppsLoaded] = useState(false);
+  const [appsError, setAppsError] = useState<string | null>(null);
+  const appsSeqRef = useRef(0);
   const builderPayloadRef = useRef<HTMLInputElement>(null);
   const rawLineRef = useRef<HTMLInputElement>(null);
 
@@ -153,17 +155,30 @@ export function AddRuleDialog({
   );
 
   const refreshRunningApps = useCallback(async () => {
+    const seq = ++appsSeqRef.current;
     setAppsLoading(true);
+    setAppsError(null);
     try {
       const items = await listRunningApps();
+      if (seq !== appsSeqRef.current) return;
       setRunningApps(items);
-    } catch {
-      setRunningApps([]);
+    } catch (err) {
+      if (seq !== appsSeqRef.current) return;
+      // A failed refresh must not masquerade as "no running apps".
+      const message = err instanceof Error ? err.message : String(err);
+      setAppsError(message || t("store.ui.loadBackendFailed"));
     } finally {
-      setAppsLoading(false);
-      setAppsLoaded(true);
+      if (seq === appsSeqRef.current) {
+        setAppsLoading(false);
+        setAppsLoaded(true);
+      }
     }
-  }, []);
+  }, [t]);
+
+  useEffect(() => {
+    // Closing the dialog invalidates any in-flight app list request.
+    if (!open) appsSeqRef.current += 1;
+  }, [open]);
 
   useEffect(() => {
     if (!open || addMode !== "builder" || !isProcessRuleType) return;
@@ -455,6 +470,11 @@ export function AddRuleDialog({
                         {t("rules.addRule.processPicker.refresh")}
                       </Button>
                     </div>
+                    {appsError && (
+                      <InlineAlert variant="warning" className="mb-2">
+                        {appsError}
+                      </InlineAlert>
+                    )}
                     {selectableApps.length > 0 ? (
                       <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
                         {selectableApps.map((app) => {
@@ -479,7 +499,7 @@ export function AddRuleDialog({
                           );
                         })}
                       </div>
-                    ) : appsLoaded && !appsLoading ? (
+                    ) : appsLoaded && !appsLoading && !appsError ? (
                       <p className="text-caption text-fg-muted">
                         {t("rules.addRule.processPicker.empty")}
                       </p>

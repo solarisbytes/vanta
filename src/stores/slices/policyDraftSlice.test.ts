@@ -88,6 +88,8 @@ beforeEach(() => {
     policyLastApplyDiagnostics: null,
     policyLastRuntimeError: null,
     pendingRepair: null,
+    overridesHydrated: true,
+    overridesLoadError: null,
     toasts: [],
   });
 });
@@ -491,5 +493,74 @@ describe("profileSlice v2 repair", () => {
 
     await useAppStore.getState().deleteProfile("gone");
     expect(useAppStore.getState().pendingRepair).toEqual({ kind: "delete", id: "gone" });
+  });
+});
+
+describe("policyDraftSlice overrides hydration gate", () => {
+  it("blocks draft edits and applies until overrides have loaded", async () => {
+    useAppStore.setState({
+      overridesHydrated: false,
+      overridesLoadError: "overrides boom",
+      policySaved: baseOverrides,
+      policyDraft: baseOverrides,
+      policyApplyState: "idle",
+      policyPendingApply: null,
+      toasts: [],
+    });
+    applyOverridesMock.mockReset();
+
+    useAppStore.getState().dispatchPolicyDraft({ type: "deletePolicy", id: "p1" });
+    expect(useAppStore.getState().policyDraft.policies).toHaveLength(1);
+
+    await expect(useAppStore.getState().applyPolicyDraft()).resolves.toBeNull();
+    await expect(
+      useAppStore.getState().commitPolicyOverrides(externalOverrides)
+    ).resolves.toBeNull();
+    await expect(
+      useAppStore.getState().applyExternalOverrides(externalOverrides, "connection")
+    ).rejects.toThrow(/overrides boom/);
+
+    expect(applyOverridesMock).not.toHaveBeenCalled();
+    expect(useAppStore.getState().policyApplyState).toBe("idle");
+    expect(useAppStore.getState().policySaved.policies.map((p) => p.id)).toEqual(["p1"]);
+  });
+
+  it("hydrateOverrides marks overrides ready and clears the load error", () => {
+    useAppStore.setState({
+      overridesHydrated: false,
+      overridesLoadError: "overrides boom",
+      policySaved: { version: 2, policies: [], rules: [] },
+      policyDraft: { version: 2, policies: [], rules: [] },
+    });
+
+    useAppStore.getState().hydrateOverrides(baseOverrides);
+
+    const state = useAppStore.getState();
+    expect(state.overridesHydrated).toBe(true);
+    expect(state.overridesLoadError).toBeNull();
+    expect(state.policySaved.policies.map((p) => p.id)).toEqual(["p1"]);
+    expect(state.policyDraft.policies.map((p) => p.id)).toEqual(["p1"]);
+  });
+
+  it("an authoritative external overrides update also clears the not-ready state", () => {
+    useAppStore.setState({
+      overridesHydrated: false,
+      overridesLoadError: "overrides boom",
+      policySaved: baseOverrides,
+      policyDraft: baseOverrides,
+      policyLastRevision: 5,
+      policyApplyState: "idle",
+    });
+
+    useAppStore.getState().receiveOverridesUpdated({
+      overrides: externalOverrides,
+      revision: 6,
+      source: "restore",
+    });
+
+    const state = useAppStore.getState();
+    expect(state.overridesHydrated).toBe(true);
+    expect(state.overridesLoadError).toBeNull();
+    expect(state.policySaved.policies.map((p) => p.id)).toEqual(["p2"]);
   });
 });

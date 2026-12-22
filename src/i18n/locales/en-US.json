@@ -545,12 +545,16 @@
     },
     "dialogs": {
       "port": {
-        "title": "Change mixed port",
+        "title": "Change ports",
         "invalidTitle": "Invalid port number",
         "invalidDescription": "Enter an integer port from 1 to 65535",
         "label": "Port",
         "hint": "Range 1–65535; saving reloads the core to apply the new port",
-        "ariaLabel": "Mixed port"
+        "ariaLabel": "Mixed port",
+        "controllerLabel": "Controller port",
+        "controllerHint": "Enter an integer port from 1 to 65535; it must differ from the mixed port.",
+        "controllerAriaLabel": "Controller port",
+        "portsEqual": "The controller port must differ from the mixed port."
       },
       "bypass": {
         "title": "Proxy bypass list",
@@ -1547,7 +1551,8 @@
       "copiedEnvTitle": "Terminal proxy environment variables copied",
       "copiedEnvDescription": "Paste them directly into your terminal",
       "actionFailedTitle": "Tray action failed"
-    }
+    },
+    "backgroundErrorTitle": "Background task failed"
   },
   "ui": {
     "close": "Close",

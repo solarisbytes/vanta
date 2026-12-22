@@ -17,6 +17,7 @@ use crate::platform::system_proxy::{owner_state_path, SystemProxyManager};
 use crate::t;
 use chrono::Utc;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -56,6 +57,52 @@ const SHUTDOWN_CONTROLLER_TIMEOUT: Duration = Duration::from_millis(900);
 /// is shutting down.
 fn shutdown_cancelled() -> String {
     t!("core.manager.appShuttingDown")
+}
+
+/// Write a secret-bearing runtime/candidate config with owner-only permissions.
+/// `mihomo -t` validates the same file later, and `fs::rename` preserves the mode.
+fn write_private_config(path: &Path, content: &str) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(content.as_bytes())?;
+    file.sync_all()
+}
+
+/// Restore a Geo database snapshot atomically (temp file + fsync + rename).
+fn replace_geodata_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "invalid geodata path".to_string())?;
+    let tmp = parent.join(format!(
+        ".geodata-restore.{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if let Err(err) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
 }
 
 /// Outcome of claiming the one-shot shutdown transition.
@@ -379,6 +426,9 @@ pub struct CoreManager {
     pub system_proxy: Mutex<SystemProxyManager>,
     /// Serialises profile/overrides state mutations with snapshot export and restore.
     pub state_lock: Mutex<()>,
+    /// Serialises settings/patch transactions across persistence, side effects,
+    /// reload and rollback so an older rollback cannot erase a newer patch.
+    pub settings_apply_lock: Mutex<()>,
     /// Serialises manual and scheduled backup/restore operations.
     pub backup_lock: Mutex<()>,
     /// Backup configuration (contains secrets, persisted with 0600 permissions).
@@ -422,6 +472,17 @@ struct ValidationOutcome {
 
 impl CoreManager {
     pub fn new(paths: AppPaths) -> Self {
+        profile_store::harden_existing_profile_permissions(&paths);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(metadata) = fs::symlink_metadata(&paths.runtime_yaml) {
+                if metadata.is_file() && metadata.permissions().mode() & 0o077 != 0 {
+                    let _ =
+                        fs::set_permissions(&paths.runtime_yaml, fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
         let ui_state = profile_store::load_ui_state(&paths);
         crate::core::i18n::set_language(crate::core::i18n::Language::resolve(&ui_state.language));
         let mut warnings: Vec<StartupWarning> = Vec::new();
@@ -567,6 +628,7 @@ impl CoreManager {
             compose_cache: std::sync::Mutex::new(None),
             system_proxy: Mutex::new(system_proxy_manager),
             state_lock: Mutex::new(()),
+            settings_apply_lock: Mutex::new(()),
             backup_lock: Mutex::new(()),
             backup: Mutex::new(backup),
             geodata_lock: Mutex::new(()),
@@ -599,6 +661,10 @@ impl CoreManager {
 
     pub fn is_user_stopped(&self) -> bool {
         self.user_stopped.load(Ordering::Relaxed)
+    }
+
+    pub async fn set_last_error(&self, message: Option<String>) {
+        *self.last_error.lock().await = message;
     }
 
     pub async fn invalidate_service_core_cache(&self) {
@@ -915,7 +981,7 @@ impl CoreManager {
     }
 
     pub async fn status(&self) -> RuntimeStatus {
-        let via_service = *self.running_via_service.lock().await;
+        let mut via_service = *self.running_via_service.lock().await;
         let (service_installed, service_running, service_core_running, service_version) =
             tokio::task::spawn_blocking(|| {
                 let installed = service::is_service_installed();
@@ -947,6 +1013,12 @@ impl CoreManager {
             }
         };
 
+        if !via_service && !local_running && service_core_running {
+            // Adopt a service core that survived an app restart so hot reload
+            // uses the root-home path instead of assuming a user-mode sidecar.
+            *self.running_via_service.lock().await = true;
+            via_service = true;
+        }
         let running = if via_service {
             if !service_core_running {
                 *self.running_via_service.lock().await = false;
@@ -1094,55 +1166,87 @@ impl CoreManager {
         let yaml = match self.synthesize_active_config().await {
             Ok(yaml) => yaml,
             Err(err) => {
-                swap.rollback();
-                return Err(err);
+                return Err(match swap.rollback() {
+                    Ok(()) => err,
+                    Err(rollback_err) => format!("{err}; {rollback_err}"),
+                });
             }
         };
-        match self.validate_candidate_yaml(&yaml).await {
+        // Always make the candidate reference the imported database, otherwise
+        // an unreferenced corrupt ASN/Geo file can pass `mihomo -t` untouched.
+        let validation_yaml = match geodata::yaml_with_forced_geodata_reference(&yaml, file_name) {
+            Ok(value) => value,
+            Err(err) => {
+                return Err(match swap.rollback() {
+                    Ok(()) => err,
+                    Err(rollback_err) => format!("{err}; {rollback_err}"),
+                });
+            }
+        };
+        match self.validate_candidate_yaml(&validation_yaml).await {
             Ok(true) => {}
             Ok(false) => {
-                swap.rollback();
-                return Err(t!("core.manager.coreValidationUnavailable"));
+                let err = t!("core.manager.coreValidationUnavailable");
+                return Err(match swap.rollback() {
+                    Ok(()) => err,
+                    Err(rollback_err) => format!("{err}; {rollback_err}"),
+                });
             }
             Err(err) => {
-                swap.rollback();
-                return Err(err);
+                return Err(match swap.rollback() {
+                    Ok(()) => err,
+                    Err(rollback_err) => format!("{err}; {rollback_err}"),
+                });
             }
         }
         if was_running {
             if let Err(err) = self.reload_or_start(app).await {
-                swap.rollback();
+                let mut message = t!("core.manager.reloadFailedAfterUpdate", err = err);
+                if let Err(rollback_err) = swap.rollback() {
+                    message.push_str(&format!("; {rollback_err}"));
+                }
                 // The failed reload fallback may have stopped the previously healthy
                 // core. Restore the old database on disk, rebuild runtime.yaml from it,
                 // and bring the core back before reporting the import failure.
-                self.recover_after_geodata_rollback(app, was_running).await;
-                return Err(t!("core.manager.reloadFailedAfterUpdate", err = err));
+                if let Err(recover_err) =
+                    self.recover_after_geodata_rollback(app, was_running).await
+                {
+                    message.push_str(&format!("; {recover_err}"));
+                }
+                return Err(message);
             }
         }
-        swap.commit();
+        let commit_result = swap.commit();
         let status = self.geodata_status().await;
         let _ = app.emit("geodata-updated", &status);
-        Ok(status)
+        match commit_result {
+            Ok(()) => Ok(status),
+            Err(err) => Err(err),
+        }
     }
 
-    async fn recover_after_geodata_rollback(&self, app: &AppHandle, was_running: bool) {
+    async fn recover_after_geodata_rollback(
+        &self,
+        app: &AppHandle,
+        was_running: bool,
+    ) -> Result<(), String> {
         if let Err(err) = self.build_and_validate_runtime().await {
-            eprintln!("[vanta] 回滚 Geo 数据后重建配置失败: {err}");
-            *self.last_error.lock().await = Some(err);
-            return;
+            *self.last_error.lock().await = Some(err.clone());
+            return Err(err);
         }
         let status = self.status().await;
         let result = if status.core_running {
             self.reload_or_start(app).await.map(|_| ())
         } else if was_running && !self.is_user_stopped() {
-            self.start(app).await.map(|_| ())
+            self.start_auto(app).await.map(|_| ())
         } else {
             Ok(())
         };
         if let Err(err) = result {
-            eprintln!("[vanta] 回滚 Geo 数据后恢复内核失败: {err}");
-            *self.last_error.lock().await = Some(err);
+            *self.last_error.lock().await = Some(err.clone());
+            return Err(err);
         }
+        Ok(())
     }
 
     async fn download_geodata_inner(
@@ -1160,19 +1264,39 @@ impl CoreManager {
         let include_optional_asn = matches!(mode, GeodataUpdateMode::Manual);
         let targets = geodata::download_targets(&self.paths.root, &yaml, include_optional_asn);
         // Serialize manual refreshes, post-connect bootstrap, and the background scheduler.
-        {
-            let _guard = self.geodata_lock.lock().await;
-            if skip_if_present && geodata::missing_geodata(&self.paths.root, &yaml).is_empty() {
-                return Ok(self.geodata_status().await);
-            }
-            geodata::download_databases(&self.paths.root, Some(&proxy_url), &targets).await?;
+        let _guard = self.geodata_lock.lock().await;
+        if skip_if_present && geodata::missing_geodata(&self.paths.root, &yaml).is_empty() {
+            return Ok(self.geodata_status().await);
         }
+        let snapshots: Vec<(String, Option<Vec<u8>>)> = targets
+            .iter()
+            .map(|name| (name.to_string(), fs::read(self.paths.root.join(name)).ok()))
+            .collect();
+        geodata::download_databases(&self.paths.root, Some(&proxy_url), &targets).await?;
         let status = self.geodata_status().await;
         let _ = app.emit("geodata-updated", &status);
 
         if self.status().await.core_running {
             if let Err(err) = self.reload_or_start(app).await {
-                return Err(t!("core.manager.reloadFailedAfterUpdate", err = err));
+                let mut message = t!("core.manager.reloadFailedAfterUpdate", err = err);
+                for (name, previous) in &snapshots {
+                    let target = self.paths.root.join(name);
+                    let restore = match previous {
+                        Some(bytes) => replace_geodata_bytes_atomic(&target, bytes),
+                        None => match fs::remove_file(&target) {
+                            Ok(()) => Ok(()),
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                            Err(error) => Err(error.to_string()),
+                        },
+                    };
+                    if let Err(restore_err) = restore {
+                        message.push_str(&format!("; {}: {restore_err}", target.display()));
+                    }
+                }
+                if let Err(recover_err) = self.recover_after_geodata_rollback(app, true).await {
+                    message.push_str(&format!("; {recover_err}"));
+                }
+                return Err(message);
             }
         }
 
@@ -1436,8 +1560,8 @@ impl CoreManager {
     /// Discard the staged binary and, when the core was running, bring it back up.
     async fn abort_core_update(&self, app: &AppHandle, staging: &Path, was_running: bool) {
         let _ = fs::remove_file(staging);
-        if was_running && !self.is_shutting_down() {
-            let _ = self.start(app).await;
+        if was_running && !self.is_shutting_down() && !self.is_user_stopped() {
+            let _ = self.start_auto(app).await;
         }
     }
 
@@ -1567,7 +1691,13 @@ impl CoreManager {
             Ok(prev) => prev,
             Err(err) => {
                 if sync_service_core {
-                    let _ = self.rollback_service_core().await;
+                    if let Err(rollback_err) = self.rollback_service_core().await {
+                        self.abort_core_update(app, &staging, was_running).await;
+                        return Err(format!(
+                            "{err}; {}",
+                            t!("core.manager.serviceCoreRollbackFailed", err = rollback_err)
+                        ));
+                    }
                 }
                 self.abort_core_update(app, &staging, was_running).await;
                 return Err(err);
@@ -1580,12 +1710,12 @@ impl CoreManager {
         }
 
         if was_running && !self.is_shutting_down() {
-            if let Err(err) = self.start(app).await {
+            if let Err(err) = self.start_auto(app).await {
                 if self.is_shutting_down() {
                     return Err(err);
                 }
                 self.stop().await;
-                let _ = self
+                let rollback_result = self
                     .rollback_core_update(
                         &target,
                         prev.as_deref(),
@@ -1593,10 +1723,17 @@ impl CoreManager {
                         sync_service_core,
                     )
                     .await;
-                if old_bin.is_some() {
-                    let _ = self.start(app).await;
+                if old_bin.is_some() && !self.is_user_stopped() {
+                    let _ = self.start_auto(app).await;
                 }
-                return Err(t!("core.manager.newCoreRolledBack", err = err));
+                return match rollback_result {
+                    Ok(()) => Err(t!("core.manager.newCoreRolledBack", err = err)),
+                    Err(rollback_err) => Err(format!(
+                        "{}; {}",
+                        t!("core.manager.newCoreRolledBack", err = err),
+                        t!("core.manager.serviceCoreRollbackFailed", err = rollback_err)
+                    )),
+                };
             }
         }
 
@@ -1632,7 +1769,7 @@ impl CoreManager {
             std::borrow::Cow::Borrowed(synthesized)
         };
 
-        if let Err(err) = fs::write(temp_path, config_to_write.as_ref()) {
+        if let Err(err) = write_private_config(temp_path, config_to_write.as_ref()) {
             let _ = fs::remove_file(temp_path);
             return Err(format!("{write_error}: {err}"));
         }
@@ -1783,7 +1920,10 @@ impl CoreManager {
             crate::core::models::effective_delay_test_url(&settings),
         )?;
         let synthesized = merge_config_yaml(composed.as_ref(), &settings, overrides)?;
-        let temp_path = self.paths.root.join("candidate.validate.yaml");
+        let temp_path = self.paths.root.join(format!(
+            "candidate.{}.validate.yaml",
+            uuid::Uuid::new_v4().simple()
+        ));
         let result = self
             .write_and_validate_synthesized(
                 &synthesized,
@@ -1833,6 +1973,9 @@ impl CoreManager {
         )
         .await?;
 
+        // Serialize with settings/composition transactions without holding the
+        // settings-apply lock during network fetch.
+        let _apply = self.settings_apply_lock.lock().await;
         let _state = self.state_lock.lock().await;
         // The profile may have been edited or deleted while the request was in
         // flight; never commit a stale response over newer metadata.
@@ -1861,32 +2004,66 @@ impl CoreManager {
         let validation_err = if let Some(composition) = active_composition.as_ref() {
             if reload_if_active {
                 self.reload_or_start(app).await.err()
-            } else if previous_yaml.is_some() {
-                let overrides = self.overrides.lock().await.clone();
-                self.validate_candidate_composition(
-                    composition,
-                    &std::collections::HashMap::new(),
-                    &overrides,
-                )
-                .await
-                .err()
             } else {
-                None
+                let overrides = self.overrides.lock().await.clone();
+                match self
+                    .validate_candidate_composition(
+                        composition,
+                        &std::collections::HashMap::new(),
+                        &overrides,
+                    )
+                    .await
+                {
+                    Ok(true) => None,
+                    Ok(false) => Some(t!("core.manager.coreValidationUnavailable")),
+                    Err(err) => Some(err),
+                }
             }
         } else {
-            self.validate_candidate_yaml(&new_yaml).await.err()
+            match self.validate_candidate_yaml(&new_yaml).await {
+                Ok(true) => None,
+                Ok(false) => Some(t!("core.manager.coreValidationUnavailable")),
+                Err(err) => Some(err),
+            }
         };
 
-        if let Some(err) = validation_err {
-            if let Some(previous) = previous_yaml.as_deref() {
-                let _ = profile_store::write_profile_yaml(&self.paths, profile_id, previous);
+        if let Some(mut err) = validation_err {
+            let yaml_restore = match previous_yaml.as_deref() {
+                Some(previous) => {
+                    profile_store::write_profile_yaml(&self.paths, profile_id, previous)
+                }
+                None => match fs::remove_file(self.paths.profile_yaml(profile_id)) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error.to_string()),
+                },
+            };
+            if let Err(rollback_err) = yaml_restore {
+                err = format!("{err}; {rollback_err}");
             }
-            let _ = profile_store::restore_profile_meta(&self.paths, &previous_snapshot);
+            if let Err(rollback_err) =
+                profile_store::restore_profile_meta(&self.paths, &previous_snapshot)
+            {
+                err = format!("{err}; {rollback_err}");
+            }
             self.invalidate_compose_cache();
+            let mut recover_err = None;
+            if active_composition.is_some() {
+                // A failed reload fallback may have stopped the previously
+                // healthy core. Rebuild from the restored files and bring it
+                // back, surfacing a recovery failure instead of hiding it.
+                if let Err(error) = self.reload_or_start(app).await {
+                    *self.last_error.lock().await = Some(error.clone());
+                    recover_err = Some(error);
+                }
+            }
             if !reload_if_active {
                 let _ = app.emit("profile-refresh-blocked", format!("{profile_name}: {err}"));
             }
-            return Err(err);
+            return Err(match recover_err {
+                Some(recover) => format!("{err}; {recover}"),
+                None => err,
+            });
         }
         if let Some(prev) = previous_yaml.as_deref() {
             if prev != new_yaml.as_str() {
@@ -1950,14 +2127,28 @@ impl CoreManager {
         Ok(())
     }
 
+    /// Explicit user-initiated start (button, menu action, TUN/update flow).
+    /// Clears a previous explicit stop marker.
     pub async fn start(&self, app: &AppHandle) -> Result<RuntimeStatus, String> {
+        self.user_stopped.store(false, Ordering::Release);
+        self.start_inner(app, false).await
+    }
+
+    /// Automatic recovery/restart path. Respects `user_stopped`, including a
+    /// stop that arrives while waiting for the lifecycle lock.
+    pub async fn start_auto(&self, app: &AppHandle) -> Result<RuntimeStatus, String> {
+        self.start_inner(app, true).await
+    }
+
+    async fn start_inner(&self, app: &AppHandle, automatic: bool) -> Result<RuntimeStatus, String> {
+        if automatic && self.is_user_stopped() {
+            return Ok(self.publish_status(app).await);
+        }
         // Never resurrect the core while the app is shutting down: a scheduler
         // tick racing the exit path would undo the graceful teardown.
         if self.is_shutting_down() {
             return Err(shutdown_cancelled());
         }
-        // Any explicit or automatic start clears the user-stopped marker.
-        self.user_stopped.store(false, Ordering::Relaxed);
         // Refresh binary discovery in case the core was installed after launch.
         let mut bin = self.discover_binary_if_missing().await;
 
@@ -1981,6 +2172,9 @@ impl CoreManager {
         if self.is_shutting_down() {
             return Err(shutdown_cancelled());
         }
+        if automatic && self.is_user_stopped() {
+            return Ok(self.publish_status(app).await);
+        }
         let needs_geodata_bootstrap = match self.build_and_validate_runtime().await {
             Ok(needs_bootstrap) => needs_bootstrap,
             Err(err) => {
@@ -1989,6 +2183,9 @@ impl CoreManager {
             }
         };
         let _ = app.emit("geodata-updated", &self.geodata_status().await);
+        if automatic && self.is_user_stopped() {
+            return Ok(self.publish_status(app).await);
+        }
         self.stop_unlocked().await;
         self.cleanup_stale_pid();
 
@@ -2101,6 +2298,12 @@ impl CoreManager {
                         return Err(shutdown_cancelled());
                     }
                     let status = self.publish_status(app).await;
+                    if !status.core_running {
+                        self.stop_unlocked().await;
+                        let msg = t!("core.manager.coreNotRunning");
+                        *self.last_error.lock().await = Some(msg.clone());
+                        return Err(msg);
+                    }
                     if needs_geodata_bootstrap {
                         Self::spawn_post_connect_geodata_bootstrap(app, mixed_port);
                     }
@@ -2154,6 +2357,27 @@ impl CoreManager {
         *self.child.lock().await = Some(child);
         *self.core_started_at.lock().await = Some(Utc::now().timestamp_millis());
         *self.last_error.lock().await = None;
+
+        // Catch a binary that crashes immediately after leaving `spawn`. The
+        // privileged service performs the equivalent (longer) readiness check
+        // before its command returns.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        {
+            let mut guard = self.child.lock().await;
+            if let Some(child) = guard.as_mut() {
+                if let Ok(Some(status)) = child.try_wait() {
+                    *guard = None;
+                    let _ = fs::remove_file(&self.paths.pid_file);
+                    let msg = t!("core.manager.startMihomoFailed", e = status);
+                    *self.last_error.lock().await = Some(msg.clone());
+                    return Err(msg);
+                }
+            }
+        }
+        if automatic && self.is_user_stopped() {
+            self.stop_unlocked().await;
+            return Ok(self.publish_status(app).await);
+        }
 
         if self.is_shutting_down() {
             // An exit raced the spawn: terminate the child instead of leaving an
@@ -2236,6 +2460,7 @@ impl CoreManager {
         if self.is_shutting_down() {
             return Err(shutdown_cancelled());
         }
+        let previous_runtime = fs::read(&self.paths.runtime_yaml).ok();
         let needs_geodata_bootstrap = self.build_and_validate_runtime().await?;
         let _ = app.emit("geodata-updated", &self.geodata_status().await);
 
@@ -2244,15 +2469,26 @@ impl CoreManager {
             // Never fight an explicit user stop: a config change validates the
             // runtime but does not silently restart a core the user stopped.
             if !self.is_user_stopped() && current.binary_found {
-                return self.start(app).await;
+                return self.start_auto(app).await;
             }
             let _ = app.emit("runtime-status-changed", &current);
             return Ok(current);
         }
 
+        let via_service = *self.running_via_service.lock().await;
+        let reload_path = if via_service {
+            let user_runtime = self.paths.runtime_yaml.clone();
+            tokio::task::spawn_blocking(move || service::sync_root_runtime(&user_runtime))
+                .await
+                .map_err(|e| t!("core.manager.serviceStartTaskFailed", err = e))??;
+            service::root_runtime_path()
+        } else {
+            self.paths.runtime_yaml.clone()
+        };
+
         let url = format!("http://{}/configs?force=true", current.controller_addr);
         let body = serde_json::json!({
-            "path": self.paths.runtime_yaml.to_string_lossy().to_string()
+            "path": reload_path.to_string_lossy().to_string()
         });
 
         let response = self
@@ -2272,13 +2508,38 @@ impl CoreManager {
                 }
                 Ok(status)
             }
-            _ => {
+            Ok(r) => {
+                let msg = format!(
+                    "{}: HTTP {}",
+                    t!("core.manager.candidateConfigInvalid"),
+                    r.status()
+                );
+                *self.last_error.lock().await = Some(msg.clone());
+                Err(msg)
+            }
+            Err(err) => {
                 // Re-check user-stopped so a concurrent stop_core cannot be undone by fallback restart.
                 if self.is_user_stopped() {
                     return Ok(self.publish_status(app).await);
                 }
-                // Fallback to clean restart if hot-reload endpoint is temporarily unreachable
-                self.start(app).await
+                // Do not tear down a still-healthy core just because the
+                // controller call failed transiently. Only restart when the
+                // core is actually gone (and never override an explicit stop).
+                let health = self.status().await;
+                if health.core_running {
+                    let msg = format!("{}: {err}", t!("core.manager.candidateConfigInvalid"));
+                    *self.last_error.lock().await = Some(msg.clone());
+                    return Err(msg);
+                }
+                let result = self.start_auto(app).await;
+                if result.is_err() {
+                    if let Some(previous) = previous_runtime {
+                        if let Ok(previous) = String::from_utf8(previous) {
+                            let _ = write_private_config(&self.paths.runtime_yaml, &previous);
+                        }
+                    }
+                }
+                result
             }
         }
     }
@@ -3046,6 +3307,22 @@ mod service_core_tests {
                 .service_core_outdated_at(false, &root.join("missing"))
                 .await
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn private_runtime_writes_tighten_existing_file_permissions() {
+        let root = temp_root("private-runtime");
+        fs::create_dir_all(&root).unwrap();
+        let runtime = root.join("runtime.yaml");
+        fs::write(&runtime, "secret: old\n").unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o644)).unwrap();
+
+        write_private_config(&runtime, "secret: new\n").unwrap();
+
+        let mode = fs::metadata(&runtime).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(fs::read_to_string(&runtime).unwrap(), "secret: new\n");
         let _ = fs::remove_dir_all(root);
     }
 

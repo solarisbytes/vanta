@@ -3,7 +3,7 @@
 //! RULE-SET/PROCESS-*/logical rules) are skipped and reported so the UI can
 //! mark the result as approximate.
 
-use crate::core::models::{PlannedRule, RuleSource, RuleTestMatch, RuleTestResult};
+use crate::core::models::{PlannedRule, RuleTestMatch, RuleTestResult};
 use std::net::IpAddr;
 
 pub(crate) fn split_top_level(line: &str) -> Vec<String> {
@@ -25,40 +25,98 @@ pub(crate) fn split_top_level(line: &str) -> Vec<String> {
     parts
 }
 
-fn normalize_input(raw: &str) -> (String, Option<IpAddr>) {
-    let trimmed = raw.trim();
-    let candidate = if let Some(pos) = trimmed.find("://") {
-        url::Url::parse(trimmed)
-            .ok()
-            .and_then(|url| url.host_str().map(str::to_string))
-            .unwrap_or_else(|| trimmed[pos + 3..].to_string())
-    } else {
-        trimmed.split('/').next().unwrap_or(trimmed).to_string()
-    };
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Network {
+    Tcp,
+    Udp,
+}
 
-    let host = if candidate.starts_with('[') {
-        candidate
-            .trim_start_matches('[')
-            .split(']')
-            .next()
-            .unwrap_or("")
-            .to_string()
-    } else if let Ok(ip) = candidate.parse::<IpAddr>() {
-        ip.to_string()
-    } else if let Some((host, _port)) = candidate.rsplit_once(':') {
-        // Only treat the suffix as a port when it is numeric.
-        if _port.chars().all(|c| c.is_ascii_digit()) && !host.contains(':') {
-            host.to_string()
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TestInput {
+    host: String,
+    ip: Option<IpAddr>,
+    port: Option<u16>,
+    network: Option<Network>,
+}
+
+fn network_from_scheme(scheme: &str) -> Option<Network> {
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" | "ws" | "wss" => Some(Network::Tcp),
+        "udp" | "quic" => Some(Network::Udp),
+        _ => None,
+    }
+}
+
+fn normalize_host(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn parse_port(raw: &str) -> Option<u16> {
+    raw.trim().parse::<u16>().ok()
+}
+
+fn normalize_input(raw: &str) -> TestInput {
+    let trimmed = raw.trim();
+    if let Some(pos) = trimmed.find("://") {
+        if let Ok(url) = url::Url::parse(trimmed) {
+            if let Some(host) = url.host_str() {
+                let host = normalize_host(host);
+                let ip = host.parse::<IpAddr>().ok();
+                return TestInput {
+                    host,
+                    ip,
+                    port: url.port_or_known_default(),
+                    network: network_from_scheme(url.scheme()),
+                };
+            }
+        }
+        // Fall back to parsing the authority after `://` when the URL is not
+        // strictly valid (the old behavior kept working for sloppy inputs).
+        let candidate = &trimmed[pos + 3..];
+        return parse_authority(candidate);
+    }
+    parse_authority(trimmed)
+}
+
+fn parse_authority(raw: &str) -> TestInput {
+    // Strip path/query/fragment; bare inputs occasionally carry them too.
+    let without_path = raw.split(['/', '?', '#']).next().unwrap_or(raw).trim();
+    let (host, port) = if let Some(rest) = without_path.strip_prefix('[') {
+        // Bracketed IPv6 literal with an optional `:port`.
+        if let Some((host, after)) = rest.split_once(']') {
+            let port = after.strip_prefix(':').and_then(|value| parse_port(value));
+            (host.to_string(), port)
         } else {
-            candidate.clone()
+            (without_path.to_string(), None)
+        }
+    } else if let Ok(ip) = without_path.parse::<IpAddr>() {
+        // A bare IPv6 address contains ':' characters and must not be split.
+        (ip.to_string(), None)
+    } else if let Some((host, port_text)) = without_path.rsplit_once(':') {
+        if !host.contains(':') && !port_text.is_empty() {
+            match parse_port(port_text) {
+                Some(port) => (host.to_string(), Some(port)),
+                None => (without_path.to_string(), None),
+            }
+        } else {
+            (without_path.to_string(), None)
         }
     } else {
-        candidate.clone()
+        (without_path.to_string(), None)
     };
 
-    let host = host.trim_end_matches('.').to_string();
+    let host = normalize_host(&host);
     let ip = host.parse::<IpAddr>().ok();
-    (host.to_ascii_lowercase(), ip)
+    TestInput {
+        host,
+        ip,
+        port,
+        network: None,
+    }
 }
 
 fn wildcard_match(pattern: &str, text: &str) -> bool {
@@ -112,25 +170,190 @@ fn ip_in_cidr(ip: IpAddr, cidr: &str, require_v6: bool) -> Option<bool> {
     }
 }
 
-fn rule_matches(rule_type: &str, payload: &str, host: &str, ip: Option<IpAddr>) -> Option<bool> {
+fn parse_port_predicate(payload: &str, port: u16) -> Option<bool> {
     let payload = payload.trim();
+    if let Some((start, end)) = payload.split_once('-') {
+        let start = start.trim().parse::<u16>().ok()?;
+        let end = end.trim().parse::<u16>().ok()?;
+        if start > end {
+            return None;
+        }
+        Some((start..=end).contains(&port))
+    } else {
+        payload.parse::<u16>().ok().map(|expected| expected == port)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuleOutcome {
+    Match,
+    NoMatch,
+    /// The rule's predicate depends on information the local input does not
+    /// carry (DNS resolution, destination port, network, process, ...).
+    Unknown,
+}
+
+fn eval_leaf(rule_type: &str, payload: &str, options: &[String], input: &TestInput) -> RuleOutcome {
+    let payload = payload.trim();
+    let outcome = |value: Option<bool>| match value {
+        Some(true) => RuleOutcome::Match,
+        Some(false) => RuleOutcome::NoMatch,
+        None => RuleOutcome::Unknown,
+    };
     match rule_type {
-        "DOMAIN" => Some(host.eq_ignore_ascii_case(payload)),
+        "DOMAIN" => outcome(Some(input.host.eq_ignore_ascii_case(payload))),
         "DOMAIN-SUFFIX" => {
             let suffix = payload.trim_start_matches('.').to_ascii_lowercase();
-            Some(host == suffix || host.ends_with(&format!(".{suffix}")))
+            outcome(Some(
+                input.host == suffix || input.host.ends_with(&format!(".{suffix}")),
+            ))
         }
-        "DOMAIN-KEYWORD" => Some(host.contains(&payload.to_ascii_lowercase())),
-        "DOMAIN-WILDCARD" => Some(wildcard_match(&payload.to_ascii_lowercase(), host)),
-        "IP-CIDR" => match ip {
-            Some(ip) => ip_in_cidr(ip, payload, false),
-            None => Some(false),
+        "DOMAIN-KEYWORD" => outcome(Some(input.host.contains(&payload.to_ascii_lowercase()))),
+        "DOMAIN-WILDCARD" => outcome(Some(wildcard_match(
+            &payload.to_ascii_lowercase(),
+            &input.host,
+        ))),
+        "IP-CIDR" | "IP-CIDR6" => {
+            let require_v6 = rule_type == "IP-CIDR6";
+            match input.ip {
+                Some(ip) => outcome(ip_in_cidr(ip, payload, require_v6)),
+                None => {
+                    let no_resolve = options
+                        .iter()
+                        .any(|option| option.trim().eq_ignore_ascii_case("no-resolve"));
+                    if no_resolve {
+                        // A domain never matches an IP rule with `no-resolve`:
+                        // Mihomo does not resolve the hostname for this rule.
+                        RuleOutcome::NoMatch
+                    } else {
+                        // Mihomo resolves the domain before evaluating this rule;
+                        // without a resolver result we cannot claim a false match.
+                        RuleOutcome::Unknown
+                    }
+                }
+            }
+        }
+        "DST-PORT" => match input.port {
+            Some(port) => outcome(parse_port_predicate(payload, port)),
+            None => RuleOutcome::Unknown,
         },
-        "IP-CIDR6" => match ip {
-            Some(ip) => ip_in_cidr(ip, payload, true),
-            None => Some(false),
-        },
-        _ => None,
+        "SRC-PORT" => RuleOutcome::Unknown,
+        "NETWORK" => {
+            let expected = if payload.eq_ignore_ascii_case("tcp") {
+                Some(Network::Tcp)
+            } else if payload.eq_ignore_ascii_case("udp") {
+                Some(Network::Udp)
+            } else {
+                None
+            };
+            match (expected, input.network) {
+                (Some(expected), Some(actual)) => outcome(Some(expected == actual)),
+                _ => RuleOutcome::Unknown,
+            }
+        }
+        _ => RuleOutcome::Unknown,
+    }
+}
+
+fn strip_outer_parens(expr: &str) -> &str {
+    let trimmed = expr.trim();
+    if !trimmed.starts_with('(') || !trimmed.ends_with(')') {
+        return trimmed;
+    }
+    let mut depth = 0usize;
+    for (index, ch) in trimmed.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return if index + 1 == trimmed.len() {
+                        &trimmed[1..trimmed.len() - 1]
+                    } else {
+                        trimmed
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    trimmed
+}
+
+fn eval_parts(parts: &[String], input: &TestInput, depth: usize) -> RuleOutcome {
+    if depth > 16 {
+        return RuleOutcome::Unknown;
+    }
+    let raw_type = parts
+        .first()
+        .map(|part| part.trim().to_ascii_uppercase())
+        .unwrap_or_default();
+    match raw_type.as_str() {
+        "AND" | "OR" | "NOT" => {
+            let Some(payload) = parts.get(1) else {
+                return RuleOutcome::Unknown;
+            };
+            let inner = strip_outer_parens(payload);
+            let sub_expressions: Vec<String> = split_top_level(inner)
+                .into_iter()
+                .filter(|part| !part.trim().is_empty())
+                .collect();
+            if sub_expressions.is_empty() {
+                return RuleOutcome::Unknown;
+            }
+            let outcomes: Vec<RuleOutcome> = sub_expressions
+                .iter()
+                .map(|sub| {
+                    let unwrapped = strip_outer_parens(sub);
+                    let child_parts = split_top_level(unwrapped);
+                    eval_parts(&child_parts, input, depth + 1)
+                })
+                .collect();
+            match raw_type.as_str() {
+                "AND" => {
+                    if outcomes.contains(&RuleOutcome::NoMatch) {
+                        RuleOutcome::NoMatch
+                    } else if outcomes
+                        .iter()
+                        .all(|outcome| *outcome == RuleOutcome::Match)
+                    {
+                        RuleOutcome::Match
+                    } else {
+                        RuleOutcome::Unknown
+                    }
+                }
+                "OR" => {
+                    if outcomes.contains(&RuleOutcome::Match) {
+                        RuleOutcome::Match
+                    } else if outcomes
+                        .iter()
+                        .all(|outcome| *outcome == RuleOutcome::NoMatch)
+                    {
+                        RuleOutcome::NoMatch
+                    } else {
+                        RuleOutcome::Unknown
+                    }
+                }
+                "NOT" => {
+                    if outcomes.len() != 1 {
+                        RuleOutcome::Unknown
+                    } else {
+                        match outcomes[0] {
+                            RuleOutcome::Match => RuleOutcome::NoMatch,
+                            RuleOutcome::NoMatch => RuleOutcome::Match,
+                            RuleOutcome::Unknown => RuleOutcome::Unknown,
+                        }
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        "" => RuleOutcome::Unknown,
+        _ => {
+            let payload = parts.get(1).map(String::as_str).unwrap_or("");
+            let options = if parts.len() > 2 { &parts[2..] } else { &[] };
+            eval_leaf(&raw_type, payload, options, input)
+        }
     }
 }
 
@@ -146,8 +369,13 @@ const SUPPORTED_RULE_TYPES: &[&str] = &[
 ];
 
 pub fn evaluate(planned: &[PlannedRule], input: &str) -> RuleTestResult {
-    let (host, ip) = normalize_input(input);
-    let kind = if ip.is_some() { "ip" } else { "domain" }.to_string();
+    let normalized = normalize_input(input);
+    let kind = if normalized.ip.is_some() {
+        "ip"
+    } else {
+        "domain"
+    }
+    .to_string();
     let mut unsupported_before = 0usize;
     let mut unsupported_total = 0usize;
     let mut matched: Option<RuleTestMatch> = None;
@@ -185,20 +413,18 @@ pub fn evaluate(planned: &[PlannedRule], input: &str) -> RuleTestResult {
             break;
         }
 
-        if !SUPPORTED_RULE_TYPES.contains(&raw_type.as_str()) {
-            // Leak-protection guard rules are port/network predicates that a
-            // host/IP-only test input can never satisfy, so they cannot shadow
-            // the evaluated rule. Report the result as exact instead of diluting
-            // every test with "approximate" whenever TUN protection is on.
-            if rule.source != RuleSource::Guard {
-                unsupported_before += 1;
-                unsupported_total += 1;
-            }
-            continue;
-        }
-
-        match rule_matches(&raw_type, &payload, &host, ip) {
-            Some(true) => {
+        let outcome = if SUPPORTED_RULE_TYPES.contains(&raw_type.as_str()) {
+            let options = if parts.len() > 2 { &parts[2..] } else { &[] };
+            eval_leaf(&raw_type, &payload, options, &normalized)
+        } else {
+            // Logical and other rules go through the same three-valued
+            // evaluator. Guard rules are not blanket-exempt: a port/network
+            // predicate constrains real traffic even when this test input did
+            // not include that dimension.
+            eval_parts(&parts, &normalized, 0)
+        };
+        match outcome {
+            RuleOutcome::Match => {
                 matched = Some(RuleTestMatch {
                     position: index + 1,
                     rule_id: rule.id.clone(),
@@ -210,8 +436,8 @@ pub fn evaluate(planned: &[PlannedRule], input: &str) -> RuleTestResult {
                 });
                 break;
             }
-            Some(false) => {}
-            None => {
+            RuleOutcome::NoMatch => {}
+            RuleOutcome::Unknown => {
                 unsupported_before += 1;
                 unsupported_total += 1;
             }
@@ -334,7 +560,10 @@ mod tests {
                 rewritten_from: None,
             },
         ];
-        let result = evaluate(&planned, "www.example.com");
+        // A URL fixes both destination port and transport, so all three guard
+        // predicates above are evaluable and definitively false. This is the
+        // legitimate version of "irrelevant guard" (not a blanket guard skip).
+        let result = evaluate(&planned, "https://www.example.com/");
         let matched = result.matched.expect("should match custom rule");
         assert_eq!(matched.position, 4);
         assert_eq!(matched.source, RuleSource::Custom);
@@ -342,9 +571,142 @@ mod tests {
         assert_eq!(result.skipped_unsupported, 0);
 
         // A supported guard rule still participates and can win.
-        let blocked = evaluate(&planned, "dns.google");
+        let blocked = evaluate(&planned, "https://dns.google/");
         let matched = blocked.matched.expect("guard rule should match");
         assert_eq!(matched.position, 3);
         assert_eq!(matched.source, RuleSource::Guard);
+    }
+
+    #[test]
+    fn guard_network_rules_without_port_or_network_are_not_exact() {
+        let planned = vec![
+            PlannedRule {
+                id: "guard:0".into(),
+                line: "DST-PORT,853,REJECT".into(),
+                source: RuleSource::Guard,
+                source_profile_id: None,
+                source_profile_name: None,
+                rewritten_from: None,
+            },
+            rule("r1", "DOMAIN-SUFFIX,example.com,PROXY"),
+        ];
+        let result = evaluate(&planned, "www.example.com");
+        assert_eq!(result.matched.expect("match").position, 2);
+        assert!(
+            result.approximate,
+            "a bare domain does not carry a destination port, so the guard may match"
+        );
+        assert_eq!(result.skipped_unsupported, 1);
+
+        let blocked = evaluate(&planned, "https://example.com:853/");
+        let matched = blocked.matched.expect("guard matches the explicit port");
+        assert_eq!(matched.position, 1);
+        assert_eq!(matched.target, "REJECT");
+        assert!(!blocked.approximate);
+    }
+
+    #[test]
+    fn domain_through_ip_cidr_without_no_resolve_is_not_definitive_false() {
+        let planned = vec![
+            rule("r1", "IP-CIDR,10.0.0.0/8,DIRECT"),
+            rule("r2", "DOMAIN-SUFFIX,example.com,PROXY"),
+            rule("r3", "MATCH,DIRECT"),
+        ];
+        let result = evaluate(&planned, "www.example.com");
+        assert_eq!(
+            result.matched.expect("later domain rule matches").position,
+            2
+        );
+        assert!(
+            result.approximate,
+            "the kernel may resolve www.example.com into 10.0.0.0/8 before the domain rule"
+        );
+        assert!(result.skipped_unsupported >= 1);
+
+        // With `no-resolve` the IP rule definitively cannot match a domain.
+        let no_resolve = vec![
+            rule("r1", "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve"),
+            rule("r2", "DOMAIN-SUFFIX,example.com,PROXY"),
+        ];
+        let result = evaluate(&no_resolve, "www.example.com");
+        assert_eq!(result.matched.expect("domain rule matches").position, 2);
+        assert!(!result.approximate);
+        assert_eq!(result.skipped_unsupported, 0);
+
+        // The same applies to IP-CIDR6.
+        let v6 = vec![
+            rule("r1", "IP-CIDR6,2001:db8::/32,DIRECT"),
+            rule("r2", "DOMAIN-SUFFIX,example.com,PROXY"),
+        ];
+        let result = evaluate(&v6, "www.example.com");
+        assert!(result.approximate);
+    }
+
+    #[test]
+    fn dst_port_guard_before_later_rule_is_evaluated_from_url_port() {
+        let guard = PlannedRule {
+            id: "guard:0".into(),
+            line: "DST-PORT,853,REJECT".into(),
+            source: RuleSource::Guard,
+            source_profile_id: None,
+            source_profile_name: None,
+            rewritten_from: None,
+        };
+        let planned = vec![guard, rule("r1", "DOMAIN-SUFFIX,example.com,PROXY")];
+
+        // Matching guard wins; the later domain rule must not be reported exact.
+        let blocked = evaluate(&planned, "https://example.com:853/path");
+        let matched = blocked.matched.expect("guard matches");
+        assert_eq!(matched.position, 1);
+        assert_eq!(matched.target, "REJECT");
+        assert!(!blocked.approximate);
+
+        // A different known port makes the guard definitively false.
+        let allowed = evaluate(&planned, "https://example.com:8443/");
+        assert_eq!(allowed.matched.expect("domain rule matches").position, 2);
+        assert!(!allowed.approximate);
+    }
+
+    #[test]
+    fn network_guard_is_tri_state_and_handles_url_default_port() {
+        let guard = PlannedRule {
+            id: "guard:0".into(),
+            line: "NETWORK,UDP,REJECT".into(),
+            source: RuleSource::Guard,
+            source_profile_id: None,
+            source_profile_name: None,
+            rewritten_from: None,
+        };
+        let planned = vec![guard.clone(), rule("r1", "DOMAIN,example.com,PROXY")];
+        let allowed = evaluate(&planned, "https://example.com/");
+        assert_eq!(allowed.matched.expect("domain rule").position, 2);
+        assert!(!allowed.approximate);
+
+        let bare = evaluate(&planned, "example.com");
+        assert_eq!(bare.matched.expect("domain rule").position, 2);
+        assert!(bare.approximate);
+        assert_eq!(bare.skipped_unsupported, 1);
+    }
+
+    #[test]
+    fn logical_guard_is_false_when_known_dimensions_miss() {
+        let planned = vec![
+            PlannedRule {
+                id: "guard:0".into(),
+                line: "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT".into(),
+                source: RuleSource::Guard,
+                source_profile_id: None,
+                source_profile_name: None,
+                rewritten_from: None,
+            },
+            rule("r1", "DOMAIN-SUFFIX,example.com,PROXY"),
+        ];
+        let result = evaluate(&planned, "https://example.com/");
+        assert_eq!(result.matched.expect("domain rule").position, 2);
+        assert!(!result.approximate);
+
+        let unknown = evaluate(&planned, "example.com");
+        assert!(unknown.approximate);
+        assert_eq!(unknown.skipped_unsupported, 1);
     }
 }

@@ -210,10 +210,14 @@ async fn fetch_manifest_and_signature() -> Result<(Vec<u8>, String), String> {
             arg0 = manifest_resp.status()
         ));
     }
-    let manifest_bytes = manifest_resp
-        .bytes()
-        .await
-        .map_err(|e| t!("updater.core.readCoreManifestFailed", e = e))?;
+    const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
+    let manifest_bytes = crate::core::read_response_bytes_limited(
+        manifest_resp,
+        MAX_MANIFEST_BYTES,
+        || t!("updater.core.coreArchiveTooLarge"),
+        |e| t!("updater.core.readCoreManifestFailed", e = e),
+    )
+    .await?;
 
     let signature_resp = client
         .get(&signature_url)
@@ -226,10 +230,16 @@ async fn fetch_manifest_and_signature() -> Result<(Vec<u8>, String), String> {
             arg0 = signature_resp.status()
         ));
     }
-    let signature = signature_resp
-        .text()
-        .await
-        .map_err(|e| t!("updater.core.readManifestSignatureFailed", e = e))?;
+    const MAX_SIGNATURE_BYTES: usize = 64 * 1024;
+    let signature_bytes = crate::core::read_response_bytes_limited(
+        signature_resp,
+        MAX_SIGNATURE_BYTES,
+        || t!("updater.core.coreArchiveTooLarge"),
+        |e| t!("updater.core.readManifestSignatureFailed", e = e),
+    )
+    .await?;
+    let signature = String::from_utf8(signature_bytes)
+        .map_err(|e| t!("updater.core.manifestSignatureNotUtf8", e = e))?;
 
     verify_manifest_signature(&manifest_bytes, &signature)?;
     Ok((manifest_bytes.to_vec(), signature))

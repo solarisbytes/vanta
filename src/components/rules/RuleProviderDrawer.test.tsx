@@ -1,8 +1,30 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuleProviderSummary } from "@/types/vanta";
 import { RuleProviderDrawer } from "./RuleProviderDrawer";
+
+const { updateRuleProviderMock } = vi.hoisted(() => ({ updateRuleProviderMock: vi.fn() }));
+
+vi.mock("@/services/tauri", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/tauri")>();
+  return { ...actual, updateMihomoRuleProvider: updateRuleProviderMock };
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+beforeEach(() => {
+  updateRuleProviderMock.mockReset();
+  updateRuleProviderMock.mockResolvedValue(undefined);
+});
 
 function makeProvider(overrides: Partial<RuleProviderSummary> = {}): RuleProviderSummary {
   return {
@@ -150,5 +172,42 @@ describe("RuleProviderDrawer", () => {
     expect((screen.getByRole("button", { name: "立即更新" }) as HTMLButtonElement).disabled).toBe(
       false
     );
+  });
+
+  it("does not present one provider's in-flight update as another provider's busy state", async () => {
+    const pending = deferred<void>();
+    updateRuleProviderMock.mockReturnValueOnce(pending.promise);
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <RuleProviderDrawer
+        name="remote-a"
+        provider={makeProvider({ name: "remote-a", type: "RuleSet", vehicleType: "HTTP" })}
+        providerUnavailable={false}
+        fetchedAt={null}
+        onClose={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole("button", { name: "立即更新" }));
+    expect(screen.getByRole("button", { name: "更新中…" })).toBeTruthy();
+
+    rerender(
+      <RuleProviderDrawer
+        name="remote-b"
+        provider={makeProvider({ name: "remote-b", type: "RuleSet", vehicleType: "HTTP" })}
+        providerUnavailable={false}
+        fetchedAt={null}
+        onClose={vi.fn()}
+      />
+    );
+
+    const button = screen.getByRole("button", { name: "立即更新" }) as HTMLButtonElement;
+    expect(button.textContent).not.toContain("更新中");
+    expect(button.disabled).toBe(true);
+
+    await act(async () => {
+      pending.resolve();
+      await pending.promise;
+    });
   });
 });

@@ -151,6 +151,7 @@ async fn auto_activate_if_empty(
     core: &CoreManager,
     profile_id: &str,
 ) -> Result<(), String> {
+    let previous_composition = core.settings.lock().await.composition.clone();
     let should_activate = {
         let mut guard = core.settings.lock().await;
         if guard.composition.is_empty() {
@@ -169,7 +170,16 @@ async fn auto_activate_if_empty(
     };
     if should_activate {
         if let Err(err) = core.reload_or_start(app).await {
-            eprintln!("[vanta] auto-activate reload failed for {profile_id}: {err}");
+            {
+                let mut guard = core.settings.lock().await;
+                guard.composition = previous_composition;
+                let _ = profile_store::save_settings(&core.paths, &guard);
+            }
+            let recovery_err = core.reload_or_start(app).await.err();
+            return Err(match recovery_err {
+                Some(recover) => format!("{err}; {recover}"),
+                None => err,
+            });
         }
     }
     Ok(())
@@ -184,6 +194,7 @@ pub async fn set_leak_protection(
     if enabled {
         ensure_privileged_service(core.inner(), &t!("commands.leakProtection")).await?;
     }
+    let _apply = core.settings_apply_lock.lock().await;
 
     let previous = {
         let mut guard = core.settings.lock().await;
@@ -238,6 +249,7 @@ pub async fn set_leak_protection_strict(
     core: State<'_, SharedCore>,
     strict: bool,
 ) -> Result<RuntimeStatus, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     let previous = {
         let mut guard = core.settings.lock().await;
         if !guard.leak_protection_enabled {
@@ -382,6 +394,15 @@ pub async fn get_protection_overview(
 }
 
 pub(crate) async fn apply_settings_patch(
+    app: &AppHandle,
+    core: &CoreManager,
+    patch: SettingsPatch,
+) -> Result<RuntimeStatus, String> {
+    let _apply = core.settings_apply_lock.lock().await;
+    apply_settings_patch_locked(app, core, patch).await
+}
+
+async fn apply_settings_patch_locked(
     app: &AppHandle,
     core: &CoreManager,
     patch: SettingsPatch,
@@ -626,7 +647,15 @@ pub(crate) async fn set_proxy_mode_inner(
     if !matches!(mode, "rule" | "global" | "direct") {
         return Err(t!("commands.unsupportedProxyMode", mode = mode));
     }
+    let _apply = core.settings_apply_lock.lock().await;
+    set_proxy_mode_locked(app, core, mode).await
+}
 
+async fn set_proxy_mode_locked(
+    app: &AppHandle,
+    core: &CoreManager,
+    mode: &str,
+) -> Result<RuntimeStatus, String> {
     let previous_mode = core.settings.lock().await.mode.clone();
     let st = persist_proxy_mode(core, mode).await?;
 
@@ -661,6 +690,23 @@ pub(crate) async fn set_proxy_mode_inner(
     Ok(core.publish_status(app).await)
 }
 
+/// Atomic mode cycle used by the global shortcut. Serialising the read and
+/// write under the settings apply lock prevents two quick presses from both
+/// computing the same "next" mode and losing one transition.
+pub(crate) async fn cycle_proxy_mode_inner(
+    app: &AppHandle,
+    core: &CoreManager,
+) -> Result<RuntimeStatus, String> {
+    let _apply = core.settings_apply_lock.lock().await;
+    let current = core.settings.lock().await.mode.clone();
+    let next = match current.as_str() {
+        "rule" => "global",
+        "global" => "direct",
+        _ => "rule",
+    };
+    set_proxy_mode_locked(app, core, next).await
+}
+
 #[tauri::command]
 pub async fn set_proxy_mode(
     app: AppHandle,
@@ -688,7 +734,7 @@ pub async fn reconcile_runtime(
         && !core.is_user_stopped()
         && status.service_installed
     {
-        let _ = core.start(&app).await;
+        let _ = core.start_auto(&app).await;
     }
     Ok(core.publish_status(&app).await)
 }
@@ -723,13 +769,14 @@ pub(crate) async fn set_system_proxy_inner(
     core: &CoreManager,
     enabled: bool,
 ) -> Result<RuntimeStatus, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     let already_desired = core.settings.lock().await.system_proxy == enabled;
     if !already_desired {
         let patch = SettingsPatch {
             system_proxy: Some(enabled),
             ..SettingsPatch::default()
         };
-        return apply_settings_patch(app, core, patch).await;
+        return apply_settings_patch_locked(app, core, patch).await;
     }
 
     let settings = core.settings.lock().await.clone();
@@ -761,6 +808,7 @@ pub(crate) async fn set_tun_enabled_inner(
     if enabled {
         ensure_privileged_service(core, &t!("common.tunInterface")).await?;
     }
+    let _apply = core.settings_apply_lock.lock().await;
 
     let (prev_tun, prev_leak_protection) = {
         let mut guard = core.settings.lock().await;
@@ -872,10 +920,30 @@ async fn inspect_import_source(
     })
     .await
     .map_err(|e| t!("core.import.readFileFailed", e = e))?;
-    if let (Some(token), Some(raw)) = (preview.import_token.as_deref(), pending_node_raw) {
-        slot.set(token.to_string(), raw);
+    Ok(crate::core::import::attach_import_token(
+        preview,
+        pending_node_raw,
+        slot,
+    ))
+}
+
+fn resolve_import_input(
+    import_token: Option<String>,
+    slot: &crate::core::import::PendingNodeImportSlot,
+    fallback: Option<String>,
+) -> Result<String, String> {
+    if let Some(token) = import_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        return slot
+            .take(token)
+            .ok_or_else(|| t!("core.import.pendingNodeImportExpired"));
     }
-    Ok(preview)
+    fallback
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| t!("core.import.pendingNodeImportExpired"))
 }
 
 #[tauri::command]
@@ -909,12 +977,15 @@ pub fn take_pending_deep_link(
 pub async fn import_profile_url(
     app: AppHandle,
     core: State<'_, SharedCore>,
+    slot: State<'_, crate::core::import::PendingNodeImportSlot>,
     url: String,
     name: Option<String>,
     headers: Option<std::collections::BTreeMap<String, String>>,
     fetch_mode: Option<ProfileFetchMode>,
+    import_token: Option<String>,
 ) -> Result<ProfileMeta, String> {
-    let trimmed_url = url.trim().to_string();
+    let raw_url = resolve_import_input(import_token, &slot, Some(url))?;
+    let trimmed_url = raw_url.trim().to_string();
     let headers = headers.unwrap_or_default();
     let mode = fetch_mode.unwrap_or_default();
     profile_store::validate_remote_url(&trimmed_url)?;
@@ -932,8 +1003,11 @@ pub async fn import_profile_url(
         },
     )
     .await?;
-    let _validated_by_core = core.validate_candidate_yaml(&body).await?;
+    if !core.validate_candidate_yaml(&body).await? {
+        return Err(t!("core.nodeParser.coreValidationUnavailable"));
+    }
 
+    let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
     let meta = profile_store::save_fetched_remote_profile(
         &core.paths,
@@ -954,12 +1028,18 @@ pub async fn import_profile_url(
 pub async fn import_profile_local(
     app: AppHandle,
     core: State<'_, SharedCore>,
+    slot: State<'_, crate::core::import::PendingNodeImportSlot>,
     name: String,
     yaml: String,
+    import_token: Option<String>,
 ) -> Result<ProfileMeta, String> {
-    let _validated_by_core = core.validate_candidate_yaml(&yaml).await?;
+    let resolved_yaml = resolve_import_input(import_token, &slot, Some(yaml))?;
+    if !core.validate_candidate_yaml(&resolved_yaml).await? {
+        return Err(t!("core.nodeParser.coreValidationUnavailable"));
+    }
+    let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
-    let meta = profile_store::import_local_profile(&core.paths, name, yaml)?;
+    let meta = profile_store::import_local_profile(&core.paths, name, resolved_yaml)?;
     core.invalidate_compose_cache();
     auto_activate_if_empty(&app, core.inner(), &meta.id).await?;
     Ok(meta)
@@ -974,24 +1054,14 @@ pub async fn import_nodes_as_profile(
     input: Option<String>,
     import_token: Option<String>,
 ) -> Result<ProfileMeta, String> {
-    let resolved_input = match import_token
-        .as_deref()
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-    {
-        Some(token) => node_slot
-            .take(token)
-            .ok_or_else(|| t!("core.import.pendingNodeImportExpired"))?,
-        None => input
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| t!("core.import.pendingNodeImportExpired"))?,
-    };
+    let resolved_input = resolve_import_input(import_token, &node_slot, input)?;
     let batch = crate::core::node_parser::parse_node_list(&resolved_input)?;
     let yaml = crate::core::node_parser::synthesize_profile_yaml(&batch)?;
     if !core.validate_candidate_yaml(&yaml).await? {
         return Err(t!("core.nodeParser.coreValidationUnavailable"));
     }
 
+    let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
     let meta = profile_store::import_local_profile(&core.paths, name, yaml)?;
     core.invalidate_compose_cache();
@@ -1038,6 +1108,7 @@ pub async fn rollback_profile_to_previous(
     disable_auto_update: Option<bool>,
 ) -> Result<ProfileMeta, String> {
     profile_store::validate_profile_id(&id)?;
+    let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
     let current_meta = profile_store::load_profiles(&core.paths)
         .into_iter()
@@ -1054,10 +1125,16 @@ pub async fn rollback_profile_to_previous(
         let overrides = core.overrides.lock().await.clone();
         let mut yaml_overrides = std::collections::HashMap::new();
         yaml_overrides.insert(id.clone(), backup_yaml.clone());
-        core.validate_candidate_composition(composition, &yaml_overrides, &overrides)
-            .await?;
+        if !core
+            .validate_candidate_composition(composition, &yaml_overrides, &overrides)
+            .await?
+        {
+            return Err(t!("core.manager.coreValidationUnavailable"));
+        }
     } else {
-        core.validate_candidate_yaml(&backup_yaml).await?;
+        if !core.validate_candidate_yaml(&backup_yaml).await? {
+            return Err(t!("core.manager.coreValidationUnavailable"));
+        }
     }
 
     let disable_auto_update = disable_auto_update.unwrap_or(false);
@@ -1093,7 +1170,22 @@ pub async fn rollback_profile_to_previous(
             }
             restore_auto_update_setting(&app, core.inner().as_ref(), auto_update_changed).await;
             core.invalidate_compose_cache();
-            return Err(err);
+            // A failed reload fallback may have stopped the healthy old core.
+            // Reapply the restored profile and report if recovery also fails.
+            let recovery = match core.reload_or_start(&app).await {
+                Ok(_) => None,
+                Err(recover_err) => {
+                    core.set_last_error(Some(recover_err.clone())).await;
+                    Some(recover_err)
+                }
+            };
+            return Err(match recovery {
+                Some(recover_err) => format!(
+                    "{err}; {}",
+                    t!("core.manager.reloadFailedAfterUpdate", err = recover_err)
+                ),
+                None => err,
+            });
         }
     }
     if auto_update_changed {
@@ -1146,6 +1238,7 @@ pub async fn update_composition(
     core: State<'_, SharedCore>,
     composition: ProfileComposition,
 ) -> Result<RuntimeStatus, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
     let cleaned = composition.deduped();
     let profiles = profile_store::load_profiles(&core.paths);
@@ -1155,25 +1248,32 @@ pub async fn update_composition(
         }
     }
 
-    let prev_composition = {
+    let previous_settings = {
         let mut settings_guard = core.settings.lock().await;
-        let old = settings_guard.composition.clone();
+        let old = settings_guard.clone();
         settings_guard.set_composition(cleaned);
+        if let Err(err) = profile_store::save_settings(&core.paths, &settings_guard) {
+            *settings_guard = old;
+            return Err(err);
+        }
         old
     };
 
     core.invalidate_compose_cache();
     match core.reload_or_start(&app).await {
-        Ok(status) => {
-            let guard = core.settings.lock().await;
-            profile_store::save_settings(&core.paths, &guard)?;
-            Ok(status)
-        }
+        Ok(status) => Ok(status),
         Err(err) => {
-            let mut settings_guard = core.settings.lock().await;
-            settings_guard.set_composition(prev_composition);
+            {
+                let mut settings_guard = core.settings.lock().await;
+                *settings_guard = previous_settings;
+                let _ = profile_store::save_settings(&core.paths, &settings_guard);
+            }
             core.invalidate_compose_cache();
-            Err(err)
+            let recovery = core.reload_or_start(&app).await.err();
+            Err(match recovery {
+                Some(recover_err) => format!("{err}; {recover_err}"),
+                None => err,
+            })
         }
     }
 }
@@ -1184,14 +1284,15 @@ pub async fn activate_profile(
     core: State<'_, SharedCore>,
     id: String,
 ) -> Result<RuntimeStatus, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
     let profiles = profile_store::load_profiles(&core.paths);
     if !profiles.iter().any(|p| p.id == id) {
         return Err(t!("commands.profileNotFound"));
     }
-    let prev_composition = {
+    let previous_settings = {
         let mut settings_guard = core.settings.lock().await;
-        let old = settings_guard.composition.clone();
+        let old = settings_guard.clone();
         settings_guard.set_composition(ProfileComposition {
             sources: vec![CompositionSource {
                 profile_id: id.clone(),
@@ -1199,21 +1300,28 @@ pub async fn activate_profile(
                 dialer_proxy: None,
             }],
         });
+        if let Err(err) = profile_store::save_settings(&core.paths, &settings_guard) {
+            *settings_guard = old;
+            return Err(err);
+        }
         old
     };
 
     core.invalidate_compose_cache();
     match core.reload_or_start(&app).await {
-        Ok(status) => {
-            let guard = core.settings.lock().await;
-            profile_store::save_settings(&core.paths, &guard)?;
-            Ok(status)
-        }
+        Ok(status) => Ok(status),
         Err(err) => {
-            let mut settings_guard = core.settings.lock().await;
-            settings_guard.set_composition(prev_composition);
+            {
+                let mut settings_guard = core.settings.lock().await;
+                *settings_guard = previous_settings;
+                let _ = profile_store::save_settings(&core.paths, &settings_guard);
+            }
             core.invalidate_compose_cache();
-            Err(err)
+            let recovery = core.reload_or_start(&app).await.err();
+            Err(match recovery {
+                Some(recover_err) => format!("{err}; {recover_err}"),
+                None => err,
+            })
         }
     }
 }
@@ -1230,6 +1338,7 @@ pub async fn save_profile_yaml(
     id: String,
     yaml: String,
 ) -> Result<ProfileMeta, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
     let mut profiles = profile_store::load_profiles(&core.paths);
     let idx = profiles
@@ -1244,26 +1353,49 @@ pub async fn save_profile_yaml(
         .map_err(|e| t!("commands.yamlSyntaxError", e = e))?;
 
     let backup = profile_store::read_profile_yaml(&core.paths, &id).ok();
+    let previous_profiles = profiles.clone();
     profile_store::write_profile_yaml(&core.paths, &id, &yaml)?;
-    core.invalidate_compose_cache();
-
     let is_active = core.settings.lock().await.composition.contains(&id);
-    if is_active {
-        if let Err(err) = core.reload_or_start(&app).await {
-            if let Some(prev) = backup {
-                let _ = profile_store::write_profile_yaml(&core.paths, &id, &prev);
-            }
-            core.invalidate_compose_cache();
-            return Err(err);
-        }
-    }
 
     let (node_count, rule_count) = count_yaml_entities(&yaml);
     profiles[idx].updated_at = Utc::now().timestamp_millis();
     profiles[idx].node_count = node_count;
     profiles[idx].rule_count = rule_count;
     let updated = profiles[idx].clone();
-    profile_store::save_profiles(&core.paths, &profiles)?;
+    let restore_yaml = || -> Result<(), String> {
+        match backup.as_deref() {
+            Some(previous) => profile_store::write_profile_yaml(&core.paths, &id, previous),
+            None => match fs::remove_file(core.paths.profile_yaml(&id)) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.to_string()),
+            },
+        }
+    };
+    if let Err(err) = profile_store::save_profiles(&core.paths, &profiles) {
+        let rollback = restore_yaml();
+        return Err(match rollback {
+            Ok(()) => err,
+            Err(rollback_err) => format!("{err}; {rollback_err}"),
+        });
+    }
+    core.invalidate_compose_cache();
+    if is_active {
+        if let Err(err) = core.reload_or_start(&app).await {
+            let yaml_restore = restore_yaml();
+            let index_restore = profile_store::save_profiles(&core.paths, &previous_profiles);
+            core.invalidate_compose_cache();
+            let recovery = core.reload_or_start(&app).await.err();
+            let mut combined = err;
+            if let Err(error) = yaml_restore.and(index_restore) {
+                combined = format!("{combined}; {error}");
+            }
+            if let Some(recover_err) = recovery {
+                combined = format!("{combined}; {recover_err}");
+            }
+            return Err(combined);
+        }
+    }
     Ok(updated)
 }
 
@@ -1273,6 +1405,7 @@ pub async fn delete_profile(
     core: State<'_, SharedCore>,
     id: String,
 ) -> Result<(), String> {
+    let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
     let overrides = core.overrides.lock().await.clone();
     let blocking = policy::profile_reference_labels(&overrides, &id);
@@ -1553,6 +1686,7 @@ pub async fn apply_overrides(
     draft: OverrideFileV2,
     source: Option<String>,
 ) -> Result<ApplyOverridesResult, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
 
     // Never overwrite a config written by a newer app version; keep the original file intact.
@@ -1585,15 +1719,28 @@ pub async fn apply_overrides(
         }
     };
 
-    if let Err(err) = core
+    match core
         .validate_synthesized_yaml_with_mihomo(&synthesized)
         .await
     {
-        return Ok(rejected_apply_result(
-            localized,
-            plan.policies,
-            Some(apply_runtime_error("runtime-config-invalid", err)),
-        ));
+        Ok(true) => {}
+        Ok(false) => {
+            return Ok(rejected_apply_result(
+                localized,
+                plan.policies,
+                Some(apply_runtime_error(
+                    "runtime-config-invalid",
+                    t!("core.manager.coreValidationUnavailable"),
+                )),
+            ));
+        }
+        Err(err) => {
+            return Ok(rejected_apply_result(
+                localized,
+                plan.policies,
+                Some(apply_runtime_error("runtime-config-invalid", err)),
+            ));
+        }
     }
 
     let prev_memory = core.overrides.lock().await.clone();
@@ -1652,22 +1799,34 @@ pub async fn apply_overrides(
                 let mut guard = core.overrides.lock().await;
                 *guard = prev_memory;
             }
-            match previous_persisted {
+            let restore_file = match previous_persisted {
                 Some(raw) => {
-                    let _ = crate::core::storage::atomic_write_text(
-                        &core.paths.overrides_file,
-                        &raw,
-                        false,
-                    );
+                    crate::core::storage::atomic_write_text(&core.paths.overrides_file, &raw, false)
                 }
-                None => {
-                    let _ = fs::remove_file(&core.paths.overrides_file);
-                }
+                None => match fs::remove_file(&core.paths.overrides_file) {
+                    Ok(()) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error.to_string()),
+                },
+            };
+            let mut combined = err;
+            if let Err(restore_err) = restore_file {
+                combined = format!("{combined}; {restore_err}");
+            }
+            // The failed reload may have stopped the previously healthy core.
+            // Reapply the restored on-disk overrides/memory state so recovery
+            // failures are reported instead of leaving Vanta silently offline.
+            if let Err(recover_err) = core.reload_or_start(&app).await {
+                core.set_last_error(Some(recover_err.clone())).await;
+                combined = format!(
+                    "{combined}; {}",
+                    t!("core.manager.reloadFailedAfterUpdate", err = recover_err)
+                );
             }
             Ok(rejected_apply_result(
                 localized,
                 plan.policies,
-                Some(apply_runtime_error("reload-failed", err)),
+                Some(apply_runtime_error("reload-failed", combined)),
             ))
         }
     }

@@ -30,6 +30,11 @@ pub struct ProxyGroupView {
 pub struct MihomoProxiesView {
     pub groups: Vec<ProxyGroupView>,
     pub nodes: BTreeMap<String, ProxyNodeView>,
+    /// Raw `GLOBAL` selector, kept out of `groups` for the existing group-list
+    /// contract but exposed so the frontend's single route resolver can include
+    /// it for global mode. `None` when Mihomo did not expose a GLOBAL group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_group: Option<ProxyGroupView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -176,7 +181,9 @@ pub struct NetworkDiagnosticsReport {
     pub kind: String,
     pub core_running: bool,
     pub mode: String,
-    /// Resolved policy chain from the same backend snapshot, ending at the probe leaf.
+    /// Explicit probe leaf supplied by the caller (the frontend owns policy-chain
+    /// expansion), or empty when no probe node was provided. Never contains an
+    /// expanded or synthetic `GLOBAL` chain.
     pub route_chain: Vec<String>,
     pub dns: Option<DiagnosticDnsStage>,
     pub rule_match: Option<super::RuleTestResult>,

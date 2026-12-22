@@ -7,6 +7,7 @@ use chrono::Utc;
 use reqwest::header::{HeaderName, HeaderValue};
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use uuid::Uuid;
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -259,7 +260,7 @@ pub fn write_v1_backup_if_absent(paths: &AppPaths, raw_json: &str) -> Result<(),
     if paths.overrides_v1_backup_file.exists() {
         return Ok(());
     }
-    crate::core::storage::atomic_write_text(&paths.overrides_v1_backup_file, raw_json, false)
+    crate::core::storage::atomic_write_text(&paths.overrides_v1_backup_file, raw_json, true)
 }
 
 pub fn load_migration_report(paths: &AppPaths) -> Option<Vec<Diagnostic>> {
@@ -326,7 +327,7 @@ pub fn read_profile_yaml(paths: &AppPaths, id: &str) -> Result<String, String> {
 
 pub fn write_profile_yaml(paths: &AppPaths, id: &str, yaml: &str) -> Result<(), String> {
     validate_profile_id(id)?;
-    atomic_write_text(&paths.profile_yaml(id), yaml, false)
+    atomic_write_text(&paths.profile_yaml(id), yaml, true)
 }
 
 pub fn has_profile_yaml_backup(paths: &AppPaths, id: &str) -> bool {
@@ -344,7 +345,33 @@ pub fn read_profile_yaml_backup(paths: &AppPaths, id: &str) -> Result<String, St
 
 pub fn write_profile_yaml_backup(paths: &AppPaths, id: &str, yaml: &str) -> Result<(), String> {
     validate_profile_id(id)?;
-    atomic_write_text(&paths.profile_yaml_backup(id), yaml, false)
+    atomic_write_text(&paths.profile_yaml_backup(id), yaml, true)
+}
+
+/// Tighten permissions on raw profile/backup files created by older versions
+/// that wrote credential-bearing YAML with the process default (often 0644).
+pub fn harden_existing_profile_permissions(paths: &AppPaths) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut files = vec![paths.overrides_v1_backup_file.clone()];
+        if let Ok(entries) = fs::read_dir(&paths.profiles_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.ends_with(".yaml") || name.ends_with(".yaml.bak") {
+                    files.push(entry.path());
+                }
+            }
+        }
+        for path in files {
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if metadata.is_file() && metadata.permissions().mode() & 0o077 != 0 {
+                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -364,7 +391,7 @@ pub(crate) fn write_profile_backup_meta(
     validate_profile_id(id)?;
     let encoded = serde_json::to_string(meta)
         .map_err(|e| t!("core.profile.writeProfileYamlFailed", e = e))?;
-    atomic_write_text(&paths.profile_yaml_backup_meta(id), &encoded, false)
+    atomic_write_text(&paths.profile_yaml_backup_meta(id), &encoded, true)
 }
 
 pub(crate) fn write_profile_backup(
@@ -374,6 +401,10 @@ pub(crate) fn write_profile_backup(
     meta: &ProfileMeta,
 ) -> Result<(), String> {
     validate_profile_id(id)?;
+    let backup_yaml_path = paths.profile_yaml_backup(id);
+    let backup_meta_path = paths.profile_yaml_backup_meta(id);
+    let previous_yaml = fs::read_to_string(&backup_yaml_path).ok();
+    let previous_meta = fs::read_to_string(&backup_meta_path).ok();
     write_profile_yaml_backup(paths, id, yaml)?;
     let backup_meta = ProfileBackupMeta {
         used_bytes: meta.used_bytes,
@@ -382,11 +413,50 @@ pub(crate) fn write_profile_backup(
         updated_at: meta.updated_at,
     };
     if let Err(err) = write_profile_backup_meta(paths, id, &backup_meta) {
-        let _ = fs::remove_file(paths.profile_yaml_backup(id));
-        let _ = fs::remove_file(paths.profile_yaml_backup_meta(id));
-        return Err(err);
+        let yaml_restore =
+            restore_optional_profile_file(&backup_yaml_path, previous_yaml.as_deref());
+        let meta_restore =
+            restore_optional_profile_file(&backup_meta_path, previous_meta.as_deref());
+        return match (yaml_restore, meta_restore) {
+            (Ok(()), Ok(())) => Err(err),
+            (yaml_res, meta_res) => Err(format!(
+                "{err}; backup rollback failed: yaml={yaml_res:?}, meta={meta_res:?}"
+            )),
+        };
     }
     Ok(())
+}
+
+fn restore_optional_profile_file(path: &Path, previous: Option<&str>) -> Result<(), String> {
+    match previous {
+        Some(contents) => atomic_write_text(path, contents, false),
+        None => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        },
+    }
+}
+
+fn with_rollback_error(error: String, rollback: Result<(), String>) -> String {
+    match rollback {
+        Ok(()) => error,
+        Err(rollback_err) => format!("{error}; {rollback_err}"),
+    }
+}
+
+fn insert_new_profile_and_save(
+    paths: &AppPaths,
+    mut profiles: Vec<ProfileMeta>,
+    meta: &ProfileMeta,
+) -> Result<(), String> {
+    profiles.insert(0, meta.clone());
+    save_profiles(paths, &profiles).map_err(|err| {
+        with_rollback_error(
+            err,
+            restore_optional_profile_file(&paths.profile_yaml(&meta.id), None),
+        )
+    })
 }
 
 pub(crate) fn read_profile_backup_meta(paths: &AppPaths, id: &str) -> Option<ProfileBackupMeta> {
@@ -539,10 +609,9 @@ pub fn commit_rolled_back_profile(
 
     let updated = target.clone();
     if let Err(err) = save_profiles(paths, &profiles) {
-        if let Some(previous) = current_yaml.as_deref() {
-            let _ = write_profile_yaml(paths, id, previous);
-        }
-        return Err(err);
+        let rollback =
+            restore_optional_profile_file(&paths.profile_yaml(id), current_yaml.as_deref());
+        return Err(with_rollback_error(err, rollback));
     }
     remove_profile_yaml_backup(paths, id);
     Ok(updated)
@@ -855,9 +924,7 @@ pub fn save_fetched_remote_profile(
         has_previous_version: false,
     };
 
-    let mut profiles = load_profiles(paths);
-    profiles.insert(0, meta.clone());
-    save_profiles(paths, &profiles)?;
+    insert_new_profile_and_save(paths, load_profiles(paths), &meta)?;
     Ok(meta)
 }
 
@@ -875,6 +942,7 @@ pub fn commit_refreshed_remote_profile(
         .ok_or_else(|| t!("commands.profileNotFound"))?;
 
     let (node_count, rule_count) = count_yaml_entities(&body);
+    let previous_yaml = fs::read_to_string(paths.profile_yaml(id)).ok();
     write_profile_yaml(paths, id, &body)?;
 
     let target = &mut profiles[idx];
@@ -886,7 +954,11 @@ pub fn commit_refreshed_remote_profile(
     target.rule_count = rule_count;
 
     let updated = target.clone();
-    save_profiles(paths, &profiles)?;
+    if let Err(err) = save_profiles(paths, &profiles) {
+        let rollback =
+            restore_optional_profile_file(&paths.profile_yaml(id), previous_yaml.as_deref());
+        return Err(with_rollback_error(err, rollback));
+    }
     Ok(updated)
 }
 
@@ -921,9 +993,7 @@ pub fn import_local_profile(
         has_previous_version: false,
     };
 
-    let mut profiles = load_profiles(paths);
-    profiles.insert(0, meta.clone());
-    save_profiles(paths, &profiles)?;
+    insert_new_profile_and_save(paths, load_profiles(paths), &meta)?;
     Ok(meta)
 }
 
@@ -1411,6 +1481,78 @@ rules:
         write_profile_yaml_backup(&paths, &meta.id, "proxies: []\n").unwrap();
         delete_profile(&paths, &meta.id).unwrap();
         assert!(!paths.profile_yaml_backup(&meta.id).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn profile_yaml_and_backup_are_owner_only_and_refresh_rolls_back_on_index_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root =
+            std::env::temp_dir().join(format!("vanta-profile-tx-{}", Uuid::new_v4().simple()));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let meta = import_local_profile(
+            &paths,
+            "Test".into(),
+            "proxies:\n  - { name: N1, type: ss, password: secret }\nrules:\n  - MATCH,DIRECT\n"
+                .into(),
+        )
+        .unwrap();
+        let mode = fs::metadata(paths.profile_yaml(&meta.id))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "raw profile YAML must not be group/world readable"
+        );
+        let previous_yaml = read_profile_yaml(&paths, &meta.id).unwrap();
+        let previous_meta = load_profiles(&paths)[0].clone();
+
+        // Make only the index directory read-only: YAML subdirectory stays writable,
+        // so the YAML write succeeds and the subsequent index write must roll it back.
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o555)).unwrap();
+        let result = commit_refreshed_remote_profile(
+            &paths,
+            &meta.id,
+            "proxies: []\nrules:\n  - MATCH,DIRECT\n".into(),
+            ProfileUserInfo::default(),
+        );
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            result.is_err(),
+            "read-only index directory must fail the refresh"
+        );
+        assert_eq!(read_profile_yaml(&paths, &meta.id).unwrap(), previous_yaml);
+        let after = load_profiles(&paths);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].updated_at, previous_meta.updated_at);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failed_backup_meta_write_restores_the_previous_backup_yaml() {
+        let root =
+            std::env::temp_dir().join(format!("vanta-profile-bak-tx-{}", Uuid::new_v4().simple()));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let meta = import_local_profile(
+            &paths,
+            "Test".into(),
+            "proxies: []\nrules:\n  - MATCH,DIRECT\n".into(),
+        )
+        .unwrap();
+        write_profile_yaml_backup(&paths, &meta.id, "old-backup").unwrap();
+        let meta_path = paths.profile_yaml_backup_meta(&meta.id);
+        // A directory at the meta path makes the second atomic rename fail.
+        fs::create_dir_all(&meta_path).unwrap();
+        let result = write_profile_backup(&paths, &meta.id, "new-backup", &meta);
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read_to_string(paths.profile_yaml_backup(&meta.id)).unwrap(),
+            "old-backup"
+        );
         let _ = fs::remove_dir_all(root);
     }
 }

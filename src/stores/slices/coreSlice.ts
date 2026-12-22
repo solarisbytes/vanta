@@ -35,19 +35,37 @@ function serviceReady(state: AppState): boolean {
   );
 }
 
+/**
+ * Core mutations require the Tauri desktop runtime. The plain-browser Vite dev
+ * demo may still simulate success, but a production web bundle must not report
+ * fake success for actions that never reached a backend.
+ */
+function desktopActionAvailable(get: () => AppState): boolean {
+  if (isTauriRuntime() || import.meta.env.DEV) return true;
+  get().pushToast({ title: i18n.t("rules.test.unavailable"), variant: "error" });
+  return false;
+}
+
+// Track the newest updateSettings request per field so a slow failure from an
+// older request cannot roll back a newer optimistic value for the same field.
+let settingsRequestSeq = 0;
+const latestSettingsRequestByField = new Map<string, number>();
+
 export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (set, get) => ({
-  coreRunning: !isTauriRuntime(),
-  coreStartedAt: isTauriRuntime() ? null : Date.now() - 1000 * (14 * 60 + 32),
-  coreVersion: isTauriRuntime()
-    ? i18n.t("store.core.detectingVersion")
-    : "Mihomo v1.19.2 (Preview)",
+  coreRunning: !isTauriRuntime() && import.meta.env.DEV,
+  coreStartedAt:
+    !isTauriRuntime() && import.meta.env.DEV ? Date.now() - 1000 * (14 * 60 + 32) : null,
+  coreVersion:
+    !isTauriRuntime() && import.meta.env.DEV
+      ? "Mihomo v1.19.2 (Preview)"
+      : i18n.t("store.core.detectingVersion"),
   binaryFound: true,
   lastError: null,
   storageWarning: null,
   mode: "rule",
   desiredMode: "rule",
-  systemProxy: !isTauriRuntime(),
-  desiredSystemProxy: !isTauriRuntime(),
+  systemProxy: !isTauriRuntime() && import.meta.env.DEV,
+  desiredSystemProxy: !isTauriRuntime() && import.meta.env.DEV,
   tunEnabled: false,
   tunSupported: true,
   leakProtectionEnabled: false,
@@ -159,6 +177,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   setMode: async (mode) => {
+    if (!desktopActionAvailable(get)) return;
     const prev = get().mode;
     set({ mode });
     try {
@@ -174,6 +193,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   toggleSystemProxy: async (next) => {
+    if (!desktopActionAvailable(get)) return;
     const prev = get().systemProxy;
     const enabled = next ?? !prev;
     // The backend re-applies even when the saved intent already matches, so
@@ -197,6 +217,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   toggleTun: async (next) => {
+    if (!desktopActionAvailable(get)) return;
     const prev = get().tunEnabled;
     const prevLeakProtection = get().leakProtectionEnabled;
     const enabled = next ?? !prev;
@@ -223,6 +244,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   toggleLeakProtection: async (next) => {
+    if (!desktopActionAvailable(get)) return;
     const prevEnabled = get().leakProtectionEnabled;
     const prevTun = get().tunEnabled;
     const enabled = next ?? !prevEnabled;
@@ -257,6 +279,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   toggleLeakProtectionStrict: async (next) => {
+    if (!desktopActionAvailable(get)) return;
     const prev = get().leakProtectionStrict;
     const strict = next ?? !prev;
     if (strict === prev || !get().leakProtectionEnabled) return;
@@ -276,6 +299,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   installService: async () => {
+    if (!desktopActionAvailable(get)) return false;
     if (!isTauriRuntime()) {
       set({ serviceInstalled: true, serviceRunning: true, serviceCoreOutdated: false });
       return true;
@@ -298,6 +322,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   uninstallService: async () => {
+    if (!desktopActionAvailable(get)) return;
     if (!isTauriRuntime()) {
       set({
         serviceInstalled: false,
@@ -322,6 +347,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   startCore: async () => {
+    if (!desktopActionAvailable(get)) return;
     try {
       const status = await ipcStartCore();
       if (status) get().applyRuntimeStatus(status);
@@ -332,6 +358,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   stopCore: async () => {
+    if (!desktopActionAvailable(get)) return;
     try {
       const status = await ipcStopCore();
       if (status) get().applyRuntimeStatus(status);
@@ -342,6 +369,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   restartCore: async () => {
+    if (!desktopActionAvailable(get)) return;
     try {
       const status = await ipcRestartCore();
       if (status) get().applyRuntimeStatus(status);
@@ -352,23 +380,45 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   updateSettings: async (patch) => {
+    if (!desktopActionAvailable(get)) return;
+    const keys = Object.keys(patch) as Array<keyof SettingsPatch>;
+    if (keys.length === 0) return;
+
+    const seq = ++settingsRequestSeq;
     const prevSnapshot: Partial<AppState> = {};
     const current = get();
-    for (const key of Object.keys(patch) as Array<keyof SettingsPatch>) {
+    for (const key of keys) {
       (prevSnapshot as Record<string, unknown>)[key] = current[key];
+      latestSettingsRequestByField.set(key, seq);
     }
     set(patch);
+
+    const isLatestForAllFields = () =>
+      keys.every((key) => latestSettingsRequestByField.get(key) === seq);
+
     try {
       const status = await ipcSaveSettings(patch);
+      // A newer request for any patched field owns the optimistic state now;
+      // skip both the stale runtime snapshot and its success toast.
+      if (!isLatestForAllFields()) return;
       if (status) get().applyRuntimeStatus(status);
       get().pushToast({ title: i18n.t("store.core.settingsSaved"), variant: "success" });
     } catch (err) {
-      set(prevSnapshot);
+      const rollback: Partial<AppState> = {};
+      let rolledBack = false;
+      for (const key of keys) {
+        if (latestSettingsRequestByField.get(key) !== seq) continue;
+        (rollback as Record<string, unknown>)[key] = (prevSnapshot as Record<string, unknown>)[key];
+        rolledBack = true;
+      }
+      if (!rolledBack) return;
+      set(rollback);
       showErrorToast(get().pushToast, i18n.t("store.core.settingsSaveFailed"), err);
     }
   },
   applyGeodataStatus: (status) => set({ geodataStatus: status }),
   refreshGeodata: async () => {
+    if (!desktopActionAvailable(get)) return;
     if (get().geodataUpdating) return;
     set({ geodataUpdating: true });
     try {
@@ -383,6 +433,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
   },
   applyCoreUpdateStatus: (status) => set({ coreUpdateStatus: status }),
   updateCore: async () => {
+    if (!desktopActionAvailable(get)) return;
     if (get().coreUpdating) return;
     const before = get().coreUpdateStatus;
     set({ coreUpdating: true });
@@ -427,6 +478,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
   applyAppUpdateStatus: (status) => set({ appUpdateStatus: status }),
   applyAppUpdateProgress: (progress) => set({ appUpdateProgress: progress }),
   checkAppUpdate: async () => {
+    if (!desktopActionAvailable(get)) return;
     if (get().appUpdateChecking || get().appUpdateInstalling) return;
     set({ appUpdateChecking: true });
     try {
@@ -459,6 +511,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   installAppUpdate: async () => {
+    if (!desktopActionAvailable(get)) return;
     if (get().appUpdateInstalling || get().appUpdateChecking) return;
     set({ appUpdateInstalling: true, appUpdateProgress: null });
     try {
@@ -485,6 +538,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     }
   },
   restartApp: async () => {
+    if (!desktopActionAvailable(get)) return;
     try {
       await ipcRestartApp();
     } catch (err) {

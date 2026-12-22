@@ -12,6 +12,7 @@ use std::path::Path;
 use url::Url;
 
 const MAX_LIST_PAGES: usize = 10;
+const MAX_ERROR_BODY_BYTES: usize = 256 * 1024;
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 pub struct S3Store {
@@ -203,7 +204,9 @@ impl S3Store {
 
 async fn response_error(action: &str, response: reqwest::Response) -> String {
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
+    let body = read_limited_text(response, MAX_ERROR_BODY_BYTES, action)
+        .await
+        .unwrap_or_default();
     let (code, message) = parse_s3_error(&body);
     describe_s3_error(code.as_deref(), message.as_deref(), status, action)
 }
@@ -650,6 +653,64 @@ fn parse_list_objects_response(xml: &str) -> Result<ListObjectsResponse, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn fake_response(body: Vec<u8>, with_content_length: bool) -> reqwest::Response {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request).await;
+            if with_content_length {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            } else {
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                for chunk in body.chunks(32) {
+                    let _ = stream
+                        .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                        .await;
+                    let _ = stream.write_all(chunk).await;
+                    let _ = stream.write_all(b"\r\n").await;
+                }
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+            }
+        });
+        reqwest::Client::new()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bounds_s3_response_bodies_with_or_without_content_length() {
+        for with_content_length in [true, false] {
+            let response = fake_response(vec![b'x'; 256], with_content_length).await;
+            let err = read_limited_text(response, 64, "S3").await.unwrap_err();
+            assert!(!err.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn trims_s3_error_detail_from_an_oversized_response() {
+        let response = fake_response(vec![b'x'; MAX_ERROR_BODY_BYTES + 1], false).await;
+        let err = response_error("test", response).await;
+        assert!(err.len() < 1024);
+    }
 
     #[test]
     fn sigv4_matches_aws_get_object_test_vector() {

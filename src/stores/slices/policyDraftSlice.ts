@@ -122,6 +122,23 @@ function reconcileDirtyDraftRules(
   };
 }
 
+/**
+ * Overrides must be loaded before any draft can be edited or applied. Before a
+ * successful load the empty `policySaved` placeholder is not a real overrides
+ * file, so applying it would overwrite the user's backend configuration.
+ */
+function overridesNotReady(get: () => AppState, notify: boolean): boolean {
+  if (get().overridesHydrated) return false;
+  if (notify) {
+    get().pushToast({
+      title: i18n.t("policies.apply.failedTitle"),
+      description: get().overridesLoadError ?? i18n.t("store.ui.loadBackendFailed"),
+      variant: "error",
+    });
+  }
+  return true;
+}
+
 function drainQueuedExternalEvent(
   get: () => AppState,
   set: (partial: Partial<AppState>) => void
@@ -161,12 +178,16 @@ export const createPolicyDraftSlice: StateCreator<AppState, [], [], PolicyDraftS
             policySaved: normalized,
             policyExternalConflict: true,
             policyLastApplyDiagnostics: null,
+            overridesHydrated: true,
+            overridesLoadError: null,
           }
         : {
             policySaved: normalized,
             policyDraft: normalized,
             policyExternalConflict: false,
             policyLastApplyDiagnostics: null,
+            overridesHydrated: true,
+            overridesLoadError: null,
           }
     );
   },
@@ -196,6 +217,7 @@ export const createPolicyDraftSlice: StateCreator<AppState, [], [], PolicyDraftS
   },
 
   dispatchPolicyDraft: (cmd) => {
+    if (overridesNotReady(get, false)) return;
     set((state) => {
       const nextDraft = applyDraftCommand(state.policyDraft, cmd);
       const nextSelected =
@@ -218,6 +240,7 @@ export const createPolicyDraftSlice: StateCreator<AppState, [], [], PolicyDraftS
   },
 
   discardPolicyDraft: () => {
+    if (overridesNotReady(get, false)) return;
     set((state) => ({
       policyDraft: state.policySaved,
       newlyCreatedPolicyId: null,
@@ -232,8 +255,10 @@ export const createPolicyDraftSlice: StateCreator<AppState, [], [], PolicyDraftS
     }));
   },
 
-  applyPolicyDraft: (options) =>
-    enqueueApply(async () => {
+  applyPolicyDraft: (options) => {
+    if (overridesNotReady(get, true)) return Promise.resolve(null);
+    return enqueueApply(async () => {
+      if (overridesNotReady(get, true)) return null;
       const draft = canonicalizeOverrides(get().policyDraft);
       const hash = draftFingerprint(draft);
       set({
@@ -333,10 +358,13 @@ export const createPolicyDraftSlice: StateCreator<AppState, [], [], PolicyDraftS
         }
         throw err;
       }
-    }),
+    });
+  },
 
-  commitPolicyOverrides: (next, options) =>
-    enqueueApply(async () => {
+  commitPolicyOverrides: (next, options) => {
+    if (overridesNotReady(get, true)) return Promise.resolve(null);
+    return enqueueApply(async () => {
+      if (overridesNotReady(get, true)) return null;
       const current = get();
       const resolved = typeof next === "function" ? next(current) : next;
       const normalized = canonicalizeOverrides(resolved);
@@ -433,10 +461,19 @@ export const createPolicyDraftSlice: StateCreator<AppState, [], [], PolicyDraftS
         drainQueuedExternalEvent(get, set);
         return null;
       }
-    }),
+    });
+  },
 
-  applyExternalOverrides: (next, source = "external") =>
-    enqueueApply(async () => {
+  applyExternalOverrides: (next, source = "external") => {
+    if (overridesNotReady(get, true)) {
+      return Promise.reject(
+        new Error(get().overridesLoadError ?? i18n.t("store.ui.loadBackendFailed"))
+      );
+    }
+    return enqueueApply(async () => {
+      if (overridesNotReady(get, true)) {
+        throw new Error(get().overridesLoadError ?? i18n.t("store.ui.loadBackendFailed"));
+      }
       const normalized = canonicalizeOverrides(next);
       const hash = draftFingerprint(normalized);
       set({
@@ -472,6 +509,8 @@ export const createPolicyDraftSlice: StateCreator<AppState, [], [], PolicyDraftS
           policyPendingApply: null,
           policyLastRevision: nextRevision,
           policyLastApplyDiagnostics: result.diagnostics,
+          overridesHydrated: true,
+          overridesLoadError: null,
         });
         void get().syncMihomoData();
         void get().loadPolicyWorkspace();
@@ -483,7 +522,8 @@ export const createPolicyDraftSlice: StateCreator<AppState, [], [], PolicyDraftS
       } finally {
         drainQueuedExternalEvent(get, set);
       }
-    }),
+    });
+  },
 
   dismissMigrationReport: async () => {
     try {
@@ -545,6 +585,8 @@ export const createPolicyDraftSlice: StateCreator<AppState, [], [], PolicyDraftS
         policyExternalConflict: false,
         newlyCreatedPolicyId: null,
         policyLastApplyDiagnostics: null,
+        overridesHydrated: true,
+        overridesLoadError: null,
       });
       void get().loadPolicyWorkspace();
     } else {
@@ -552,6 +594,8 @@ export const createPolicyDraftSlice: StateCreator<AppState, [], [], PolicyDraftS
         policySaved: normalized,
         policyLastRevision: event.revision,
         policyExternalConflict: true,
+        overridesHydrated: true,
+        overridesLoadError: null,
       });
     }
   },

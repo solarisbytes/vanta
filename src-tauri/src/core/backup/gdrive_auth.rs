@@ -3,19 +3,162 @@ use crate::t;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use url::Url;
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(180);
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Lifetime of a pending OAuth credential that was handed to the WebView as an
+/// opaque token.
+const PENDING_CREDENTIAL_TTL: Duration = Duration::from_secs(10 * 60);
+/// Upper bound on pending credentials kept in memory.
+const MAX_PENDING_CREDENTIALS: usize = 8;
+/// Marker prefix the frontend stores in a channel secret / connection secret to
+/// reference a pending credential without ever seeing its contents.
+pub const CREDENTIAL_TOKEN_PREFIX: &str = "vanta-gdrive-token:";
+const MAX_OAUTH_ERROR_BODY_BYTES: usize = 256 * 1024;
+const MAX_OAUTH_JSON_BODY_BYTES: usize = 1024 * 1024;
+
+async fn read_oauth_body_limited(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    crate::core::read_response_bytes_limited(
+        response,
+        max_bytes,
+        || t!("backup.s3.responseTooLarge", label = "Google Drive"),
+        |e| t!("backup.gdrive.connectFailed", e = e),
+    )
+    .await
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GDriveAuthResult {
     pub account_email: String,
+    /// Opaque, short-lived handle for the credential kept in Rust memory. The
+    /// refresh token and client secret never cross the IPC boundary.
+    pub credential_token: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GDriveStoredCredential {
     pub refresh_token: String,
+    pub client_secret: String,
+}
+
+struct PendingCredential {
+    credential: GDriveStoredCredential,
+    created_at: Instant,
+}
+
+#[derive(Default)]
+struct CredentialSlots {
+    entries: HashMap<String, PendingCredential>,
+}
+
+impl CredentialSlots {
+    fn purge_expired(&mut self, now: Instant) {
+        self.entries.retain(|_, entry| {
+            now.saturating_duration_since(entry.created_at) < PENDING_CREDENTIAL_TTL
+        });
+    }
+
+    fn insert(&mut self, token: String, credential: GDriveStoredCredential, now: Instant) {
+        self.purge_expired(now);
+        if self.entries.len() >= MAX_PENDING_CREDENTIALS {
+            if let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.created_at)
+                .map(|(token, _)| token.clone())
+            {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(
+            token,
+            PendingCredential {
+                credential,
+                created_at: now,
+            },
+        );
+    }
+
+    fn peek(&mut self, token: &str, now: Instant) -> Option<GDriveStoredCredential> {
+        self.purge_expired(now);
+        self.entries
+            .get(token)
+            .map(|entry| entry.credential.clone())
+    }
+
+    fn clear(&mut self, token: &str) {
+        self.entries.remove(token);
+    }
+}
+
+fn credential_slots() -> &'static Mutex<CredentialSlots> {
+    static SLOTS: OnceLock<Mutex<CredentialSlots>> = OnceLock::new();
+    SLOTS.get_or_init(|| Mutex::new(CredentialSlots::default()))
+}
+
+fn with_credential_slots<T>(f: impl FnOnce(&mut CredentialSlots) -> T) -> T {
+    let mut slots = credential_slots()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f(&mut slots)
+}
+
+/// Keep the OAuth credential in Rust memory and return an opaque token the
+/// WebView can pass back on save/test. The refresh token and client secret
+/// never leave the backend.
+pub fn stash_gdrive_credential(refresh_token: String, client_secret: String) -> String {
+    let token = random_token();
+    with_credential_slots(|slots| {
+        slots.insert(
+            token.clone(),
+            GDriveStoredCredential {
+                refresh_token,
+                client_secret,
+            },
+            Instant::now(),
+        );
+    });
+    token
+}
+
+/// Copy a pending credential out without consuming it, so validation failures
+/// and connection tests can be retried until the TTL expires.
+pub fn peek_gdrive_credential(token: &str) -> Option<GDriveStoredCredential> {
+    with_credential_slots(|slots| slots.peek(token, Instant::now()))
+}
+
+/// Drop a pending credential after it has been persisted (or disconnected).
+pub fn clear_gdrive_credential(token: &str) {
+    with_credential_slots(|slots| slots.clear(token));
+}
+
+/// Returns the opaque token when `secret` is a pending-credential marker.
+pub fn credential_token_from_secret(secret: &str) -> Option<&str> {
+    secret.trim().strip_prefix(CREDENTIAL_TOKEN_PREFIX)
+}
+
+/// Resolve a marker (`vanta-gdrive-token:<token>`) to the credential JSON the
+/// backup config expects. Returns `None` when `secret` is not a marker.
+pub fn resolve_credential_marker(secret: &str) -> Option<Result<String, String>> {
+    let token = credential_token_from_secret(secret)?;
+    let Some(credential) = peek_gdrive_credential(token) else {
+        return Some(Err(t!("backup.gdrive.missingRefreshToken")));
+    };
+    let blob = gdrive::GDriveSecret {
+        refresh_token: credential.refresh_token,
+        client_secret: credential.client_secret,
+    };
+    Some(serde_json::to_string(&blob).map_err(|e| t!("backup.gdrive.invalidSecret", e = e)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,13 +249,23 @@ pub async fn sign_in(
         .send()
         .await
         .map_err(|e| t!("backup.gdrive.connectFailed", e = e))?;
+    drop(form);
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
+    let body = read_oauth_body_limited(
+        response,
+        if status.is_success() {
+            MAX_OAUTH_JSON_BODY_BYTES
+        } else {
+            MAX_OAUTH_ERROR_BODY_BYTES
+        },
+    )
+    .await?;
     if !status.is_success() {
+        let body = String::from_utf8_lossy(&body);
         return Err(gdrive::token_error_message(&body, status));
     }
     let token: AuthTokenResponse =
-        serde_json::from_str(&body).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
+        serde_json::from_slice(&body).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
     if token
         .scope
         .as_deref()
@@ -130,9 +283,10 @@ pub async fn sign_in(
         .ok_or_else(|| t!("backup.gdrive.missingAccessToken"))?;
     let account_email = fetch_email(&client, &access_token).await?;
     gdrive::invalidate_cached_token(&client_id, &refresh_token);
+    let credential_token = stash_gdrive_credential(refresh_token, client_secret);
     Ok(GDriveAuthResult {
         account_email,
-        refresh_token,
+        credential_token,
     })
 }
 
@@ -187,6 +341,14 @@ async fn wait_for_callback(listener: &TcpListener, expected_state: &str) -> Resu
             send_plain(&mut stream, "404 Not Found", "Not Found").await;
             continue;
         }
+        // Validate the state before acting on either success or error callbacks
+        // so a forged denial cannot terminate a legitimate pending sign-in.
+        let state = param("state").unwrap_or_default();
+        if state != expected_state {
+            let message = t!("backup.gdrive.authStateMismatch");
+            send_callback_page(&mut stream, "400 Bad Request", &message).await;
+            return Err(message);
+        }
         if let Some(error) = param("error") {
             let page = t!("backup.gdrive.authDeniedPage");
             send_callback_page(&mut stream, "200 OK", &page).await;
@@ -195,12 +357,6 @@ async fn wait_for_callback(listener: &TcpListener, expected_state: &str) -> Resu
             } else {
                 t!("backup.gdrive.authFailed", detail = error)
             });
-        }
-        let state = param("state").unwrap_or_default();
-        if state != expected_state {
-            let message = t!("backup.gdrive.authStateMismatch");
-            send_callback_page(&mut stream, "400 Bad Request", &message).await;
-            return Err(message);
         }
         let Some(code) = param("code").filter(|value| !value.is_empty()) else {
             let message = t!("backup.gdrive.authCallbackFailed");
@@ -322,15 +478,16 @@ async fn fetch_email(client: &reqwest::Client, access_token: &str) -> Result<Str
         .await
         .map_err(|e| t!("backup.gdrive.connectFailed", e = e))?;
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
     if !status.is_success() {
+        let _ = read_oauth_body_limited(response, MAX_OAUTH_ERROR_BODY_BYTES).await;
         return Err(t!(
             "backup.gdrive.authFailed",
             detail = format!("HTTP {}", status.as_u16())
         ));
     }
+    let body = read_oauth_body_limited(response, MAX_OAUTH_JSON_BODY_BYTES).await?;
     let info: UserInfo =
-        serde_json::from_str(&body).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
+        serde_json::from_slice(&body).map_err(|e| t!("backup.gdrive.invalidResponse", e = e))?;
     info.email
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| t!("backup.gdrive.missingEmail"))
@@ -339,6 +496,60 @@ async fn fetch_email(client: &reqwest::Client, access_token: &str) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn fake_oauth_response(body: Vec<u8>, with_content_length: bool) -> reqwest::Response {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request).await;
+            if with_content_length {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            } else {
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                for chunk in body.chunks(32) {
+                    let _ = stream
+                        .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                        .await;
+                    let _ = stream.write_all(chunk).await;
+                    let _ = stream.write_all(b"\r\n").await;
+                }
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+            }
+        });
+        reqwest::Client::new()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bounds_oauth_response_bodies_with_or_without_content_length() {
+        for with_content_length in [true, false] {
+            let response = fake_oauth_response(vec![b'x'; 256], with_content_length).await;
+            assert!(read_oauth_body_limited(response, 64).await.is_err());
+        }
+        let body = br#"{"email":"a@b.c"}"#.to_vec();
+        let expected_len = body.len();
+        let response = fake_oauth_response(body, true).await;
+        assert_eq!(
+            read_oauth_body_limited(response, 64).await.unwrap().len(),
+            expected_len
+        );
+    }
 
     #[test]
     fn pkce_challenge_matches_rfc7636_vector() {
@@ -425,5 +636,128 @@ mod tests {
 
         let err = server.await.unwrap().unwrap_err();
         assert!(err.contains("校验失败"));
+    }
+
+    #[tokio::test]
+    async fn loopback_callback_rejects_error_with_mismatched_state() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { wait_for_callback(&listener, "expected").await });
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"GET /?state=wrong&error=access_denied HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut buffer = [0u8; 1024];
+        let count = client.read(&mut buffer).await.unwrap();
+        assert!(String::from_utf8_lossy(&buffer[..count]).contains("400"));
+
+        let err = server.await.unwrap().unwrap_err();
+        assert!(err.contains("校验失败"));
+        assert!(!err.contains("已取消"));
+    }
+
+    #[tokio::test]
+    async fn loopback_callback_accepts_error_with_matching_state() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { wait_for_callback(&listener, "expected").await });
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(
+                b"GET /?state=expected&error=access_denied HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut buffer = [0u8; 1024];
+        let count = client.read(&mut buffer).await.unwrap();
+        assert!(String::from_utf8_lossy(&buffer[..count]).contains("200 OK"));
+
+        let err = server.await.unwrap().unwrap_err();
+        assert!(err.contains("已取消"));
+    }
+
+    #[test]
+    fn auth_result_only_exposes_an_opaque_credential_token() {
+        let result = GDriveAuthResult {
+            account_email: "user@example.com".to_string(),
+            credential_token: "opaque-token".to_string(),
+        };
+        let value = serde_json::to_value(&result).unwrap();
+        assert_eq!(value["accountEmail"], "user@example.com");
+        assert_eq!(value["credentialToken"], "opaque-token");
+        assert!(value.get("refreshToken").is_none());
+        assert!(value.get("refresh_token").is_none());
+    }
+
+    #[test]
+    fn pending_credential_is_retryable_and_clearable() {
+        let token = stash_gdrive_credential("rt-secret".to_string(), "cs-secret".to_string());
+        assert!(!token.is_empty());
+        assert!(!token.contains("rt-secret"));
+        assert!(!token.contains("cs-secret"));
+        let expected = GDriveStoredCredential {
+            refresh_token: "rt-secret".to_string(),
+            client_secret: "cs-secret".to_string(),
+        };
+        assert_eq!(peek_gdrive_credential(&token), Some(expected.clone()));
+        // Peeking must not consume the slot: validation retries and connection
+        // tests before the final save rely on the same handle.
+        assert_eq!(peek_gdrive_credential(&token), Some(expected));
+
+        let marker = format!("{CREDENTIAL_TOKEN_PREFIX}{token}");
+        let resolved = resolve_credential_marker(&marker).unwrap().unwrap();
+        let parsed: gdrive::GDriveSecret = serde_json::from_str(&resolved).unwrap();
+        assert_eq!(parsed.refresh_token, "rt-secret");
+        assert_eq!(parsed.client_secret, "cs-secret");
+        assert!(resolve_credential_marker("plain-secret").is_none());
+
+        clear_gdrive_credential(&token);
+        assert!(peek_gdrive_credential(&token).is_none());
+        assert!(resolve_credential_marker(&marker).unwrap().is_err());
+    }
+
+    fn stored(name: &str) -> GDriveStoredCredential {
+        GDriveStoredCredential {
+            refresh_token: name.to_string(),
+            client_secret: String::new(),
+        }
+    }
+
+    #[test]
+    fn pending_credential_slots_expire_and_stay_bounded() {
+        let start = Instant::now();
+        let mut slots = CredentialSlots::default();
+        slots.insert("expiring".to_string(), stored("a"), start);
+        assert!(slots
+            .peek("expiring", start + Duration::from_secs(1))
+            .is_some());
+        assert!(slots
+            .peek(
+                "expiring",
+                start + PENDING_CREDENTIAL_TTL + Duration::from_secs(1)
+            )
+            .is_none());
+
+        let mut slots = CredentialSlots::default();
+        for index in 0..(MAX_PENDING_CREDENTIALS + 3) {
+            slots.insert(
+                format!("token-{index}"),
+                stored(&format!("rt-{index}")),
+                start + Duration::from_secs(index as u64),
+            );
+        }
+        assert_eq!(slots.entries.len(), MAX_PENDING_CREDENTIALS);
+        let now = start + Duration::from_secs(1);
+        // Oldest entries were evicted; the newest one is still available.
+        assert!(slots.peek("token-0", now).is_none());
+        assert!(slots
+            .peek(
+                &format!("token-{}", MAX_PENDING_CREDENTIALS + 2),
+                start + Duration::from_secs(MAX_PENDING_CREDENTIALS as u64 + 3)
+            )
+            .is_some());
     }
 }

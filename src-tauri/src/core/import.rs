@@ -1,4 +1,9 @@
-//! Unified import inspection pipeline and single-slot `clash://` deep-link queue.
+//! Unified import inspection pipeline and one-shot pending-import storage.
+//!
+//! Inspection previews never carry raw node lists, raw Clash YAML, or raw
+//! remote URLs. Those values can contain credentials/tokens, so they stay in
+//! Rust behind an opaque one-shot token and are referenced by
+//! [`ImportPreview::import_token`] instead.
 
 use crate::core::models::{ImportKind, ImportPreview, PendingDeepLink};
 use crate::core::node_parser;
@@ -7,7 +12,8 @@ use crate::t;
 use serde_yaml_ng::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const MAX_DEEP_LINK_NAME_LEN: usize = 128;
@@ -48,18 +54,20 @@ impl PendingDeepLinkSlot {
     }
 }
 
-const MAX_PENDING_NODE_IMPORTS: usize = 4;
+const MAX_PENDING_IMPORTS: usize = 4;
 
-/// Bounded one-shot cache for parsed node-list inputs. The raw text (which contains
-/// node credentials) stays in Rust and is only referenced by an opaque token returned
-/// in the import preview, so the Webview never needs to hold or echo node secrets.
+/// Bounded one-shot cache for raw import payloads (node lists, Clash YAML, and
+/// remote URLs). The raw value may contain node credentials, inline passwords,
+/// or URL tokens, so it stays in Rust and is referenced only by the opaque
+/// token returned in [`ImportPreview::import_token`]. `ImportPreview::kind`
+/// tells consumers how to interpret the stored value.
 #[derive(Default)]
 pub struct PendingNodeImportSlot(Mutex<std::collections::HashMap<String, String>>);
 
 impl PendingNodeImportSlot {
     pub fn set(&self, token: String, input: String) {
         let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
-        if guard.len() >= MAX_PENDING_NODE_IMPORTS && !guard.contains_key(&token) {
+        if guard.len() >= MAX_PENDING_IMPORTS && !guard.contains_key(&token) {
             guard.clear();
         }
         guard.insert(token, input);
@@ -170,7 +178,7 @@ fn invalid_preview(error: String) -> ImportPreview {
     }
 }
 
-fn try_parse_clash_yaml(text: &str) -> Option<ImportPreview> {
+fn try_parse_clash_yaml(text: &str) -> Option<Inspection> {
     let root = serde_yaml_ng::from_str::<Value>(text).ok()?;
     let map = root.as_mapping()?;
     let has_clash_section = [
@@ -215,19 +223,24 @@ fn try_parse_clash_yaml(text: &str) -> Option<ImportPreview> {
         .map(Vec::len)
         .unwrap_or(0);
 
-    Some(ImportPreview {
-        kind: ImportKind::ClashYaml,
-        source_label: None,
-        remote_url: None,
-        suggested_name: None,
-        yaml_content: Some(text.to_string()),
-        import_token: None,
-        node_count,
-        group_count,
-        rule_count,
-        protocol_counts,
-        error: None,
-    })
+    Some((
+        ImportPreview {
+            kind: ImportKind::ClashYaml,
+            source_label: None,
+            remote_url: None,
+            suggested_name: None,
+            // Raw YAML can contain inline proxy credentials. It is returned as
+            // pending input and stored in the Rust slot behind a token instead.
+            yaml_content: None,
+            import_token: None,
+            node_count,
+            group_count,
+            rule_count,
+            protocol_counts,
+            error: None,
+        },
+        Some(text.to_string()),
+    ))
 }
 
 fn try_parse_node_input(text: &str) -> Option<Inspection> {
@@ -270,25 +283,22 @@ fn try_parse_node_input(text: &str) -> Option<Inspection> {
     }
 
     match node_parser::parse_node_list(trimmed) {
-        Ok(batch) => {
-            let token = uuid::Uuid::new_v4().simple().to_string();
-            Some((
-                ImportPreview {
-                    kind: ImportKind::NodeList,
-                    source_label: None,
-                    remote_url: None,
-                    suggested_name: batch.first_name,
-                    yaml_content: None,
-                    import_token: Some(token),
-                    node_count: batch.proxies.len(),
-                    group_count: 1,
-                    rule_count: 1,
-                    protocol_counts: batch.protocol_counts,
-                    error: None,
-                },
-                Some(trimmed.to_string()),
-            ))
-        }
+        Ok(batch) => Some((
+            ImportPreview {
+                kind: ImportKind::NodeList,
+                source_label: None,
+                remote_url: None,
+                suggested_name: batch.first_name,
+                yaml_content: None,
+                import_token: None,
+                node_count: batch.proxies.len(),
+                group_count: 1,
+                rule_count: 1,
+                protocol_counts: batch.protocol_counts,
+                error: None,
+            },
+            Some(trimmed.to_string()),
+        )),
         Err(err) => Some((invalid_preview(err), None)),
     }
 }
@@ -315,7 +325,7 @@ fn inspect_text(raw: &str, file_stem: Option<String>) -> Inspection {
                         kind: ImportKind::RemoteUrl,
                         source_label: Some(redact_remote_url_summary(&url)),
                         suggested_name: name.or_else(|| host_from_url(&url)),
-                        remote_url: Some(url),
+                        remote_url: None,
                         yaml_content: None,
                         import_token: None,
                         node_count: 0,
@@ -324,7 +334,7 @@ fn inspect_text(raw: &str, file_stem: Option<String>) -> Inspection {
                         protocol_counts: BTreeMap::new(),
                         error: None,
                     },
-                    None,
+                    Some(url),
                 ),
                 Err(err) => invalid_inspection(err),
             };
@@ -336,7 +346,7 @@ fn inspect_text(raw: &str, file_stem: Option<String>) -> Inspection {
                         kind: ImportKind::RemoteUrl,
                         source_label: Some(redact_remote_url_summary(trimmed)),
                         suggested_name: host_from_url(trimmed),
-                        remote_url: Some(trimmed.to_string()),
+                        remote_url: None,
                         yaml_content: None,
                         import_token: None,
                         node_count: 0,
@@ -345,7 +355,7 @@ fn inspect_text(raw: &str, file_stem: Option<String>) -> Inspection {
                         protocol_counts: BTreeMap::new(),
                         error: None,
                     },
-                    None,
+                    Some(trimmed.to_string()),
                 ),
                 Err(err) => invalid_inspection(err),
             };
@@ -353,9 +363,9 @@ fn inspect_text(raw: &str, file_stem: Option<String>) -> Inspection {
     }
 
     // Detection order is fixed: YAML -> Base64 node list / raw URI lines.
-    if let Some(mut preview) = try_parse_clash_yaml(trimmed) {
+    if let Some((mut preview, pending_raw)) = try_parse_clash_yaml(trimmed) {
         preview.suggested_name = file_stem;
-        return (preview, None);
+        return (preview, pending_raw);
     }
     if let Some((mut preview, pending_raw)) = try_parse_node_input(trimmed) {
         if file_stem.is_some() {
@@ -367,42 +377,84 @@ fn inspect_text(raw: &str, file_stem: Option<String>) -> Inspection {
     invalid_inspection(t!("core.import.unrecognizedInput"))
 }
 
+fn profile_too_large_error() -> String {
+    t!(
+        "core.profile.profileTooLarge",
+        max = MAX_PROFILE_BYTES / (1024 * 1024)
+    )
+}
+
+/// Read at most `limit + 1` bytes so callers can distinguish "exactly at the
+/// limit" from "over the limit" without ever buffering an unbounded stream.
+fn read_up_to_limit<R: Read>(mut reader: R, limit: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader
+        .by_ref()
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn open_import_file(path: &Path) -> Result<fs::File, String> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Refuse to follow a symlink at open time. Checking `symlink_metadata`
+        // and then opening by path is racy: the path could be swapped between
+        // the check and the read.
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path).map_err(|err| {
+        #[cfg(unix)]
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            return t!("core.import.notRegularFile");
+        }
+        t!("core.import.readFileFailed", e = err)
+    })
+}
+
+/// Open the import file once, validate the opened handle, and read it through a
+/// bounded reader. All checks apply to the same open file description, so a
+/// path swap cannot redirect the read and a growing file cannot exceed the cap.
+fn read_import_file(path: &Path) -> Result<String, String> {
+    let file = open_import_file(path)?;
+    let metadata = file
+        .metadata()
+        .map_err(|err| t!("core.import.readFileFailed", e = err))?;
+    if !metadata.is_file() {
+        return Err(t!("core.import.notRegularFile"));
+    }
+    let allowed_extension = matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("yaml" | "yml" | "txt")
+    );
+    if !allowed_extension {
+        return Err(t!("core.import.unsupportedFileType"));
+    }
+    let limit = MAX_PROFILE_BYTES as u64;
+    if metadata.len() > limit {
+        return Err(profile_too_large_error());
+    }
+    let bytes =
+        read_up_to_limit(file, limit).map_err(|err| t!("core.import.readFileFailed", e = err))?;
+    if bytes.len() as u64 > limit {
+        return Err(profile_too_large_error());
+    }
+    String::from_utf8(bytes).map_err(|err| t!("core.import.readFileFailed", e = err))
+}
+
 pub fn inspect_import_source_with_pending(source: ImportSource) -> Inspection {
     match source {
         ImportSource::Text(text) => inspect_text(&text, None),
         ImportSource::Path(path) => {
-            // Use `symlink_metadata` so a symlink cannot be used to make the
-            // webview read a file outside the user's explicit selection.
-            let metadata = match fs::symlink_metadata(&path) {
-                Ok(meta) => meta,
-                Err(err) => {
-                    return invalid_inspection(t!("core.import.readFileFailed", e = err));
-                }
-            };
-            if !metadata.is_file() {
-                return invalid_inspection(t!("core.import.notRegularFile"));
-            }
-            let allowed_extension = matches!(
-                path.extension()
-                    .and_then(|ext| ext.to_str())
-                    .map(str::to_ascii_lowercase)
-                    .as_deref(),
-                Some("yaml" | "yml" | "txt")
-            );
-            if !allowed_extension {
-                return invalid_inspection(t!("core.import.unsupportedFileType"));
-            }
-            if metadata.len() > MAX_PROFILE_BYTES as u64 {
-                return invalid_inspection(t!(
-                    "core.profile.profileTooLarge",
-                    max = MAX_PROFILE_BYTES / (1024 * 1024)
-                ));
-            }
-            let content = match fs::read_to_string(&path) {
+            let content = match read_import_file(&path) {
                 Ok(text) => text,
-                Err(err) => {
-                    return invalid_inspection(t!("core.import.readFileFailed", e = err));
-                }
+                Err(err) => return invalid_inspection(err),
             };
             let file_stem = path
                 .file_stem()
@@ -417,6 +469,42 @@ pub fn inspect_import_source_with_pending(source: ImportSource) -> Inspection {
             (preview, pending_raw)
         }
     }
+}
+
+/// Store `pending_raw` in the bounded one-shot slot and reference it from the
+/// preview with an opaque token.
+///
+/// Call this after [`inspect_import_source_with_pending`] and before returning
+/// the preview over IPC. Raw YAML, remote URLs, and node lists are never
+/// serialized in the preview; `preview.kind` tells consumers how to interpret
+/// the value they retrieve with the token.
+pub fn attach_import_token(
+    mut preview: ImportPreview,
+    pending_raw: Option<String>,
+    slot: &PendingNodeImportSlot,
+) -> ImportPreview {
+    if preview.kind == ImportKind::Invalid || preview.import_token.is_some() {
+        return preview;
+    }
+    let Some(raw) = pending_raw else {
+        return preview;
+    };
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    slot.set(token.clone(), raw);
+    preview.import_token = Some(token);
+    // Defensive: even if a caller constructed a preview with legacy raw
+    // fields, never let them leave the backend alongside a pending token.
+    preview.yaml_content = None;
+    preview.remote_url = None;
+    preview
+}
+
+/// Inspect `source` and stash any raw payload in `slot`, returning a preview
+/// that only references it by an opaque token.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn inspect_and_stash(source: ImportSource, slot: &PendingNodeImportSlot) -> ImportPreview {
+    let (preview, pending_raw) = inspect_import_source_with_pending(source);
+    attach_import_token(preview, pending_raw, slot)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -483,6 +571,9 @@ rules:
         assert_eq!(preview.rule_count, 1);
         assert_eq!(preview.protocol_counts.get("ss"), Some(&1));
         assert_eq!(preview.protocol_counts.get("vless"), Some(&1));
+        assert!(preview.yaml_content.is_none());
+        assert!(preview.remote_url.is_none());
+        assert!(preview.import_token.is_none());
 
         let uri_list = "ss://YWVzLTEyOC1nY206cGFzcw==@1.2.3.4:443#HK\nvless://11111111-1111-1111-1111-111111111111@5.6.7.8:443#US";
         let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, uri_list);
@@ -498,11 +589,106 @@ rules:
         assert_eq!(raw_preview.node_count, 2);
         assert!(raw_preview.error.is_none());
         assert!(raw_preview.yaml_content.is_none());
-        assert!(raw_preview.import_token.is_some());
+        assert!(raw_preview.import_token.is_none());
 
         let (_, pending) =
             inspect_import_source_with_pending(ImportSource::Text(uri_list.to_string()));
         assert_eq!(pending.as_deref(), Some(uri_list));
+
+        let slot = PendingNodeImportSlot::default();
+        let bound = inspect_and_stash(ImportSource::Text(uri_list.to_string()), &slot);
+        let token = bound.import_token.expect("bound preview has a token");
+        assert_eq!(slot.take(&token).as_deref(), Some(uri_list));
+        assert!(slot.take(&token).is_none());
+    }
+
+    #[test]
+    fn previews_never_serialize_raw_yaml_or_remote_urls() {
+        let slot = PendingNodeImportSlot::default();
+        let yaml = "proxies:\n  - name: HK\n    type: ss\n    server: 1.2.3.4\n    port: 443\n    password: super-secret-password\n";
+        let (preview, pending) =
+            inspect_import_source_with_pending(ImportSource::Text(yaml.to_string()));
+        assert_eq!(preview.kind, ImportKind::ClashYaml);
+        assert!(preview.yaml_content.is_none());
+        assert!(preview.remote_url.is_none());
+        assert!(preview.import_token.is_none());
+        assert_eq!(pending.as_deref(), Some(yaml.trim()));
+        let serialized = serde_json::to_string(&preview).unwrap();
+        assert!(!serialized.contains("super-secret-password"));
+        assert!(!serialized.contains("proxies"));
+
+        let bound = attach_import_token(preview, pending, &slot);
+        let token = bound.import_token.clone().expect("token after attach");
+        assert!(bound.yaml_content.is_none());
+        assert!(bound.remote_url.is_none());
+        let serialized = serde_json::to_string(&bound).unwrap();
+        assert!(serialized.contains(&token));
+        assert!(!serialized.contains("super-secret-password"));
+        assert_eq!(slot.take(&token).as_deref(), Some(yaml.trim()));
+        assert!(slot.take(&token).is_none());
+
+        let url = "https://user:pass@sub.example.com:8443/api/secret?token=supersecret";
+        let (preview, pending) =
+            inspect_import_source_with_pending(ImportSource::Text(url.to_string()));
+        assert_eq!(preview.kind, ImportKind::RemoteUrl);
+        assert!(preview.remote_url.is_none());
+        assert!(preview.import_token.is_none());
+        assert_eq!(
+            preview.source_label.as_deref(),
+            Some("https://sub.example.com:8443")
+        );
+        assert_eq!(pending.as_deref(), Some(url));
+        let serialized = serde_json::to_string(&preview).unwrap();
+        assert!(!serialized.contains("supersecret"));
+        assert!(!serialized.contains("/api/secret"));
+        assert!(!serialized.contains("pass"));
+
+        let bound = attach_import_token(preview, pending, &slot);
+        let token = bound.import_token.clone().expect("token after attach");
+        let serialized = serde_json::to_string(&bound).unwrap();
+        assert!(!serialized.contains("supersecret"));
+        assert!(!serialized.contains("/api/secret"));
+        assert_eq!(slot.take(&token).as_deref(), Some(url));
+
+        // A pasted clash:// deep link resolves to the target URL, but the
+        // preview still never echoes that URL or its token.
+        let query = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("url", url)
+            .append_pair("name", "Pasted")
+            .finish();
+        let deep_link = format!("clash://install-config?{query}");
+        assert_eq!(build_pending_deep_link(&deep_link).unwrap().url, url);
+        let (preview, pending) =
+            inspect_import_source_with_pending(ImportSource::Text(deep_link.clone()));
+        assert_eq!(preview.kind, ImportKind::RemoteUrl);
+        assert!(preview.remote_url.is_none());
+        assert_eq!(pending.as_deref(), Some(url));
+        let serialized = serde_json::to_string(&preview).unwrap();
+        assert!(!serialized.contains("supersecret"));
+        assert!(!serialized.contains("clash://"));
+        let bound = attach_import_token(preview, pending, &slot);
+        let token = bound.import_token.expect("token after attach");
+        assert_eq!(slot.take(&token).as_deref(), Some(url));
+    }
+
+    #[test]
+    fn attach_import_token_leaves_invalid_or_empty_previews_untouched() {
+        let slot = PendingNodeImportSlot::default();
+        let invalid = inspect_import_source(ImportSource::Text("not an import".to_string()));
+        assert_eq!(invalid.kind, ImportKind::Invalid);
+        let bound = attach_import_token(invalid.clone(), Some("raw".to_string()), &slot);
+        assert_eq!(bound, invalid);
+        assert_eq!(slot.len(), 0);
+    }
+
+    #[test]
+    fn bounded_reader_never_reads_past_the_limit() {
+        let data = vec![b'a'; 64];
+        let bytes = read_up_to_limit(std::io::Cursor::new(&data[..]), 8).unwrap();
+        assert_eq!(bytes.len(), 9);
+        assert_eq!(bytes, data[..9]);
+        let small = read_up_to_limit(std::io::Cursor::new(&data[..5]), 8).unwrap();
+        assert_eq!(small.len(), 5);
     }
 
     #[test]
@@ -579,16 +765,16 @@ rules:
     #[test]
     fn pending_node_import_slot_is_one_shot_and_bounded() {
         let slot = PendingNodeImportSlot::default();
-        for index in 0..MAX_PENDING_NODE_IMPORTS {
+        for index in 0..MAX_PENDING_IMPORTS {
             slot.set(format!("token-{index}"), format!("input-{index}"));
         }
-        assert_eq!(slot.len(), MAX_PENDING_NODE_IMPORTS);
+        assert_eq!(slot.len(), MAX_PENDING_IMPORTS);
         assert_eq!(slot.take("token-0").as_deref(), Some("input-0"));
         assert!(slot.take("token-0").is_none());
 
         slot.set("token-new".to_string(), "input-new".to_string());
         let guard = slot.0.lock().unwrap();
-        assert!(guard.len() <= MAX_PENDING_NODE_IMPORTS);
+        assert!(guard.len() <= MAX_PENDING_IMPORTS);
         assert!(guard.contains_key("token-new"));
     }
 }

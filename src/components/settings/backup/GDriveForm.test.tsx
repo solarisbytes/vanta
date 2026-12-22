@@ -54,10 +54,10 @@ beforeEach(() => {
 });
 
 describe("GDriveForm", () => {
-  it("signs in and stores the refresh token credential", async () => {
+  it("signs in and stores only the opaque credential handle", async () => {
     signInGoogleDrive.mockResolvedValue({
       accountEmail: "user@example.com",
-      refreshToken: "rt-123",
+      credentialToken: "opaque-123",
     });
     const user = userEvent.setup();
     const onSecret = vi.fn();
@@ -69,14 +69,15 @@ describe("GDriveForm", () => {
       expect(screen.getByText("已连接：user@example.com")).toBeTruthy();
     });
     expect(signInGoogleDrive).toHaveBeenCalledWith(undefined, undefined);
-    expect(onSecret).toHaveBeenCalledWith(JSON.stringify({ refreshToken: "rt-123" }));
+    expect(onSecret).toHaveBeenCalledWith("vanta-gdrive-token:opaque-123");
+    expect(onSecret.mock.calls[0][0]).not.toContain("refreshToken");
     expect(screen.getByRole("button", { name: "取消授权" })).toBeTruthy();
   });
 
   it("disconnects and clears the credential", async () => {
     signInGoogleDrive.mockResolvedValue({
       accountEmail: "user@example.com",
-      refreshToken: "rt-789",
+      credentialToken: "opaque-789",
     });
     const user = userEvent.setup();
     const onDisconnect = vi.fn();
@@ -97,7 +98,7 @@ describe("GDriveForm", () => {
   it("passes bring-your-own client credentials when provided", async () => {
     signInGoogleDrive.mockResolvedValue({
       accountEmail: "user@example.com",
-      refreshToken: "rt-456",
+      credentialToken: "opaque-456",
     });
     const user = userEvent.setup();
     const onSecret = vi.fn();
@@ -112,11 +113,13 @@ describe("GDriveForm", () => {
     await user.click(screen.getByRole("button", { name: "连接 Google 账号" }));
 
     await waitFor(() => {
-      expect(onSecret).toHaveBeenCalledWith(
-        JSON.stringify({ refreshToken: "rt-456", clientSecret: "secret" })
-      );
+      expect(onSecret).toHaveBeenCalledWith("vanta-gdrive-token:opaque-456");
     });
     expect(signInGoogleDrive).toHaveBeenCalledWith("123.apps.googleusercontent.com", "secret");
+    expect(onSecret.mock.calls[0][0]).not.toContain("secret");
+    expect((screen.getByLabelText("Google OAuth Client Secret") as HTMLInputElement).value).toBe(
+      ""
+    );
   });
 
   it("requires a client secret when a custom client id is entered", async () => {

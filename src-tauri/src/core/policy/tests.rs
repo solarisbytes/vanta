@@ -1402,3 +1402,122 @@ proxies:
         crate::core::models::DiagnosticSeverity::Error
     );
 }
+
+#[test]
+fn detects_proxy_node_dialer_cycle_without_any_policies() {
+    let raw = r#"
+proxies:
+  - { name: "A", type: ss, server: 1.1.1.1, port: 443, dialer-proxy: "B" }
+  - { name: "B", type: ss, server: 2.2.2.2, port: 443, dialer-proxy: "A" }
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies: ["A"]
+rules:
+  - MATCH,PROXY
+"#;
+    let composed = compose_sources(
+        &[full_source("p1", "Main", raw)],
+        &ComposeOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        composed
+            .topology
+            .proxy_dialer_proxies
+            .get("A")
+            .map(String::as_str),
+        Some("B")
+    );
+    assert_eq!(
+        composed
+            .topology
+            .proxy_dialer_proxies
+            .get("B")
+            .map(String::as_str),
+        Some("A")
+    );
+    let plan = compile(Some(&composed.topology), &OverrideFileV2::default());
+    let cycle = plan
+        .diagnostics
+        .iter()
+        .find(|d| d.code == diagnostics::SOURCE_DIALER_PROXY_CYCLE)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected node-to-node dialer cycle diagnostic, got {:?}",
+                plan.diagnostics
+            )
+        });
+    assert_eq!(
+        cycle.severity,
+        crate::core::models::DiagnosticSeverity::Error
+    );
+    let path = cycle.params.get("cycle").expect("cycle param");
+    assert!(
+        path.contains('A') && path.contains('B'),
+        "cycle path: {path}"
+    );
+}
+
+#[test]
+fn detects_provider_node_dialer_cycle() {
+    let raw = r#"
+proxies:
+  - { name: "A", type: ss, server: 1.1.1.1, port: 443, dialer-proxy: "prov1" }
+proxy-providers:
+  prov1:
+    type: http
+    url: https://example.com/sub.yaml
+    path: ./prov1.yaml
+    override:
+      dialer-proxy: "A"
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies: ["A"]
+    use: ["prov1"]
+rules:
+  - MATCH,PROXY
+"#;
+    let composed = compose_sources(
+        &[full_source("p1", "Main", raw)],
+        &ComposeOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        composed
+            .topology
+            .proxy_dialer_proxies
+            .get("A")
+            .map(String::as_str),
+        Some("prov1")
+    );
+    assert_eq!(
+        composed
+            .topology
+            .provider_dialer_proxies
+            .get("prov1")
+            .map(String::as_str),
+        Some("A")
+    );
+    let plan = compile(Some(&composed.topology), &OverrideFileV2::default());
+    let cycle = plan
+        .diagnostics
+        .iter()
+        .find(|d| d.code == diagnostics::SOURCE_DIALER_PROXY_CYCLE)
+        .unwrap_or_else(|| {
+            panic!(
+                "expected provider/node dialer cycle diagnostic, got {:?}",
+                plan.diagnostics
+            )
+        });
+    assert_eq!(
+        cycle.severity,
+        crate::core::models::DiagnosticSeverity::Error
+    );
+    let path = cycle.params.get("cycle").expect("cycle param");
+    assert!(
+        path.contains("prov1") && path.contains('A'),
+        "cycle path: {path}"
+    );
+}

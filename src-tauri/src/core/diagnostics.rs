@@ -12,7 +12,7 @@ use crate::core::geodata;
 use crate::core::manager::CoreManager;
 use crate::core::models::{
     DiagnosticConnectivityStage, DiagnosticDnsStage, DiagnosticEgressIpStage,
-    NetworkDiagnosticsReport, ProxyGroupView,
+    NetworkDiagnosticsReport,
 };
 use crate::core::rule_test;
 use crate::t;
@@ -127,7 +127,7 @@ pub fn normalize_diagnostic_target(raw: &str) -> Result<NormalizedDiagnosticTarg
 fn is_non_probeable_target(node: &str) -> bool {
     matches!(
         node.trim().to_ascii_uppercase().as_str(),
-        "" | "REJECT" | "REJECT-DROP"
+        "" | "GLOBAL" | "REJECT" | "REJECT-DROP"
     )
 }
 
@@ -221,59 +221,23 @@ async fn fetch_egress_ip_via_proxy(mixed_port: u16) -> Result<(IpAddr, String), 
     Err(last_err.unwrap_or_else(|| t!("core.diagnostics.egressInvalidIp")))
 }
 
-fn resolve_route_chain_offline(
-    mode: &str,
-    rule_target: Option<&str>,
-    groups: Option<&[ProxyGroupView]>,
-    preferred_probe_node: Option<&str>,
+/// Backend diagnostics never expand policy groups. `route_chain` is only the
+/// explicit probe leaf supplied by the caller (which already resolved the
+/// policy chain in the frontend); without one it is empty. `GLOBAL` is a
+/// placeholder, never a concrete probe target.
+fn diagnostic_probe_plan(
+    _mode: &str,
+    _rule_target: Option<&str>,
+    probe_node: Option<&str>,
 ) -> (Vec<String>, Option<String>) {
-    let leaf_for = |node: &str| (!is_non_probeable_target(node)).then(|| node.to_string());
-    if mode == "direct" {
-        return (vec!["DIRECT".to_string()], Some("DIRECT".to_string()));
+    let Some(node) = probe_node.map(str::trim).filter(|node| !node.is_empty()) else {
+        return (Vec::new(), None);
+    };
+    if node.eq_ignore_ascii_case("GLOBAL") {
+        return (Vec::new(), None);
     }
-
-    let initial = if mode == "global" {
-        Some("GLOBAL".to_string())
-    } else {
-        rule_target
-            .map(str::trim)
-            .filter(|target| !target.is_empty())
-            .map(str::to_string)
-    };
-    let Some(initial) = initial else {
-        return match preferred_probe_node
-            .map(str::trim)
-            .filter(|node| !node.is_empty())
-        {
-            Some(node) => (vec![node.to_string()], leaf_for(node)),
-            None => (Vec::new(), None),
-        };
-    };
-
-    let Some(groups) = groups else {
-        return (vec![initial.clone()], leaf_for(&initial));
-    };
-    let by_name: std::collections::HashMap<&str, &ProxyGroupView> = groups
-        .iter()
-        .map(|group| (group.name.as_str(), group))
-        .collect();
-    let Some(entry) = by_name.get(initial.as_str()) else {
-        return (vec![initial.clone()], leaf_for(&initial));
-    };
-
-    let mut path = vec![entry.name.clone()];
-    let mut seen = std::collections::HashSet::from([entry.name.clone()]);
-    let mut cursor = entry.now.trim().to_string();
-    while !cursor.is_empty() && !seen.contains(&cursor) {
-        path.push(cursor.clone());
-        seen.insert(cursor.clone());
-        let Some(next) = by_name.get(cursor.as_str()) else {
-            break;
-        };
-        cursor = next.now.trim().to_string();
-    }
-    let leaf = path.last().and_then(|node| leaf_for(node));
-    (path, leaf)
+    let probe_target = (!is_non_probeable_target(node)).then(|| node.to_string());
+    (vec![node.to_string()], probe_target)
 }
 
 /// Run the target-dependent diagnostic stages without holding `state_lock`
@@ -352,27 +316,15 @@ pub async fn run_network_diagnostics(
     } else {
         let composed = core.compose_current_with_overrides(&settings, &overrides, false)?;
         let planned = build_rule_plan_from_composed(composed.as_ref(), &settings, &overrides)?;
-        Some(rule_test::evaluate(&planned, &normalized_host))
+        Some(rule_test::evaluate(&planned, &normalized.display_target))
     };
 
-    let proxy_groups = if core_running {
-        controller::fetch_proxies(core)
-            .await
-            .ok()
-            .map(|view| view.groups)
-    } else {
-        None
-    };
     let rule_target = rule_match
         .as_ref()
         .and_then(|result| result.matched.as_ref())
         .map(|matched| matched.target.clone());
-    let (route_chain, probe_target) = resolve_route_chain_offline(
-        &mode,
-        rule_target.as_deref(),
-        proxy_groups.as_deref(),
-        probe_node,
-    );
+    let (route_chain, probe_target) =
+        diagnostic_probe_plan(&mode, rule_target.as_deref(), probe_node);
 
     let connectivity = match probe_target {
         Some(node) if !is_non_probeable_target(&node) => {
@@ -522,48 +474,53 @@ mod tests {
     }
 
     #[test]
-    fn resolves_backend_route_chain_from_group_now_links() {
-        let groups = vec![
-            ProxyGroupView {
-                name: "PROXY".to_string(),
-                group_type: "Selector".to_string(),
-                now: "HK-01".to_string(),
-                all: vec!["HK-01".to_string()],
-                icon: None,
-                fixed: None,
-            },
-            ProxyGroupView {
-                name: "GLOBAL".to_string(),
-                group_type: "Selector".to_string(),
-                now: "PROXY".to_string(),
-                all: vec!["PROXY".to_string()],
-                icon: None,
-                fixed: None,
-            },
-        ];
-        let (path, leaf) = resolve_route_chain_offline("rule", Some("PROXY"), Some(&groups), None);
-        assert_eq!(path, vec!["PROXY".to_string(), "HK-01".to_string()]);
-        assert_eq!(leaf.as_deref(), Some("HK-01"));
+    fn global_mode_without_global_group_never_yields_or_probes_global() {
+        // Production `controller::fetch_proxies` exposes GLOBAL only as a node,
+        // never in `groups` (see its unit test). The backend must not expand a
+        // policy chain from that partial map, especially not by inventing GLOBAL.
+        let production_shaped_groups = vec![crate::core::models::ProxyGroupView {
+            name: "PROXY".to_string(),
+            group_type: "Selector".to_string(),
+            now: "HK-01".to_string(),
+            all: vec!["HK-01".to_string()],
+            icon: None,
+            fixed: None,
+        }];
+        assert!(production_shaped_groups
+            .iter()
+            .all(|group| group.name != "GLOBAL"));
 
-        let (path, leaf) = resolve_route_chain_offline("global", None, Some(&groups), None);
-        assert_eq!(
-            path,
-            vec![
-                "GLOBAL".to_string(),
-                "PROXY".to_string(),
-                "HK-01".to_string()
-            ]
-        );
-        assert_eq!(leaf.as_deref(), Some("HK-01"));
+        // Global/rule/direct modes with no explicit probe leaf return no chain
+        // and no connectivity probe. Even a rule target (which may be a group
+        // such as PROXY) is not expanded or probed by the backend.
+        for (mode, rule_target, preferred) in [
+            ("global", None, None),
+            ("global", Some("PROXY"), None),
+            ("rule", Some("PROXY"), None),
+            ("direct", None, None),
+            ("rule", None, Some("")),
+            ("rule", None, Some("   ")),
+            ("global", None, Some("GLOBAL")),
+        ] {
+            let (route_chain, probe_target) = diagnostic_probe_plan(mode, rule_target, preferred);
+            assert!(route_chain.is_empty());
+            assert_eq!(probe_target, None);
+            assert!(!route_chain.iter().any(|node| node == "GLOBAL"));
+            assert!(probe_target
+                .as_deref()
+                .is_none_or(|node| !node.eq_ignore_ascii_case("GLOBAL")));
+        }
 
-        let (path, leaf) = resolve_route_chain_offline("rule", Some("REJECT"), Some(&groups), None);
-        assert_eq!(path, vec!["REJECT".to_string()]);
-        assert_eq!(leaf, None);
+        // An explicit resolved leaf is echoed and probed as-is.
+        let (route_chain, probe_target) = diagnostic_probe_plan("global", None, Some(" HK-01 "));
+        assert_eq!(route_chain, vec!["HK-01".to_string()]);
+        assert_eq!(probe_target.as_deref(), Some("HK-01"));
 
-        let (path, leaf) =
-            resolve_route_chain_offline("rule", Some("REJECT"), Some(&groups), Some("HK-01"));
-        assert_eq!(path, vec!["REJECT".to_string()]);
-        assert_eq!(leaf, None);
+        // A non-probeable explicit target is reported as the chain hint but
+        // never sent to the delay endpoint.
+        let (route_chain, probe_target) = diagnostic_probe_plan("rule", None, Some("REJECT"));
+        assert_eq!(route_chain, vec!["REJECT".to_string()]);
+        assert_eq!(probe_target, None);
     }
 
     #[test]

@@ -32,6 +32,7 @@ import {
   isTauriRuntime,
   listenAppUpdateProgress,
   listenAppUpdateStatus,
+  listenBackgroundError,
   listenBackupFailed,
   listenConnectionsSnapshot,
   listenCoreLogs,
@@ -314,6 +315,16 @@ export default function App() {
         pushToast({
           title: alert.title,
           description: alert.body,
+          variant: "warning",
+        });
+      })
+    );
+
+    track(
+      listenBackgroundError((payload) => {
+        pushToast({
+          title: t("app.backgroundErrorTitle"),
+          description: `${payload.source}: ${payload.message}`,
           variant: "warning",
         });
       })

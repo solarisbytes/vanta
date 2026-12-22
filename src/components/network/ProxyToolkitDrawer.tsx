@@ -47,6 +47,11 @@ export function ProxyToolkitDrawer({ open, onClose }: { open: boolean; onClose: 
       setSelectedLanIp((prev) =>
         prev && list.some((a) => a.ip === prev) ? prev : (list[0]?.ip ?? "")
       );
+      // A refreshed LAN list can drop the previously chosen address; never
+      // leave the env snippet pointing at a host that is no longer offered.
+      setSelectedHost((prev) =>
+        prev === "127.0.0.1" || list.some((a) => a.ip === prev) ? prev : "127.0.0.1"
+      );
     } catch (err) {
       showErrorToast(pushToast, t("toolkit.lan.loadFailed"), err);
     } finally {

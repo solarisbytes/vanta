@@ -1271,7 +1271,11 @@ fn detect_policy_cycles(
     policy_id_by_name: &HashMap<String, String>,
     diags: &mut Vec<Diagnostic>,
 ) {
-    if policy_id_by_name.is_empty() && topology.dialer_proxy_edges.is_empty() {
+    if policy_id_by_name.is_empty()
+        && topology.dialer_proxy_edges.is_empty()
+        && topology.proxy_dialer_proxies.is_empty()
+        && topology.provider_dialer_proxies.is_empty()
+    {
         return;
     }
 
@@ -1287,6 +1291,17 @@ fn detect_policy_cycles(
         for target in dialer_targets {
             entry.push(target.clone());
         }
+    }
+    // Node/provider dialer-proxy links are edges in their own right. They are
+    // not only reachable through a group: two proxies can dial each other
+    // without any policy/group, so every map entry must seed its own node.
+    for (node, dialer) in &topology.proxy_dialer_proxies {
+        adj.entry(node.clone()).or_default().push(dialer.clone());
+    }
+    for (provider, dialer) in &topology.provider_dialer_proxies {
+        adj.entry(provider.clone())
+            .or_default()
+            .push(dialer.clone());
     }
     for group in compiled_groups {
         let entry = adj.entry(group.name.clone()).or_default();
@@ -1321,6 +1336,32 @@ fn detect_policy_cycles(
     }
 
     impl CycleDfs<'_> {
+        fn has_dialer_edge(&self, from: &str, to: &str) -> bool {
+            self.topology
+                .dialer_proxy_edges
+                .get(from)
+                .is_some_and(|targets| targets.iter().any(|target| target == to))
+                || self
+                    .topology
+                    .proxy_dialer_proxies
+                    .get(from)
+                    .is_some_and(|target| target == to)
+                || self
+                    .topology
+                    .provider_dialer_proxies
+                    .get(from)
+                    .is_some_and(|target| target == to)
+        }
+
+        fn has_any_dialer_edge(&self, node: &str) -> bool {
+            self.topology
+                .dialer_proxy_edges
+                .get(node)
+                .is_some_and(|targets| !targets.is_empty())
+                || self.topology.proxy_dialer_proxies.contains_key(node)
+                || self.topology.provider_dialer_proxies.contains_key(node)
+        }
+
         fn visit(&mut self, node: &str) {
             self.color.insert(node.to_string(), 1);
             self.stack.push(node.to_string());
@@ -1340,11 +1381,7 @@ fn detect_policy_cycles(
                                     group.name == *node
                                         && group.proxies.iter().any(|member| member == next)
                                 });
-                                let is_dialer_edge = self
-                                    .topology
-                                    .dialer_proxy_edges
-                                    .get(node)
-                                    .is_some_and(|targets| targets.iter().any(|t| t == next));
+                                let is_dialer_edge = self.has_dialer_edge(node, next);
                                 // Prefer the policy declaring the closing edge: `node` for
                                 // `egress.nodes`, or the child (`next`) for `placements`.
                                 let preferred_candidates = if is_egress_edge {
@@ -1385,12 +1422,7 @@ fn detect_policy_cycles(
                                         ));
                                     }
                                 } else if is_dialer_edge
-                                    || cycle_nodes.iter().any(|n| {
-                                        self.topology
-                                            .dialer_proxy_edges
-                                            .get(n)
-                                            .is_some_and(|targets| !targets.is_empty())
-                                    })
+                                    || cycle_nodes.iter().any(|n| self.has_any_dialer_edge(n))
                                 {
                                     let key = format!("source:{}", path.join("->"));
                                     if self.reported.insert(key) {

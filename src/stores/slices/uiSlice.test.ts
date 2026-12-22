@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { OverrideFileV2 } from "@/types/vanta";
 
 const mocks = vi.hoisted(() => ({
   getRuntimeStatus: vi.fn(),
@@ -10,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   getCoreUpdateStatus: vi.fn(),
   getAppUpdateStatus: vi.fn(),
   getRecentLogs: vi.fn(),
+  applyOverrides: vi.fn(),
 }));
 
 vi.mock("@/services/tauri", async (importOriginal) => {
@@ -26,6 +28,7 @@ vi.mock("@/services/tauri", async (importOriginal) => {
     getCoreUpdateStatus: mocks.getCoreUpdateStatus,
     getAppUpdateStatus: mocks.getAppUpdateStatus,
     getRecentLogs: mocks.getRecentLogs,
+    applyOverrides: mocks.applyOverrides,
   };
 });
 
@@ -92,5 +95,96 @@ describe("hydrateFromBackend traySpeed", () => {
     await useAppStore.getState().hydrateFromBackend();
 
     expect(useAppStore.getState().traySpeed).toBe(true);
+  });
+});
+
+const sampleOverrides: OverrideFileV2 = {
+  version: 2,
+  policies: [
+    {
+      id: "p1",
+      name: "HK",
+      enabled: true,
+      egress: { kind: "filter", include: ["HK"], exclude: [] },
+      scheduler: { kind: "select" },
+      mergedGroups: [],
+      matchedRules: [],
+      placements: [],
+    },
+  ],
+  rules: [],
+};
+
+describe("hydrateFromBackend overrides readiness", () => {
+  it("does not treat a rejected get_overrides as an empty overrides file", async () => {
+    mocks.applyOverrides.mockReset();
+    mocks.getOverrides.mockRejectedValueOnce(new Error("overrides boom"));
+    useAppStore.setState({
+      hydrated: false,
+      overridesHydrated: false,
+      overridesLoadError: null,
+      policySaved: { version: 2, policies: [], rules: [] },
+      policyDraft: { version: 2, policies: [], rules: [] },
+      toasts: [],
+    });
+
+    await useAppStore.getState().hydrateFromBackend();
+
+    const state = useAppStore.getState();
+    expect(state.hydrated).toBe(true);
+    expect(state.overridesHydrated).toBe(false);
+    expect(state.overridesLoadError).toContain("overrides boom");
+    expect(state.policySaved.policies).toHaveLength(0);
+
+    // Draft edits are ignored and apply calls never reach the backend.
+    state.dispatchPolicyDraft({ type: "deletePolicy", id: "anything" });
+    expect(useAppStore.getState().policyDraft.policies).toHaveLength(0);
+    await expect(useAppStore.getState().applyPolicyDraft()).resolves.toBeNull();
+    await expect(useAppStore.getState().commitPolicyOverrides(sampleOverrides)).resolves.toBeNull();
+    expect(mocks.applyOverrides).not.toHaveBeenCalled();
+  });
+
+  it("retryHydrateOverrides loads overrides after a failure and clears the error", async () => {
+    mocks.getOverrides
+      .mockRejectedValueOnce(new Error("overrides boom"))
+      .mockResolvedValueOnce(sampleOverrides);
+    useAppStore.setState({
+      hydrated: false,
+      overridesHydrated: false,
+      overridesLoadError: null,
+      policySaved: { version: 2, policies: [], rules: [] },
+      policyDraft: { version: 2, policies: [], rules: [] },
+      toasts: [],
+    });
+
+    await useAppStore.getState().hydrateFromBackend();
+    expect(useAppStore.getState().overridesHydrated).toBe(false);
+
+    await useAppStore.getState().retryHydrateOverrides();
+
+    const state = useAppStore.getState();
+    expect(state.overridesHydrated).toBe(true);
+    expect(state.overridesLoadError).toBeNull();
+    expect(state.policySaved.policies.map((policy) => policy.id)).toEqual(["p1"]);
+    expect(state.policyDraft.policies.map((policy) => policy.id)).toEqual(["p1"]);
+  });
+
+  it("keeps overrides unhydrated when a retry also fails", async () => {
+    mocks.getOverrides
+      .mockRejectedValueOnce(new Error("first"))
+      .mockRejectedValueOnce(new Error("second"));
+    useAppStore.setState({
+      hydrated: false,
+      overridesHydrated: false,
+      overridesLoadError: null,
+      toasts: [],
+    });
+
+    await useAppStore.getState().hydrateFromBackend();
+    await useAppStore.getState().retryHydrateOverrides();
+
+    const state = useAppStore.getState();
+    expect(state.overridesHydrated).toBe(false);
+    expect(state.overridesLoadError).toContain("second");
   });
 });

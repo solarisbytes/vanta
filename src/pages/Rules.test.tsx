@@ -69,6 +69,8 @@ beforeEach(() => {
     policyLastApplyDiagnostics: null,
     policyLastRuntimeError: null,
     policyExternalConflict: false,
+    overridesHydrated: true,
+    overridesLoadError: null,
     selectedPolicyId: null,
     openPolicy: vi.fn((id?: string | null) => {
       useAppStore.setState({ activePage: "policies", selectedPolicyId: id ?? null });

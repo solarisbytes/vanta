@@ -20,6 +20,24 @@ fn backoff_elapsed(failed_at: Option<i64>, now: i64) -> bool {
         .unwrap_or(true)
 }
 
+fn background_error_payload(source: &str, message: &str) -> serde_json::Value {
+    serde_json::json!({ "source": source, "message": message })
+}
+
+fn emit_background_error(app: &AppHandle, source: &str, message: impl AsRef<str>) {
+    let _ = app.emit(
+        "background-error",
+        background_error_payload(source, message.as_ref()),
+    );
+}
+
+/// A profile refreshed while active is reloaded by the manager under its own
+/// validation/rollback transaction. Only a profile that became active after
+/// the reload flag was chosen needs one scheduler-side reload.
+fn needs_post_loop_reload(reload_requested: bool, is_active_at_commit: bool) -> bool {
+    is_active_at_commit && !reload_requested
+}
+
 /// Periodic background scheduler coordinating TUN service recovery, Geo database
 /// updates, Mihomo core updates, desktop app update checks, backup auto-uploads
 /// (all configured channels), and remote profile refreshes.
@@ -63,7 +81,7 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                 .await
                 .unwrap_or(false);
                 if !running {
-                    match core.start(&app).await {
+                    match core.start_auto(&app).await {
                         Ok(snapshot) => {
                             tun_recover_failed_at = None;
                             let _ = app.emit("runtime-status-changed", &snapshot);
@@ -71,6 +89,7 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                         Err(err) => {
                             tun_recover_failed_at = Some(now);
                             eprintln!("[vanta] 自动恢复 TUN 内核失败: {err}");
+                            emit_background_error(&app, "tun-recovery", &err);
                         }
                     }
                 } else {
@@ -87,6 +106,7 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                     Err(err) => {
                         geodata_failed_at = Some(now);
                         eprintln!("[vanta] 自动更新 Geo 数据失败: {err}");
+                        emit_background_error(&app, "geodata", &err);
                     }
                 }
             }
@@ -116,6 +136,7 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                         Err(err) => {
                             core_failed_at = Some(now);
                             eprintln!("[vanta] 自动更新 Mihomo 内核失败: {err}");
+                            emit_background_error(&app, "core-update", &err);
                         }
                     }
                 }
@@ -137,6 +158,7 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                         Err(err) => {
                             app_update_failed_at = Some(now);
                             eprintln!("[vanta] 自动检查应用更新失败: {err}");
+                            emit_background_error(&app, "app-update", &err);
                         }
                     }
                 }
@@ -204,7 +226,7 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
 
             let profiles = profile_store::load_profiles(&core.paths);
             let mut updated_any = false;
-            let mut active_updated = false;
+            let mut reload_after_loop: Vec<String> = Vec::new();
 
             for profile in profiles
                 .iter()
@@ -221,36 +243,86 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
                     continue;
                 }
 
+                // Active profiles are validated + reloaded (and rolled back on
+                // failure) inside the manager's state transaction.
+                let reload_if_active = settings.composition.contains(&profile.id);
                 let refresh_result = core
-                    .refresh_remote_profile_validated(&app, &profile.id, &profile.name, false)
+                    .refresh_remote_profile_validated(
+                        &app,
+                        &profile.id,
+                        &profile.name,
+                        reload_if_active,
+                    )
                     .await;
                 match refresh_result {
                     Ok((is_active, _)) => {
                         failed_at.remove(&profile.id);
                         updated_any = true;
-                        if is_active {
-                            active_updated = true;
+                        if needs_post_loop_reload(reload_if_active, is_active) {
+                            reload_after_loop.push(profile.name.clone());
                         }
                     }
                     Err(err) => {
                         failed_at.insert(profile.id.clone(), now);
                         eprintln!("[vanta] 自动更新订阅「{}」失败: {err}", profile.name);
+                        // With reload_if_active=true the manager deliberately
+                        // does not emit the blocked event itself.
+                        if reload_if_active {
+                            let _ = app.emit(
+                                "profile-refresh-blocked",
+                                format!("{}: {err}", profile.name),
+                            );
+                        }
+                        emit_background_error(
+                            &app,
+                            "profile-refresh",
+                            format!("{}: {err}", profile.name),
+                        );
                     }
                 }
             }
 
-            if !updated_any {
-                continue;
-            }
-
-            if active_updated && core.status().await.core_running {
+            // Rare race: the profile became active after we passed
+            // reload_if_active=false to the manager. Reload it once here (not
+            // the profiles the manager already reloaded).
+            if !reload_after_loop.is_empty() {
                 let _state = core.state_lock.lock().await;
                 if let Err(err) = core.reload_or_start(&app).await {
                     eprintln!("[vanta] 自动更新订阅后重载内核失败: {err}");
+                    let names = reload_after_loop.join(", ");
+                    let _ = app.emit("profile-refresh-blocked", format!("{names}: {err}"));
+                    emit_background_error(&app, "profile-reload", &err);
                 }
             }
 
-            let _ = app.emit("profiles-updated", ());
+            if updated_any {
+                let _ = app.emit("profiles-updated", ());
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_profile_refresh_uses_manager_reload_and_never_double_reloads() {
+        // reload_requested=true, active at commit: manager already reloaded.
+        assert!(!needs_post_loop_reload(true, true));
+        // Active at request but became inactive during fetch: no reload.
+        assert!(!needs_post_loop_reload(true, false));
+        // Inactive request, became active during fetch: one post-loop reload.
+        assert!(needs_post_loop_reload(false, true));
+        // Plain inactive refresh: no reload.
+        assert!(!needs_post_loop_reload(false, false));
+    }
+
+    #[test]
+    fn background_error_event_has_stable_source_message_contract() {
+        let payload = background_error_payload("geodata", "download failed");
+        assert_eq!(payload["source"], "geodata");
+        assert_eq!(payload["message"], "download failed");
+        assert_eq!(payload.as_object().map(|map| map.len()), Some(2));
+    }
 }

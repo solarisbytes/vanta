@@ -545,12 +545,16 @@
     },
     "dialogs": {
       "port": {
-        "title": "修改混合端口",
+        "title": "修改端口",
         "invalidTitle": "端口号无效",
         "invalidDescription": "请输入 1–65535 之间的整数端口。",
         "label": "端口号",
         "hint": "范围 1–65535；保存后自动重载内核以应用新端口。",
-        "ariaLabel": "混合端口"
+        "ariaLabel": "混合端口",
+        "controllerLabel": "控制器端口",
+        "controllerHint": "范围 1–65535，且不能与混合端口相同。",
+        "controllerAriaLabel": "控制器端口",
+        "portsEqual": "控制器端口不能与混合端口相同。"
       },
       "bypass": {
         "title": "代理绕过列表",
@@ -1545,7 +1549,8 @@
       "copiedEnvTitle": "已复制终端代理环境变量",
       "copiedEnvDescription": "可在终端直接粘贴执行",
       "actionFailedTitle": "托盘操作失败"
-    }
+    },
+    "backgroundErrorTitle": "后台任务失败"
   },
   "ui": {
     "close": "关闭",

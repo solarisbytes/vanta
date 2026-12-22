@@ -4,6 +4,7 @@ import type {
   AppSettings,
   AppUpdateProgress,
   AppUpdateStatus,
+  BackgroundError,
   CoreUpdateStatus,
   DnsQueryResponse,
   EffectiveConfigPreview,
@@ -28,9 +29,8 @@ import type {
   ProfileComposition,
   ProfileFetchMode,
   ProfileMeta,
-  ProxyGroup,
+  MihomoProxiesView,
   ProxyMode,
-  ProxyNode,
   ProxyProviderSummary,
   RemoteSnapshotInfo,
   RestorePreview,
@@ -458,7 +458,8 @@ export async function importProfileUrl(
   url: string,
   name?: string,
   headers?: Record<string, string>,
-  fetchMode?: ProfileFetchMode
+  fetchMode?: ProfileFetchMode,
+  importToken?: string | null
 ): Promise<ProfileMeta | null> {
   if (!isTauriRuntime()) return null;
   const row = await invokeCmd<RawProfileMeta>("import_profile_url", {
@@ -466,15 +467,21 @@ export async function importProfileUrl(
     name: name ?? null,
     headers: headers ?? null,
     fetchMode: fetchMode ?? null,
+    importToken: importToken && importToken.length > 0 ? importToken : null,
   });
   return withYamlPreview(row);
 }
 
-export async function importProfileLocal(name: string, yaml: string): Promise<ProfileMeta | null> {
+export async function importProfileLocal(
+  name: string,
+  yaml: string,
+  importToken?: string | null
+): Promise<ProfileMeta | null> {
   if (!isTauriRuntime()) return null;
   const row = await invokeCmd<RawProfileMeta>("import_profile_local", {
     name,
     yaml,
+    importToken: importToken && importToken.length > 0 ? importToken : null,
   });
   return withYamlPreview(row, yaml);
 }
@@ -873,12 +880,9 @@ export async function clearLogs(): Promise<void> {
   await invokeCmd<void>("clear_logs");
 }
 
-export async function getMihomoProxies(): Promise<{
-  groups: ProxyGroup[];
-  nodes: Record<string, ProxyNode>;
-} | null> {
+export async function getMihomoProxies(): Promise<MihomoProxiesView | null> {
   if (!isTauriRuntime()) return null;
-  return invokeCmd("get_mihomo_proxies");
+  return invokeCmd<MihomoProxiesView>("get_mihomo_proxies");
 }
 
 export async function getMihomoRules(): Promise<RuleItem[] | null> {
@@ -1087,6 +1091,12 @@ export function listenTrayActions(handler: (action: string) => void): Promise<()
 
 export function listenTrayError(handler: (message: string) => void): Promise<() => void> {
   return listenEvent("tray-error", handler);
+}
+
+export function listenBackgroundError(
+  handler: (payload: BackgroundError) => void
+): Promise<() => void> {
+  return listenEvent("background-error", handler);
 }
 
 export function listenRuntimeStatus(handler: (status: RuntimeStatus) => void): Promise<() => void> {

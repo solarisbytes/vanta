@@ -120,15 +120,31 @@ fn store_applied_tray_groups_in(
     ring: &mut VecDeque<(u64, Vec<TrayGroupSnapshot>)>,
     generation: u64,
     groups: &[TrayGroupSnapshot],
-) {
+) -> u64 {
     if let Some((_, existing)) = ring.iter_mut().find(|(gen, _)| *gen == generation) {
-        *existing = groups.to_vec();
-        return;
+        if existing.as_slice() == groups {
+            return generation;
+        }
+        // Menu node item IDs embed the generation and position. Rewriting the
+        // groups stored for an existing generation would let a click queued
+        // against the previous menu resolve its (group, node) pair to a
+        // different node, so keep the old entry intact and record the changed
+        // content under a fresh, globally unique generation instead.
+        let mut fresh = next_tray_menu_generation();
+        while fresh == generation || ring.iter().any(|(gen, _)| *gen == fresh) {
+            fresh = next_tray_menu_generation();
+        }
+        ring.push_back((fresh, groups.to_vec()));
+        while ring.len() > MAX_APPLIED_TRAY_GENERATIONS {
+            ring.pop_front();
+        }
+        return fresh;
     }
     ring.push_back((generation, groups.to_vec()));
     while ring.len() > MAX_APPLIED_TRAY_GENERATIONS {
         ring.pop_front();
     }
+    generation
 }
 
 fn lookup_applied_tray_node_in(
@@ -148,11 +164,24 @@ fn lookup_applied_tray_node_in(
         })
 }
 
-fn store_applied_tray_groups(generation: u64, groups: &[TrayGroupSnapshot]) {
+fn store_applied_tray_groups(generation: u64, groups: &[TrayGroupSnapshot]) -> u64 {
     let mut guard = APPLIED_TRAY_GROUPS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    store_applied_tray_groups_in(&mut guard, generation, groups);
+    store_applied_tray_groups_in(&mut guard, generation, groups)
+}
+
+/// Whether `generation` already has exactly these groups applied. In-place
+/// native-menu mutations may reuse the generation only when the group/node
+/// layout behind its item IDs is unchanged.
+fn applied_tray_groups_match(generation: u64, groups: &[TrayGroupSnapshot]) -> bool {
+    let guard = APPLIED_TRAY_GROUPS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .iter()
+        .find(|(gen, _)| *gen == generation)
+        .is_some_and(|(_, applied)| applied.as_slice() == groups)
 }
 
 fn lookup_applied_tray_node(
@@ -1160,7 +1189,13 @@ fn update_macos_native_menu(
         }
         let updated_generation = MACOS_NATIVE_TRAY_MENU.with(|slot| {
             if let Some(native) = slot.borrow().as_ref() {
-                if native.matches_shape(&snapshot) {
+                // Reusing the generation is only safe while the group/node
+                // layout behind the item IDs is unchanged. Changed group
+                // content falls through to a full rebuild with a fresh
+                // generation and fresh node item IDs.
+                if native.matches_shape(&snapshot)
+                    && applied_tray_groups_match(native.generation, &snapshot.proxy_groups)
+                {
                     native.apply_snapshot(&snapshot);
                     Some(native.generation)
                 } else {
@@ -2080,10 +2115,20 @@ pub(crate) fn spawn_mode_action(app: &AppHandle, mode: &'static str) {
     });
 }
 
+pub(crate) fn spawn_cycle_mode_action(app: &AppHandle) {
+    spawn_tray_task(app, |app, core| async move {
+        commands::cycle_proxy_mode_inner(&app, &core)
+            .await
+            .map(|_| ())
+    });
+}
+
 pub(crate) fn spawn_toggle_system_proxy(app: &AppHandle) {
     spawn_tray_task(app, |app, core| async move {
-        let status = core.status().await;
-        let enabled = !status.system_proxy;
+        // Toggle the desired setting rather than the observed OS state: the
+        // command re-applies an identical desired request, so flipping the
+        // persisted intent avoids racing another toggle or an external change.
+        let enabled = !core.settings.lock().await.system_proxy;
         commands::set_system_proxy_inner(&app, &core, enabled)
             .await
             .map(|_| ())
@@ -2092,8 +2137,7 @@ pub(crate) fn spawn_toggle_system_proxy(app: &AppHandle) {
 
 pub(crate) fn spawn_toggle_tun(app: &AppHandle) {
     spawn_tray_task(app, |app, core| async move {
-        let status = core.status().await;
-        let enabled = !status.tun_enabled;
+        let enabled = !core.settings.lock().await.tun_enabled;
         // `set_tun_enabled_inner` ensures the privileged service is installed,
         // running, and running the current core before TUN starts.
         commands::set_tun_enabled_inner(&app, &core, enabled)
@@ -2798,6 +2842,7 @@ mod tests {
                 },
             ],
             nodes,
+            global_group: None,
         };
         let selected = super::select_tray_proxy_groups(
             &view,
@@ -2857,6 +2902,50 @@ mod tests {
         assert_eq!(ring.len(), super::MAX_APPLIED_TRAY_GENERATIONS);
         assert_eq!(super::lookup_applied_tray_node_in(&ring, 1, 0, 0), None);
         assert!(super::lookup_applied_tray_node_in(&ring, 6, 0, 0).is_some());
+    }
+
+    #[test]
+    fn reapplying_changed_tray_groups_keeps_the_old_generation_immutable() {
+        let group_with = |node: &str| {
+            vec![super::TrayGroupSnapshot {
+                name: "PROXY".into(),
+                now: node.into(),
+                nodes: vec![super::TrayGroupNodeSnapshot {
+                    name: node.into(),
+                    delay: None,
+                }],
+            }]
+        };
+        let groups_a = group_with("A");
+        let groups_b = group_with("B");
+        let mut ring = std::collections::VecDeque::new();
+        let generation = super::next_tray_menu_generation();
+        assert_eq!(
+            super::store_applied_tray_groups_in(&mut ring, generation, &groups_a),
+            generation
+        );
+        // Changed content arriving for the same status generation (e.g. an
+        // in-place menu refresh) must never overwrite what the generation a
+        // queued click carries resolves to.
+        let fresh = super::store_applied_tray_groups_in(&mut ring, generation, &groups_b);
+        assert_ne!(fresh, generation);
+        assert_eq!(
+            super::lookup_applied_tray_node_in(&ring, generation, 0, 0),
+            Some(("PROXY".into(), "A".into()))
+        );
+        assert_eq!(
+            super::lookup_applied_tray_node_in(&ring, fresh, 0, 0),
+            Some(("PROXY".into(), "B".into()))
+        );
+        // Identical content can keep reusing the generation.
+        assert_eq!(
+            super::store_applied_tray_groups_in(&mut ring, fresh, &groups_b),
+            fresh
+        );
+        assert_eq!(
+            super::lookup_applied_tray_node_in(&ring, fresh, 0, 0),
+            Some(("PROXY".into(), "B".into()))
+        );
     }
 
     #[test]

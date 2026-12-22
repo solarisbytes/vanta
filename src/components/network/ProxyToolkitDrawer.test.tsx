@@ -54,4 +54,27 @@ describe("ProxyToolkitDrawer", () => {
     await user.selectOptions(screen.getByLabelText("命令模板"), "fish");
     expect(screen.getByText(/set -gx https_proxy http:\/\/127\.0\.0\.1:7899/)).toBeTruthy();
   });
+
+  it("falls back to loopback when a LAN refresh removes the selected host", async () => {
+    listLanAddressesMock.mockResolvedValueOnce([{ interface: "en0", ip: "192.168.1.25" }]);
+    listLanAddressesMock.mockResolvedValueOnce([{ interface: "en1", ip: "10.0.0.5" }]);
+    const user = userEvent.setup();
+    render(<ProxyToolkitDrawer open onClose={() => {}} />);
+
+    await waitFor(() =>
+      expect((screen.getByLabelText("代理地址") as HTMLSelectElement).textContent).toContain(
+        "192.168.1.25"
+      )
+    );
+    await user.selectOptions(screen.getByLabelText("代理地址"), "192.168.1.25");
+    expect(screen.getByText(/export https_proxy=http:\/\/192\.168\.1\.25:7899/)).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "刷新局域网地址" }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/export https_proxy=http:\/\/127\.0\.0\.1:7899/)).toBeTruthy()
+    );
+    expect(screen.queryByText(/192\.168\.1\.25/)).toBeNull();
+    expect((screen.getByLabelText("代理地址") as HTMLSelectElement).value).toBe("127.0.0.1");
+  });
 });

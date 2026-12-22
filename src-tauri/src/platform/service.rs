@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// Protocol version implemented by the bundled `vanta-service` helper.
 /// Keep in sync with `SERVICE_VERSION` in `src/bin/vanta-service.rs`.
-pub const SERVICE_PROTOCOL_VERSION: &str = "0.5.3";
+pub const SERVICE_PROTOCOL_VERSION: &str = "0.5.4";
 
 /// True when privileged TUN service mode is supported on this platform and the
 /// required OS facilities are actually available at runtime.
@@ -46,6 +46,228 @@ pub fn installed_core_path() -> std::path::PathBuf {
     std::path::PathBuf::from(INSTALLED_CORE_PATH)
 }
 
+/// Root-owned Mihomo home directory passed to the daemon's `-d` flag.
+#[cfg(target_os = "macos")]
+pub const SERVICE_ROOT_DATA_DIR: &str = "/Library/Application Support/Vanta/data";
+#[cfg(target_os = "linux")]
+pub const SERVICE_ROOT_DATA_DIR: &str = "/var/lib/vanta/data";
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub const SERVICE_ROOT_DATA_DIR: &str = "/var/lib/vanta/data";
+
+/// Sanitized root runtime config. It lives inside the root `-d` home so Mihomo's
+/// controller accepts it as a `/configs` reload path under TUN (hot reload).
+pub fn root_runtime_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(SERVICE_ROOT_DATA_DIR).join("runtime.yaml")
+}
+
+/// How the privileged installer authenticated the `vanta-service` helper source
+/// before reading, hashing, or passing it to an authorization prompt.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServiceSourceTrust {
+    RootOwned,
+    PinnedAppleTeam,
+    Untrusted,
+}
+
+/// Pure trust decision over already-collected filesystem / codesign facts.
+///
+/// Tests exercise every branch without needing root or a real Apple signature.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn decide_service_source_trust(
+    is_regular_nonsymlink: bool,
+    uid: u32,
+    mode: u32,
+    ancestors_root_owned_not_writable: bool,
+    pinned_apple_team_signature_ok: bool,
+) -> ServiceSourceTrust {
+    if is_regular_nonsymlink && uid == 0 && mode & 0o022 == 0 && ancestors_root_owned_not_writable {
+        ServiceSourceTrust::RootOwned
+    } else if is_regular_nonsymlink && pinned_apple_team_signature_ok {
+        ServiceSourceTrust::PinnedAppleTeam
+    } else {
+        ServiceSourceTrust::Untrusted
+    }
+}
+
+/// Filesystem trust facts shared by the macOS and Linux hosts.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod trusted_source {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Path;
+
+    /// `(is_regular_nonsymlink, uid, mode)` for `path` without following symlinks.
+    pub fn file_identity(path: &Path) -> (bool, u32, u32) {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => (meta.file_type().is_file(), meta.uid(), meta.mode()),
+            Err(_) => (false, u32::MAX, 0),
+        }
+    }
+
+    /// True when every ancestor directory of `path` (resolved through symlinks so
+    /// e.g. `/tmp` -> `/private/tmp` is checked) up to the filesystem root is
+    /// owned by root and not group/world writable.
+    pub fn ancestors_root_owned_and_locked(path: &Path) -> bool {
+        let Ok(canonical) = fs::canonicalize(path) else {
+            return false;
+        };
+        let mut cursor = canonical.parent();
+        while let Some(dir) = cursor {
+            let Ok(meta) = fs::metadata(dir) else {
+                return false;
+            };
+            if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+                return false;
+            }
+            cursor = dir.parent();
+        }
+        true
+    }
+}
+
+/// Core verification shared by both privileged hosts.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod trusted_core {
+    use crate::t;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    pub fn ensure_not_group_world_writable(path: &Path) -> Result<(), String> {
+        let meta =
+            fs::metadata(path).map_err(|e| t!("service.host.readCoreMetadataFailed", e = e))?;
+        if meta.permissions().mode() & 0o022 != 0 {
+            return Err(t!("service.host.refuseWritableCore"));
+        }
+        Ok(())
+    }
+
+    /// Compare the bundled sidecar's SHA-256 with the hash `build.rs` embedded at
+    /// compile time. An empty expected hash disables the bundled fallback.
+    pub fn verify_bundled_core_hash_against(
+        actual_hex: &str,
+        expected_hex: &str,
+    ) -> Result<(), String> {
+        if expected_hex.is_empty() {
+            return Err(t!("service.host.bundledCoreHashMissing"));
+        }
+        if !actual_hex.eq_ignore_ascii_case(expected_hex) {
+            return Err(t!("service.host.bundledCoreHashMismatch"));
+        }
+        Ok(())
+    }
+
+    pub fn verify_bundled_core_hash(actual_hex: &str) -> Result<(), String> {
+        let expected = option_env!("VANTA_BUNDLED_CORE_SHA256").unwrap_or("");
+        verify_bundled_core_hash_against(actual_hex, expected)
+    }
+
+    /// Pick a core binary that is safe to promote to a root-owned executable.
+    ///
+    /// The managed (auto-updated) binary is only accepted when its SHA-256 matches
+    /// the signed manifest's `binarySha256` for this platform (passed in by the
+    /// caller; the user-writable `core-update.json` state is not trusted). Otherwise
+    /// we fall back to the bundled sidecar, whose bytes must match the hash pinned
+    /// at build time. Nothing is ever taken from PATH.
+    pub fn resolve_verified_service_core(
+        app_data_dir: &Path,
+        trusted_binary_sha: Option<&str>,
+    ) -> Result<(PathBuf, String), String> {
+        let managed = app_data_dir
+            .join("bin")
+            .join(crate::core::paths::sidecar_binary_name());
+        if managed.is_file() {
+            if let Some(expected) = trusted_binary_sha {
+                let actual = crate::core::core_updater::sha256_file_hex(&managed)?;
+                if !actual.eq_ignore_ascii_case(expected) {
+                    return Err(t!("service.host.serviceCoreNotSigned"));
+                }
+                ensure_not_group_world_writable(&managed)?;
+                return Ok((managed, actual));
+            }
+        }
+
+        let bundled = crate::core::paths::discover_bundled_mihomo_binary()
+            .ok_or_else(|| t!("service.host.noTrustedCoreForService"))?;
+        ensure_not_group_world_writable(&bundled)?;
+        let hash = crate::core::core_updater::sha256_file_hex(&bundled)?;
+        verify_bundled_core_hash(&hash)?;
+        Ok((bundled, hash))
+    }
+
+    /// Hash of the `.prev` core backup, or a localized error when it is missing
+    /// or not a regular file (symlinks are refused).
+    pub fn rollback_core_hash(prev: &Path) -> Result<String, String> {
+        let meta =
+            fs::symlink_metadata(prev).map_err(|_| t!("service.host.noPreviousCoreForRollback"))?;
+        if !meta.file_type().is_file() {
+            return Err(t!("service.host.noPreviousCoreForRollback"));
+        }
+        crate::core::core_updater::sha256_file_hex(prev)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn bundled_core_hash_must_be_pinned_and_match() {
+            let wrong = "0".repeat(64);
+            assert!(verify_bundled_core_hash_against(&wrong, "").is_err());
+            assert!(verify_bundled_core_hash_against(&wrong, &"1".repeat(64)).is_err());
+            let matching = "ABCDEF".to_string();
+            assert!(
+                verify_bundled_core_hash_against(&matching.to_ascii_lowercase(), &matching).is_ok()
+            );
+        }
+
+        #[test]
+        fn compiled_bundled_hash_matches_the_workspace_sidecar_when_present() {
+            let expected = option_env!("VANTA_BUNDLED_CORE_SHA256").unwrap_or("");
+            let bundled = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("binaries")
+                .join(crate::core::paths::sidecar_binary_name());
+            if !expected.is_empty() {
+                assert!(
+                    bundled.is_file(),
+                    "build.rs pinned a hash but the sidecar is missing"
+                );
+                let actual = crate::core::core_updater::sha256_file_hex(&bundled).unwrap();
+                assert!(
+                    verify_bundled_core_hash(&actual).is_ok(),
+                    "{actual} != {expected}"
+                );
+            }
+            // A mismatching sidecar (or an empty build-time pin) is always rejected.
+            assert!(verify_bundled_core_hash(&"0".repeat(64)).is_err());
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn rollback_hash_requires_a_regular_previous_core_file() {
+            let dir = std::env::temp_dir().join(format!(
+                "vanta-rollback-test-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let missing = dir.join("missing.prev");
+            assert!(rollback_core_hash(&missing).is_err());
+            let real = dir.join("real.prev");
+            fs::write(&real, b"previous-core").unwrap();
+            let hash = rollback_core_hash(&real).unwrap();
+            assert_eq!(
+                hash,
+                crate::core::core_updater::sha256_file_hex(&real).unwrap()
+            );
+            let link = dir.join("link.prev");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(rollback_core_hash(&link).is_err());
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,7 +281,12 @@ pub struct ServiceResponse {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{ServiceResponse, INSTALLED_CORE_DIR, INSTALLED_CORE_PATH};
+    use super::trusted_core::{
+        ensure_not_group_world_writable, resolve_verified_service_core, rollback_core_hash,
+    };
+    use super::trusted_source;
+    use super::{decide_service_source_trust, ServiceResponse, ServiceSourceTrust};
+    use super::{INSTALLED_CORE_DIR, INSTALLED_CORE_PATH};
     use crate::t;
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
@@ -192,38 +419,55 @@ mod macos {
     }
 
     /// Privileged shell for `replace_installed_core`: copy to a root-owned temp name,
-    /// re-hash as root, keep the old binary as `.prev`, then atomically swap it in.
-    /// The daemon is intentionally left untouched.
+    /// re-hash as root, keep the old binary as `.prev` (verified by hash), then
+    /// atomically swap it in. The daemon is intentionally left untouched.
     fn replace_installed_core_shell(src_core: &Path, expected_sha: &str) -> String {
         let src_q = shell_quote(&src_core.to_string_lossy());
         let tmp = format!("{INSTALLED_CORE_PATH}.new");
         let tmp_q = shell_quote(&tmp);
+        let core_q = shell_quote(INSTALLED_CORE_PATH);
+        let prev_q = shell_quote(&format!("{INSTALLED_CORE_PATH}.prev"));
         let core_guard = shell_hash_guard(&tmp, expected_sha, &t!("service.host.coreLabel"));
+        let backup_failure = shell_quote(&t!("service.host.coreBackupFailed"));
         format!(
             "mkdir -p '{INSTALLED_CORE_DIR}' && \
              chown root:wheel '{INSTALLED_CORE_DIR}' && chmod 755 '{INSTALLED_CORE_DIR}' && \
              rm -f {tmp_q} && cp {src_q} {tmp_q} && {core_guard} && \
              (xattr -c {tmp_q} 2>/dev/null || true) && \
-             (codesign --force --sign - {tmp_q} 2>/dev/null || true) && \
              chown root:wheel {tmp_q} && chmod 755 {tmp_q} && \
-             (cp -p '{INSTALLED_CORE_PATH}' '{INSTALLED_CORE_PATH}.prev' 2>/dev/null || true) && \
-             mv -f {tmp_q} '{INSTALLED_CORE_PATH}'"
+             if [ -f {core_q} ]; then \
+               rm -f {prev_q} && cp -p {core_q} {prev_q} && [ -f {prev_q} ] && \
+               [ \"$(/usr/bin/shasum -a 256 {core_q} | /usr/bin/awk '{{print $1}}')\" = \
+                 \"$(/usr/bin/shasum -a 256 {prev_q} | /usr/bin/awk '{{print $1}}')\" ] \
+               || {{ echo {backup_failure} >&2; exit 1; }}; \
+             else rm -f {prev_q}; fi && \
+             mv -f {tmp_q} {core_q}"
         )
     }
 
-    /// Put the previous root-owned core back after a failed update.
+    /// Put the previous root-owned core back after a failed update. A missing or
+    /// unreadable `.prev` is an error, never a silent success.
     pub fn rollback_installed_core() -> Result<(), String> {
         let prev = format!("{INSTALLED_CORE_PATH}.prev");
-        if !Path::new(&prev).exists() {
-            return Ok(());
-        }
-        let prev_q = shell_quote(&prev);
-        let shell_cmd = format!(
-            "mv -f {prev_q} '{INSTALLED_CORE_PATH}' && \
-             chown root:wheel '{INSTALLED_CORE_PATH}' && \
-             chmod 755 '{INSTALLED_CORE_PATH}'"
+        let prev_hash = rollback_core_hash(Path::new(&prev))?;
+        run_privileged_shell(&rollback_installed_core_shell(Path::new(&prev), &prev_hash))
+    }
+
+    /// Privileged shell that restores `.prev` over the installed core and verifies
+    /// the restored bytes, ownership and mode.
+    fn rollback_installed_core_shell(prev: &Path, expected_sha: &str) -> String {
+        let prev_q = shell_quote(&prev.to_string_lossy());
+        let core_q = shell_quote(INSTALLED_CORE_PATH);
+        let verify = shell_hash_check(
+            INSTALLED_CORE_PATH,
+            expected_sha,
+            &t!("service.host.coreLabel"),
         );
-        run_privileged_shell(&shell_cmd)
+        format!(
+            "mv -f {prev_q} {core_q} && \
+             chown root:wheel {core_q} && \
+             chmod 755 {core_q} && {verify}"
+        )
     }
 
     fn discover_or_build_service_binary() -> Result<PathBuf, String> {
@@ -247,10 +491,13 @@ mod macos {
             }
         }
 
+        let allow_unsigned_debug = debug_unsigned_source_allowed();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 let sibling = dir.join("vanta-service");
                 if sibling.is_file() {
+                    // Verify trust before the helper is hashed or promoted to root.
+                    verify_service_source_trust(&sibling, allow_unsigned_debug)?;
                     return Ok(sibling);
                 }
             }
@@ -261,6 +508,7 @@ mod macos {
             let fallback =
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/vanta-service");
             if fallback.is_file() {
+                verify_service_source_trust(&fallback, allow_unsigned_debug)?;
                 return Ok(fallback);
             }
         }
@@ -306,27 +554,41 @@ mod macos {
         Cancelled,
     }
 
-    fn run_privileged_shell_outcome(script: &str) -> Result<PrivilegedOutcome, String> {
-        let escaped = script.replace('\\', "\\\\").replace('"', "\\\"");
-        let apple_script = format!("do shell script \"{escaped}\" with administrator privileges");
-        let output = Command::new("osascript")
-            .arg("-e")
-            .arg(&apple_script)
-            .output()
-            .map_err(|e| t!("service.host.macosAuthPromptFailed", e = e))?;
+    #[cfg(test)]
+    static PRIVILEGED_SHELL_CALLS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
 
-        if output.status.success() {
-            Ok(PrivilegedOutcome::Ran)
-        } else {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            if stderr.contains("User canceled") || stderr.contains("-128") {
-                Ok(PrivilegedOutcome::Cancelled)
+    fn run_privileged_shell_outcome(script: &str) -> Result<PrivilegedOutcome, String> {
+        #[cfg(test)]
+        {
+            let _ = script;
+            PRIVILEGED_SHELL_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return Err("test harness: privileged shell execution disabled".to_string());
+        }
+        #[cfg(not(test))]
+        {
+            let escaped = script.replace('\\', "\\\\").replace('"', "\\\"");
+            let apple_script =
+                format!("do shell script \"{escaped}\" with administrator privileges");
+            let output = Command::new("osascript")
+                .arg("-e")
+                .arg(&apple_script)
+                .output()
+                .map_err(|e| t!("service.host.macosAuthPromptFailed", e = e))?;
+
+            if output.status.success() {
+                Ok(PrivilegedOutcome::Ran)
             } else {
-                Err(if stderr.is_empty() {
-                    t!("service.host.adminAuthorizationFailed")
+                let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+                if stderr.contains("User canceled") || stderr.contains("-128") {
+                    Ok(PrivilegedOutcome::Cancelled)
                 } else {
-                    stderr
-                })
+                    Err(if stderr.is_empty() {
+                        t!("service.host.adminAuthorizationFailed")
+                    } else {
+                        stderr
+                    })
+                }
             }
         }
     }
@@ -349,16 +611,6 @@ mod macos {
             .map_err(|e| t!("service.host.serializeServicePolicyFailed", e = e))
     }
 
-    fn ensure_not_group_world_writable(path: &Path) -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt;
-        let meta =
-            fs::metadata(path).map_err(|e| t!("service.host.readCoreMetadataFailed", e = e))?;
-        if meta.permissions().mode() & 0o022 != 0 {
-            return Err(t!("service.host.refuseWritableCore"));
-        }
-        Ok(())
-    }
-
     /// Shell guard that verifies a copied file's SHA-256 as root before continuing.
     fn shell_hash_guard(dest: &str, expected: &str, label: &str) -> String {
         let failure = shell_quote(&t!("service.daemon.integrityCheckFailed", label = label));
@@ -368,47 +620,144 @@ mod macos {
         )
     }
 
-    /// Pick a core binary that is safe to promote to a root-owned executable.
-    ///
-    /// The managed (auto-updated) binary is only accepted when its SHA-256 matches
-    /// the signed manifest's `binarySha256` for this platform (passed in by the
-    /// caller; the user-writable `core-update.json` state is not trusted). Otherwise
-    /// we fall back to the sidecar shipped inside the app bundle. Nothing is ever
-    /// taken from PATH.
-    fn resolve_verified_service_core(
-        app_data_dir: &Path,
-        trusted_binary_sha: Option<&str>,
-    ) -> Result<(PathBuf, String), String> {
-        let managed = app_data_dir
-            .join("bin")
-            .join(crate::core::paths::sidecar_binary_name());
-        if managed.is_file() {
-            if let Some(expected) = trusted_binary_sha {
-                let actual = crate::core::core_updater::sha256_file_hex(&managed)?;
-                if !actual.eq_ignore_ascii_case(expected) {
-                    return Err(t!("service.host.serviceCoreNotSigned"));
-                }
-                ensure_not_group_world_writable(&managed)?;
-                return Ok((managed, actual));
-            }
-        }
-
-        let bundled = crate::core::paths::discover_bundled_mihomo_binary()
-            .ok_or_else(|| t!("service.host.noTrustedCoreForService"))?;
-        ensure_not_group_world_writable(&bundled)?;
-        let hash = crate::core::core_updater::sha256_file_hex(&bundled)?;
-        Ok((bundled, hash))
+    /// Hash check without deleting the target (used when verifying a rollback).
+    fn shell_hash_check(dest: &str, expected: &str, label: &str) -> String {
+        let failure = shell_quote(&t!("service.daemon.integrityCheckFailed", label = label));
+        format!(
+            "{{ [ \"$(/usr/bin/shasum -a 256 '{dest}' | /usr/bin/awk '{{print $1}}')\" = '{expected}' ] || \
+             {{ echo {failure} >&2; exit 1; }}; }}"
+        )
     }
 
-    /// Shell snippet that kills any core left behind by an earlier daemon. It is
-    /// gated on a matching process so installs without an orphan do not pay a
-    /// fixed sleep.
+    fn validated_pinned_team(raw: &str) -> Option<&str> {
+        let team = raw.trim();
+        if team.is_empty() || !team.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            None
+        } else {
+            Some(team)
+        }
+    }
+
+    /// The Apple team is a compile-time pin (forwarded by `build.rs`). A runtime
+    /// environment variable can never widen what is accepted here.
+    fn pinned_apple_team_id() -> Option<&'static str> {
+        validated_pinned_team(option_env!("VANTA_APPLE_TEAM_ID").unwrap_or(""))
+    }
+
+    fn codesign_requirement(team: &str) -> String {
+        format!("anchor apple generic and certificate leaf[subject.OU] = \"{team}\"")
+    }
+
+    /// Invoke codesign directly (no shell) to verify `path` against the pinned team.
+    fn codesign_verifies_pinned_team(path: &Path, team: &str) -> bool {
+        Command::new("/usr/bin/codesign")
+            .arg("--verify")
+            .arg("--strict")
+            .arg(format!("-R={}", codesign_requirement(team)))
+            .arg(path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+
+    fn enclosing_app_bundle(path: &Path) -> Option<PathBuf> {
+        let canonical = fs::canonicalize(path).ok()?;
+        canonical.ancestors().skip(1).find_map(|ancestor| {
+            let is_app = ancestor
+                .extension()
+                .is_some_and(|extension| extension == "app");
+            (is_app && ancestor.is_dir()).then(|| ancestor.to_path_buf())
+        })
+    }
+
+    fn pinned_apple_team_signature_valid(path: &Path) -> bool {
+        let Some(team) = pinned_apple_team_id() else {
+            return false;
+        };
+        if !codesign_verifies_pinned_team(path, team) {
+            return false;
+        }
+        match enclosing_app_bundle(path) {
+            Some(bundle) => codesign_verifies_pinned_team(&bundle, team),
+            None => true,
+        }
+    }
+
+    fn service_source_trust(path: &Path) -> ServiceSourceTrust {
+        let (is_regular_nonsymlink, uid, mode) = trusted_source::file_identity(path);
+        let ancestors_ok =
+            is_regular_nonsymlink && trusted_source::ancestors_root_owned_and_locked(path);
+        let apple_ok = is_regular_nonsymlink && pinned_apple_team_signature_valid(path);
+        decide_service_source_trust(is_regular_nonsymlink, uid, mode, ancestors_ok, apple_ok)
+    }
+
+    /// Runtime debug escape hatch only; release builds always fail closed.
+    fn debug_unsigned_source_allowed() -> bool {
+        #[cfg(debug_assertions)]
+        {
+            std::env::var("VANTA_ALLOW_UNSIGNED_SERVICE_SOURCE").as_deref() == Ok("1")
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            false
+        }
+    }
+
+    fn verify_service_source_trust(path: &Path, allow_unsigned_debug: bool) -> Result<(), String> {
+        verify_service_source_trust_decision(service_source_trust(path), path, allow_unsigned_debug)
+    }
+
+    fn verify_service_source_trust_decision(
+        decision: ServiceSourceTrust,
+        path: &Path,
+        allow_unsigned_debug: bool,
+    ) -> Result<(), String> {
+        if decision != ServiceSourceTrust::Untrusted {
+            return Ok(());
+        }
+        if allow_unsigned_debug {
+            eprintln!(
+                "[vanta-service] WARNING: VANTA_ALLOW_UNSIGNED_SERVICE_SOURCE=1 allows an untrusted debug service source: {}",
+                path.display()
+            );
+            return Ok(());
+        }
+        Err(t!(
+            "service.host.untrustedServiceSource",
+            path = path.display()
+        ))
+    }
+
+    /// Re-check the original signature on the root-owned copy when the source was
+    /// accepted via the pinned Apple team rather than a root-locked path. This
+    /// closes the swap window between initial codesign verification and hashing.
+    /// Original signatures are preserved; we never re-sign the copy.
+    fn pinned_signature_copy_guard() -> String {
+        match pinned_apple_team_id() {
+            Some(team) => format!(
+                "/usr/bin/codesign --verify --strict {} '{INSTALL_BIN_PATH}' && ",
+                shell_quote(&format!("-R={}", codesign_requirement(team)))
+            ),
+            None => String::new(),
+        }
+    }
+
+    /// Shell snippet that terminates any core left behind by an earlier daemon.
+    /// Gated on a matching process, then waits up to ~3s for a graceful exit
+    /// before escalating to SIGKILL.
     fn orphan_core_cleanup_shell() -> String {
         format!(
             "(if /usr/bin/pgrep -f '^{INSTALLED_CORE_PATH}' >/dev/null 2>&1; then \
              /usr/bin/pkill -TERM -f '^{INSTALLED_CORE_PATH}' 2>/dev/null || true; \
-             sleep 1; \
-             /usr/bin/pkill -KILL -f '^{INSTALLED_CORE_PATH}' 2>/dev/null || true; \
+             n=0; \
+             while /usr/bin/pgrep -f '^{INSTALLED_CORE_PATH}' >/dev/null 2>&1 && [ \"$n\" -lt 30 ]; do \
+               /bin/sleep 0.1; n=$((n+1)); \
+             done; \
+             if /usr/bin/pgrep -f '^{INSTALLED_CORE_PATH}' >/dev/null 2>&1; then \
+               /usr/bin/pkill -KILL -f '^{INSTALLED_CORE_PATH}' 2>/dev/null || true; \
+             fi; \
              fi)"
         )
     }
@@ -418,51 +767,49 @@ mod macos {
         trusted_binary_sha: Option<&str>,
     ) -> Result<(), String> {
         let src_bin = discover_or_build_service_binary()?;
+        install_service_from_source(app_data_dir, trusted_binary_sha, &src_bin)
+    }
+
+    fn install_service_from_source(
+        app_data_dir: &Path,
+        trusted_binary_sha: Option<&str>,
+        src_bin: &Path,
+    ) -> Result<(), String> {
+        install_service_from_source_checked(
+            app_data_dir,
+            trusted_binary_sha,
+            src_bin,
+            debug_unsigned_source_allowed(),
+        )
+    }
+
+    fn install_service_from_source_checked(
+        app_data_dir: &Path,
+        trusted_binary_sha: Option<&str>,
+        src_bin: &Path,
+        allow_unsigned_debug: bool,
+    ) -> Result<(), String> {
+        // Trust gate runs before hashing, shell construction, or any authorization
+        // prompt. An untrusted source must never reach osascript.
+        let trust = service_source_trust(src_bin);
+        verify_service_source_trust_decision(trust, src_bin, allow_unsigned_debug)?;
+        let require_pinned_signature = trust == ServiceSourceTrust::PinnedAppleTeam;
         let (src_core, core_hash) =
             resolve_verified_service_core(app_data_dir, trusted_binary_sha)?;
-        let bin_hash = crate::core::core_updater::sha256_file_hex(&src_bin)?;
+        let bin_hash = crate::core::core_updater::sha256_file_hex(src_bin)?;
         let app_root = fs::canonicalize(app_data_dir)
             .map_err(|e| t!("service.host.resolveAppDataDirFailed", e = e))?;
         let policy_json = build_service_policy(&app_root)?;
         let plist_xml = build_plist_xml();
 
-        let src_q = shell_quote(&src_bin.to_string_lossy());
-        let core_q = shell_quote(&src_core.to_string_lossy());
-        let policy_q = shell_quote(&policy_json);
-        let plist_q = shell_quote(&plist_xml);
-        // Re-hash the copied files as root before chown/chmod/launch so a local
-        // process cannot swap the source between our check and the privileged copy.
-        let bin_guard = shell_hash_guard(INSTALL_BIN_PATH, &bin_hash, "vanta-service");
-        let core_guard = shell_hash_guard(
-            INSTALLED_CORE_PATH,
+        let shell_cmd = install_service_shell(
+            src_bin,
+            &src_core,
+            &bin_hash,
             &core_hash,
-            &t!("service.host.coreLabel"),
-        );
-        let core_cleanup = orphan_core_cleanup_shell();
-        let shell_cmd = format!(
-            "(launchctl bootout system/{SERVICE_LABEL} 2>/dev/null || true) && \
-             {core_cleanup} && \
-             rm -f '{INSTALL_BIN_PATH}' '{SOCKET_PATH}' '{POLICY_PATH}' && \
-             mkdir -p '{INSTALL_DIR}' '{INSTALLED_CORE_DIR}' && \
-             chown root:wheel '{INSTALL_DIR}' '{INSTALLED_CORE_DIR}' && \
-             chmod 755 '{INSTALL_DIR}' '{INSTALLED_CORE_DIR}' && \
-             cp {src_q} '{INSTALL_BIN_PATH}' && {bin_guard} && \
-             (xattr -c '{INSTALL_BIN_PATH}' 2>/dev/null || true) && \
-             (codesign --force --sign - '{INSTALL_BIN_PATH}' 2>/dev/null || true) && \
-             chown root:wheel '{INSTALL_BIN_PATH}' && \
-             chmod 755 '{INSTALL_BIN_PATH}' && \
-             cp {core_q} '{INSTALLED_CORE_PATH}' && {core_guard} && \
-             (xattr -c '{INSTALLED_CORE_PATH}' 2>/dev/null || true) && \
-             (codesign --force --sign - '{INSTALLED_CORE_PATH}' 2>/dev/null || true) && \
-             chown root:wheel '{INSTALLED_CORE_PATH}' && \
-             chmod 755 '{INSTALLED_CORE_PATH}' && \
-             printf '%s' {policy_q} > '{POLICY_PATH}' && \
-             chown root:wheel '{POLICY_PATH}' && chmod 644 '{POLICY_PATH}' && \
-             rm -f '{PLIST_PATH}' && \
-             printf '%s' {plist_q} > '{PLIST_PATH}' && \
-             chown root:wheel '{PLIST_PATH}' && \
-             chmod 644 '{PLIST_PATH}' && \
-             launchctl bootstrap system '{PLIST_PATH}'"
+            &policy_json,
+            &plist_xml,
+            require_pinned_signature,
         );
 
         // Do not stop the running core before the privileged step: if the
@@ -481,6 +828,78 @@ mod macos {
         }
 
         Err(t!("service.host.serviceNotResponding", LOG_PATH = LOG_PATH))
+    }
+
+    /// Privileged install shell: copy both binaries, verify their hashes as root
+    /// (TOCTOU guard; the trust root was checked before this script is built), and
+    /// when trust came from the pinned Apple team, re-verify that signature on the
+    /// root copy. Then install the policy/plist and start the launchd service.
+    /// Original signatures are left untouched — never ad-hoc re-sign the copies.
+    fn install_service_shell(
+        src_bin: &Path,
+        src_core: &Path,
+        bin_hash: &str,
+        core_hash: &str,
+        policy_json: &str,
+        plist_xml: &str,
+        require_pinned_signature: bool,
+    ) -> String {
+        let src_q = shell_quote(&src_bin.to_string_lossy());
+        let core_q = shell_quote(&src_core.to_string_lossy());
+        let policy_q = shell_quote(policy_json);
+        let plist_q = shell_quote(plist_xml);
+        let bin_guard = shell_hash_guard(INSTALL_BIN_PATH, bin_hash, "vanta-service");
+        let core_guard = shell_hash_guard(
+            INSTALLED_CORE_PATH,
+            core_hash,
+            &t!("service.host.coreLabel"),
+        );
+        let core_cleanup = orphan_core_cleanup_shell();
+        let signature_guard = if require_pinned_signature {
+            pinned_signature_copy_guard()
+        } else {
+            String::new()
+        };
+        format!(
+            "(launchctl bootout system/{SERVICE_LABEL} 2>/dev/null || true) && \
+             {core_cleanup} && \
+             rm -f '{INSTALL_BIN_PATH}' '{SOCKET_PATH}' '{POLICY_PATH}' && \
+             mkdir -p '{INSTALL_DIR}' '{INSTALLED_CORE_DIR}' && \
+             chown root:wheel '{INSTALL_DIR}' '{INSTALLED_CORE_DIR}' && \
+             chmod 755 '{INSTALL_DIR}' '{INSTALLED_CORE_DIR}' && \
+             cp {src_q} '{INSTALL_BIN_PATH}' && {bin_guard} && {signature_guard}\
+             (xattr -c '{INSTALL_BIN_PATH}' 2>/dev/null || true) && \
+             chown root:wheel '{INSTALL_BIN_PATH}' && \
+             chmod 755 '{INSTALL_BIN_PATH}' && \
+             cp {core_q} '{INSTALLED_CORE_PATH}' && {core_guard} && \
+             (xattr -c '{INSTALLED_CORE_PATH}' 2>/dev/null || true) && \
+             chown root:wheel '{INSTALLED_CORE_PATH}' && \
+             chmod 755 '{INSTALLED_CORE_PATH}' && \
+             printf '%s' {policy_q} > '{POLICY_PATH}' && \
+             chown root:wheel '{POLICY_PATH}' && chmod 644 '{POLICY_PATH}' && \
+             rm -f '{PLIST_PATH}' && \
+             printf '%s' {plist_q} > '{PLIST_PATH}' && \
+             chown root:wheel '{PLIST_PATH}' && \
+             chmod 644 '{PLIST_PATH}' && \
+             launchctl bootstrap system '{PLIST_PATH}'"
+        )
+    }
+
+    /// Ask the daemon to refresh the root-owned config and geodata without
+    /// restarting the core. The manager then PUTs the controller `/configs`
+    /// endpoint with `super::root_runtime_path()` (inside the `-d` home).
+    pub fn sync_root_runtime(config_path: &Path) -> Result<(), String> {
+        let response = send_request(&serde_json::json!({
+            "cmd": "reload",
+            "configPath": config_path.to_string_lossy(),
+        }))?;
+        if response.ok {
+            Ok(())
+        } else {
+            Err(response
+                .error
+                .unwrap_or_else(|| t!("service.host.syncRootRuntimeFailed")))
+        }
     }
 
     pub fn uninstall_service() -> Result<(), String> {
@@ -537,6 +956,11 @@ mod macos {
             assert!(script.contains(&format!("/usr/bin/pgrep -f '^{INSTALLED_CORE_PATH}'")));
             assert!(script.contains("then"));
             assert!(script.contains("pkill -KILL"));
+            // Bounded polling instead of a fixed sleep before SIGKILL.
+            assert!(script.contains("while /usr/bin/pgrep"));
+            assert!(script.contains("\"$n\" -lt 30"));
+            assert!(script.contains("/bin/sleep 0.1"));
+            assert!(!script.contains("sleep 1;"));
         }
 
         #[test]
@@ -552,9 +976,140 @@ mod macos {
                 "mv -f '{INSTALLED_CORE_PATH}.new' '{INSTALLED_CORE_PATH}'"
             )));
             assert!(script.contains("chown root:wheel"));
+            // The previous core backup is mandatory, verified by hash, and never
+            // best-effort.
+            assert!(script.contains(&format!(
+                "rm -f '{INSTALLED_CORE_PATH}.prev' && cp -p '{INSTALLED_CORE_PATH}' '{INSTALLED_CORE_PATH}.prev'"
+            )));
+            assert!(script.contains(&format!("[ -f '{INSTALLED_CORE_PATH}.prev' ]")));
+            assert!(script.contains(&format!(
+                "/usr/bin/shasum -a 256 '{INSTALLED_CORE_PATH}.prev'"
+            )));
+            assert!(!script.contains(&format!(
+                "cp -p '{INSTALLED_CORE_PATH}' '{INSTALLED_CORE_PATH}.prev' 2>/dev/null || true"
+            )));
+            // Never strip the original signature with an ad-hoc re-sign.
+            assert!(!script.contains("codesign"));
             // A core-only update must not bounce the launchd daemon.
             assert!(!script.contains("launchctl"));
             assert!(!script.contains(&format!("rm -f '{}'", INSTALLED_CORE_PATH)));
+        }
+
+        #[test]
+        fn install_shell_keeps_root_copy_hash_guards_and_original_signatures() {
+            let script = install_service_shell(
+                Path::new("/tmp/staged-service"),
+                Path::new("/tmp/staged-core"),
+                "aaa111",
+                "bbb222",
+                "{\"ownerUid\":501}",
+                "<plist/>",
+                false,
+            );
+            assert!(script.contains("/tmp/staged-service"));
+            assert!(script.contains("/tmp/staged-core"));
+            assert!(script.contains("= 'aaa111'"));
+            assert!(script.contains("= 'bbb222'"));
+            assert!(script.contains("launchctl bootstrap system"));
+            assert!(!script.contains("codesign --force"));
+            assert!(!script.contains("--sign -"));
+        }
+
+        #[test]
+        fn generated_privileged_scripts_parse_as_shell() {
+            let scripts = [
+                replace_installed_core_shell(Path::new("/tmp/staged core"), "abc123"),
+                rollback_installed_core_shell(Path::new("/tmp/prev core"), "abc123"),
+                install_service_shell(
+                    Path::new("/tmp/staged-service"),
+                    Path::new("/tmp/staged-core"),
+                    "aaa111",
+                    "bbb222",
+                    r#"{"ownerUid":501}"#,
+                    "<plist/>",
+                    false,
+                ),
+                orphan_core_cleanup_shell(),
+            ];
+            for script in scripts {
+                let status = Command::new("/bin/sh")
+                    .arg("-n")
+                    .arg("-c")
+                    .arg(&script)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "invalid shell syntax: {script}");
+            }
+        }
+
+        #[test]
+        fn rollback_shell_restores_verifies_and_refuses_silent_success() {
+            let script = rollback_installed_core_shell(Path::new("/tmp/prev-core"), "deadbeef");
+            assert!(script.contains("mv -f '/tmp/prev-core'"));
+            assert!(script.contains("chown root:wheel"));
+            assert!(script.contains("chmod 755"));
+            assert!(script.contains("'deadbeef'"));
+            assert!(script.contains("/usr/bin/shasum -a 256"));
+            assert!(script.contains("exit 1"));
+
+            // A missing .prev now fails before building/running any shell.
+            let missing = PathBuf::from(format!("{INSTALLED_CORE_PATH}.prev.missing-test"));
+            assert!(rollback_core_hash(&missing).is_err());
+        }
+
+        #[test]
+        fn pinned_team_requirement_is_quoted_and_validated() {
+            assert_eq!(validated_pinned_team("  ABCDE12345 "), Some("ABCDE12345"));
+            assert_eq!(validated_pinned_team(""), None);
+            assert_eq!(validated_pinned_team("BAD\" or true"), None);
+            assert_eq!(
+                codesign_requirement("ABCDE12345"),
+                "anchor apple generic and certificate leaf[subject.OU] = \"ABCDE12345\""
+            );
+            if let Some(team) = pinned_apple_team_id() {
+                assert!(team.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+            }
+        }
+
+        #[test]
+        fn user_owned_mode_0755_helper_is_untrusted_unless_debug_opt_in() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = temp_dir("trust-decision");
+            let helper = dir.join("vanta-service");
+            fs::write(&helper, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+
+            assert_eq!(service_source_trust(&helper), ServiceSourceTrust::Untrusted);
+            assert!(verify_service_source_trust(&helper, false).is_err());
+            // Only an explicit (debug-only) opt-in may override the decision.
+            assert!(verify_service_source_trust(&helper, true).is_ok());
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn rejects_replaced_user_owned_helper_before_any_privileged_command() {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = temp_dir("untrusted-source");
+            let helper = dir.join("vanta-service");
+            fs::write(&helper, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let before = PRIVILEGED_SHELL_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+            let err = install_service_from_source_checked(&dir, None, &helper, false)
+                .expect_err("a user-owned 0755 helper must be rejected");
+            assert_eq!(
+                err,
+                t!(
+                    "service.host.untrustedServiceSource",
+                    path = helper.display()
+                )
+            );
+            assert_eq!(
+                PRIVILEGED_SHELL_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+                before,
+                "no privileged command may be built/run for an untrusted source"
+            );
+            let _ = fs::remove_dir_all(&dir);
         }
 
         #[cfg(unix)]
@@ -663,6 +1218,25 @@ pub fn service_stop_mihomo() -> Result<(), String> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         Ok(())
+    }
+}
+
+/// Ask the privileged daemon to refresh the root-owned runtime config and
+/// geodata without restarting Mihomo. After this succeeds the manager PUTs the
+/// controller `/configs` endpoint with `root_runtime_path()`.
+pub fn sync_root_runtime(config_path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::sync_root_runtime(config_path)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::sync_root_runtime(config_path)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = config_path;
+        Err(t!("service.host.serviceModeNotImplemented"))
     }
 }
 
@@ -794,6 +1368,15 @@ mod linux_helpers {
         )
     }
 
+    /// Hash check without deleting the target (used when verifying a rollback).
+    pub fn hash_check(dest: &str, expected: &str, label: &str) -> String {
+        let failure = shell_quote(&t!("service.daemon.integrityCheckFailed", label = label));
+        format!(
+            "{{ [ \"$(sha256sum '{dest}' | awk '{{print $1}}')\" = '{expected}' ] || \
+             {{ echo {failure} >&2; exit 1; }}; }}"
+        )
+    }
+
     pub fn render_systemd_unit(service_bin: &str) -> String {
         format!(
             "[Unit]\n\
@@ -856,22 +1439,37 @@ WantedBy=multi-user.target\n"
         let src_q = shell_quote(&src_core.to_string_lossy());
         let tmp = format!("{INSTALLED_CORE_PATH}.new");
         let tmp_q = shell_quote(&tmp);
+        let core_q = shell_quote(INSTALLED_CORE_PATH);
+        let prev_q = shell_quote(&format!("{INSTALLED_CORE_PATH}.prev"));
         let core_guard = hash_guard(&tmp, expected_sha, &t!("service.host.coreLabel"));
+        let backup_failure = shell_quote(&t!("service.host.coreBackupFailed"));
         format!(
             "install -d -m 0755 -o root -g root '{INSTALLED_CORE_DIR}' && \
              rm -f {tmp_q} && cp {src_q} {tmp_q} && {core_guard} && \
              chown root:root {tmp_q} && chmod 755 {tmp_q} && \
-             (cp -p '{INSTALLED_CORE_PATH}' '{INSTALLED_CORE_PATH}.prev' 2>/dev/null || true) && \
-             mv -f {tmp_q} '{INSTALLED_CORE_PATH}'"
+             if [ -f {core_q} ]; then \
+               rm -f {prev_q} && cp -p {core_q} {prev_q} && [ -f {prev_q} ] && \
+               [ \"$(sha256sum {core_q} | awk '{{print $1}}')\" = \
+                 \"$(sha256sum {prev_q} | awk '{{print $1}}')\" ] \
+               || {{ echo {backup_failure} >&2; exit 1; }}; \
+             else rm -f {prev_q}; fi && \
+             mv -f {tmp_q} {core_q}"
         )
     }
 
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub fn build_linux_rollback_core_script() -> String {
+    pub fn build_linux_rollback_core_script(expected_sha: &str) -> String {
+        let prev_q = shell_quote(&format!("{INSTALLED_CORE_PATH}.prev"));
+        let core_q = shell_quote(INSTALLED_CORE_PATH);
+        let verify = hash_check(
+            INSTALLED_CORE_PATH,
+            expected_sha,
+            &t!("service.host.coreLabel"),
+        );
         format!(
-            "mv -f '{INSTALLED_CORE_PATH}.prev' '{INSTALLED_CORE_PATH}' && \
-             chown root:root '{INSTALLED_CORE_PATH}' && \
-             chmod 755 '{INSTALLED_CORE_PATH}'"
+            "mv -f {prev_q} {core_q} && \
+             chown root:root {core_q} && \
+             chmod 755 {core_q} && {verify}"
         )
     }
 
@@ -956,16 +1554,25 @@ WantedBy=multi-user.target\n"
                 "mv -f '{INSTALLED_CORE_PATH}.new' '{INSTALLED_CORE_PATH}'"
             )));
             assert!(!replace.contains("systemctl"));
+            assert!(!replace.contains("2>/dev/null || true"));
+            assert!(replace.contains(&format!(
+                "rm -f '{INSTALLED_CORE_PATH}.prev' && cp -p '{INSTALLED_CORE_PATH}' '{INSTALLED_CORE_PATH}.prev'"
+            )));
+            assert!(replace.contains(&format!("[ -f '{INSTALLED_CORE_PATH}.prev' ]")));
+            assert!(replace.contains(&format!("sha256sum '{INSTALLED_CORE_PATH}.prev'")));
 
             let uninstall = build_linux_uninstall_script();
             assert!(uninstall.contains("systemctl disable --now vanta-service.service"));
             assert!(uninstall.contains(&format!("rm -f '{UNIT_PATH}'")));
             assert!(uninstall.contains(&format!("rm -rf '{INSTALL_DIR}'")));
 
-            let rollback = build_linux_rollback_core_script();
+            let rollback = build_linux_rollback_core_script("ddd444");
             assert!(rollback.contains(&format!(
                 "mv -f '{INSTALLED_CORE_PATH}.prev' '{INSTALLED_CORE_PATH}'"
             )));
+            assert!(rollback.contains("chown root:root"));
+            assert!(rollback.contains("chmod 755"));
+            assert!(rollback.contains("'ddd444'"));
         }
     }
 }
@@ -977,11 +1584,14 @@ mod linux {
         build_linux_rollback_core_script, build_linux_uninstall_script, INSTALLED_CORE_DIR,
         INSTALLED_CORE_PATH, INSTALL_BIN_PATH, POLICY_PATH, SOCKET_PATH, UNIT_PATH,
     };
-    use super::ServiceResponse;
+    use super::trusted_core::{
+        ensure_not_group_world_writable, resolve_verified_service_core, rollback_core_hash,
+    };
+    use super::trusted_source;
+    use super::{decide_service_source_trust, ServiceResponse, ServiceSourceTrust};
     use crate::t;
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -1101,20 +1711,14 @@ mod linux {
         })
     }
 
-    fn ensure_not_group_world_writable(path: &Path) -> Result<(), String> {
-        let meta =
-            fs::metadata(path).map_err(|e| t!("service.host.readCoreMetadataFailed", e = e))?;
-        if meta.permissions().mode() & 0o022 != 0 {
-            return Err(t!("service.host.refuseWritableCore"));
-        }
-        Ok(())
-    }
-
     fn discover_service_binary() -> Result<PathBuf, String> {
+        let allow_unsigned_debug = debug_unsigned_source_allowed();
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
                 let sibling = dir.join("vanta-service");
                 if sibling.is_file() {
+                    // Verify trust before the helper is hashed or promoted to root.
+                    verify_service_source_trust(&sibling, allow_unsigned_debug)?;
                     return Ok(sibling);
                 }
             }
@@ -1124,34 +1728,47 @@ mod linux {
             let fallback =
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/vanta-service");
             if fallback.is_file() {
+                verify_service_source_trust(&fallback, allow_unsigned_debug)?;
                 return Ok(fallback);
             }
         }
         Err(t!("service.host.vantaServiceBinaryMissing"))
     }
 
-    fn resolve_verified_service_core(
-        app_data_dir: &Path,
-        trusted_binary_sha: Option<&str>,
-    ) -> Result<(PathBuf, String), String> {
-        let managed = app_data_dir
-            .join("bin")
-            .join(crate::core::paths::sidecar_binary_name());
-        if managed.is_file() {
-            if let Some(expected) = trusted_binary_sha {
-                let actual = crate::core::core_updater::sha256_file_hex(&managed)?;
-                if !actual.eq_ignore_ascii_case(expected) {
-                    return Err(t!("service.host.serviceCoreNotSigned"));
-                }
-                ensure_not_group_world_writable(&managed)?;
-                return Ok((managed, actual));
-            }
+    fn service_source_trust(path: &Path) -> ServiceSourceTrust {
+        let (is_regular_nonsymlink, uid, mode) = trusted_source::file_identity(path);
+        let ancestors_ok =
+            is_regular_nonsymlink && trusted_source::ancestors_root_owned_and_locked(path);
+        decide_service_source_trust(is_regular_nonsymlink, uid, mode, ancestors_ok, false)
+    }
+
+    /// Runtime debug escape hatch only; release builds always fail closed.
+    fn debug_unsigned_source_allowed() -> bool {
+        #[cfg(debug_assertions)]
+        {
+            std::env::var("VANTA_ALLOW_UNSIGNED_SERVICE_SOURCE").as_deref() == Ok("1")
         }
-        let bundled = crate::core::paths::discover_bundled_mihomo_binary()
-            .ok_or_else(|| t!("service.host.noTrustedCoreForService"))?;
-        ensure_not_group_world_writable(&bundled)?;
-        let hash = crate::core::core_updater::sha256_file_hex(&bundled)?;
-        Ok((bundled, hash))
+        #[cfg(not(debug_assertions))]
+        {
+            false
+        }
+    }
+
+    fn verify_service_source_trust(path: &Path, allow_unsigned_debug: bool) -> Result<(), String> {
+        if service_source_trust(path) != ServiceSourceTrust::Untrusted {
+            return Ok(());
+        }
+        if allow_unsigned_debug {
+            eprintln!(
+                "[vanta-service] WARNING: VANTA_ALLOW_UNSIGNED_SERVICE_SOURCE=1 allows an untrusted debug service source: {}",
+                path.display()
+            );
+            return Ok(());
+        }
+        Err(t!(
+            "service.host.untrustedServiceSource",
+            path = path.display()
+        ))
     }
 
     pub fn replace_installed_core(src_core: &Path, expected_sha: &str) -> Result<(), String> {
@@ -1162,10 +1779,8 @@ mod linux {
 
     pub fn rollback_installed_core() -> Result<(), String> {
         let prev = format!("{INSTALLED_CORE_PATH}.prev");
-        if !Path::new(&prev).exists() {
-            return Ok(());
-        }
-        run_pkexec_shell(&build_linux_rollback_core_script())
+        let prev_hash = rollback_core_hash(Path::new(&prev))?;
+        run_pkexec_shell(&build_linux_rollback_core_script(&prev_hash))
     }
 
     pub fn install_service(
@@ -1173,9 +1788,33 @@ mod linux {
         trusted_binary_sha: Option<&str>,
     ) -> Result<(), String> {
         let src_bin = discover_service_binary()?;
+        install_service_from_source(app_data_dir, trusted_binary_sha, &src_bin)
+    }
+
+    fn install_service_from_source(
+        app_data_dir: &Path,
+        trusted_binary_sha: Option<&str>,
+        src_bin: &Path,
+    ) -> Result<(), String> {
+        install_service_from_source_checked(
+            app_data_dir,
+            trusted_binary_sha,
+            src_bin,
+            debug_unsigned_source_allowed(),
+        )
+    }
+
+    fn install_service_from_source_checked(
+        app_data_dir: &Path,
+        trusted_binary_sha: Option<&str>,
+        src_bin: &Path,
+        allow_unsigned_debug: bool,
+    ) -> Result<(), String> {
+        // Trust gate runs before hashing, shell construction, or pkexec.
+        verify_service_source_trust(src_bin, allow_unsigned_debug)?;
         let (src_core, core_hash) =
             resolve_verified_service_core(app_data_dir, trusted_binary_sha)?;
-        let bin_hash = crate::core::core_updater::sha256_file_hex(&src_bin)?;
+        let bin_hash = crate::core::core_updater::sha256_file_hex(src_bin)?;
         let app_root = fs::canonicalize(app_data_dir)
             .map_err(|e| t!("service.host.resolveAppDataDirFailed", e = e))?;
         let owner_uid = unsafe { libc::geteuid() };
@@ -1189,7 +1828,7 @@ mod linux {
         .map_err(|e| t!("service.host.serializeServicePolicyFailed", e = e))?;
 
         let script =
-            build_linux_install_script(&src_bin, &bin_hash, &src_core, &core_hash, &policy_json);
+            build_linux_install_script(src_bin, &bin_hash, &src_core, &core_hash, &policy_json);
         run_pkexec_shell(&script)?;
 
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -1208,8 +1847,56 @@ mod linux {
         ))
     }
 
+    /// Ask the daemon to refresh the root-owned config and geodata without
+    /// restarting the core. The manager then PUTs the controller `/configs`
+    /// endpoint with `super::root_runtime_path()` (inside the `-d` home).
+    pub fn sync_root_runtime(config_path: &Path) -> Result<(), String> {
+        let response = send_request(&serde_json::json!({
+            "cmd": "reload",
+            "configPath": config_path.to_string_lossy(),
+        }))?;
+        if response.ok {
+            Ok(())
+        } else {
+            Err(response
+                .error
+                .unwrap_or_else(|| t!("service.host.syncRootRuntimeFailed")))
+        }
+    }
+
     pub fn uninstall_service() -> Result<(), String> {
         run_pkexec_shell(&build_linux_uninstall_script())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+
+        #[test]
+        fn rejects_user_owned_helper_source_as_untrusted() {
+            let dir = std::env::temp_dir().join(format!(
+                "vanta-linux-service-trust-{}",
+                uuid::Uuid::new_v4().simple()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            let helper = dir.join("vanta-service");
+            fs::write(&helper, b"#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+
+            assert_eq!(service_source_trust(&helper), ServiceSourceTrust::Untrusted);
+            let err = verify_service_source_trust(&helper, false).unwrap_err();
+            assert_eq!(
+                err,
+                t!(
+                    "service.host.untrustedServiceSource",
+                    path = helper.display()
+                )
+            );
+            // Only the explicit debug opt-in lets the caller proceed.
+            assert!(verify_service_source_trust(&helper, true).is_ok());
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
 
@@ -1223,7 +1910,74 @@ mod protocol_tests {
         assert!(!protocol_compatible(true, Some("0.5.0")));
         assert!(!protocol_compatible(true, Some("0.5.1")));
         assert!(!protocol_compatible(true, Some("0.5.2")));
+        assert!(!protocol_compatible(true, Some("0.5.3")));
         assert!(!protocol_compatible(true, None));
         assert!(!protocol_compatible(false, Some(SERVICE_PROTOCOL_VERSION)));
+    }
+}
+
+#[cfg(test)]
+mod service_source_trust_tests {
+    use super::{
+        decide_service_source_trust, root_runtime_path, ServiceSourceTrust, SERVICE_ROOT_DATA_DIR,
+    };
+    use std::path::Path;
+
+    #[test]
+    fn trust_decision_requires_root_owned_or_pinned_apple_team() {
+        // Root-owned, non-writable file with locked ancestors -> trusted.
+        assert_eq!(
+            decide_service_source_trust(true, 0, 0o755, true, false),
+            ServiceSourceTrust::RootOwned
+        );
+        // Counterexample: a replaced helper owned by a regular user, mode 0755.
+        assert_eq!(
+            decide_service_source_trust(true, 501, 0o755, true, false),
+            ServiceSourceTrust::Untrusted
+        );
+        // Root-owned but group/world writable, or with a writable ancestor.
+        assert_eq!(
+            decide_service_source_trust(true, 0, 0o775, true, false),
+            ServiceSourceTrust::Untrusted
+        );
+        assert_eq!(
+            decide_service_source_trust(true, 0, 0o755, false, false),
+            ServiceSourceTrust::Untrusted
+        );
+        // Symlinks are never accepted, even if every other fact looks good.
+        assert_eq!(
+            decide_service_source_trust(false, 0, 0o755, true, true),
+            ServiceSourceTrust::Untrusted
+        );
+        // A verified Apple-team signature is the alternative for user-writable
+        // bundle locations (e.g. /Applications is group-writable on macOS).
+        assert_eq!(
+            decide_service_source_trust(true, 501, 0o755, false, true),
+            ServiceSourceTrust::PinnedAppleTeam
+        );
+    }
+
+    #[test]
+    fn root_runtime_path_lives_inside_the_root_data_dir() {
+        let path = root_runtime_path();
+        assert_eq!(
+            path.parent(),
+            Some(Path::new(SERVICE_ROOT_DATA_DIR)),
+            "root runtime config must be inside mihomo's -d home"
+        );
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("runtime.yaml")
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            path,
+            std::path::PathBuf::from("/Library/Application Support/Vanta/data/runtime.yaml")
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            path,
+            std::path::PathBuf::from("/var/lib/vanta/data/runtime.yaml")
+        );
     }
 }

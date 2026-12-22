@@ -272,23 +272,67 @@ fn redact_dns_server_value(value: &mut Value) {
     }
 }
 
+fn is_sensitive_config_key(key_lower: &str) -> bool {
+    if [
+        "password",
+        "secret",
+        "token",
+        "auth",
+        "private-key",
+        "pre-shared-key",
+        "uuid",
+        "credential",
+        "header",
+        "psk",
+        "url",
+    ]
+    .iter()
+    .any(|needle| key_lower.contains(needle))
+    {
+        return true;
+    }
+    // Covers `key`, `public-key`, `X-API-Key`, `api_key`, ...
+    key_lower == "key" || key_lower.ends_with("-key") || key_lower.ends_with("_key")
+}
+
+/// Replace a proxy/rule provider with a small whitelist summary. Inline
+/// payloads, headers, override values and subscription URLs can all carry
+/// credentials or arbitrary remote content, so they are omitted rather than
+/// copied into the preview. The URL presence is still shown as `***`.
+fn summarize_provider(provider: &Value) -> Value {
+    let mut summary = serde_yaml_ng::Mapping::new();
+    if let Some(mapping) = provider.as_mapping() {
+        for field in ["name", "type"] {
+            if let Some(value) = mapping.get(Value::from(field)).and_then(Value::as_str) {
+                summary.insert(Value::from(field), Value::from(value));
+            }
+        }
+        if mapping.contains_key(Value::from("url")) {
+            summary.insert(Value::from("url"), Value::from("***"));
+        }
+    }
+    Value::Mapping(summary)
+}
+
+fn summarize_provider_maps(root: &mut Value) {
+    let Some(map) = root.as_mapping_mut() else {
+        return;
+    };
+    for key in ["proxy-providers", "rule-providers"] {
+        if let Some(Value::Mapping(providers)) = map.get_mut(Value::from(key)) {
+            for provider in providers.values_mut() {
+                *provider = summarize_provider(provider);
+            }
+        }
+    }
+}
+
 fn redact_value(value: &mut Value) {
     match value {
         Value::Mapping(map) => {
             for (key, entry) in map.iter_mut() {
                 let key_lower = key.as_str().unwrap_or_default().to_ascii_lowercase();
-                if matches!(
-                    key_lower.as_str(),
-                    "password"
-                        | "uuid"
-                        | "secret"
-                        | "token"
-                        | "url"
-                        | "private-key"
-                        | "pre-shared-key"
-                        | "auth-str"
-                        | "authorization"
-                ) {
+                if is_sensitive_config_key(&key_lower) {
                     *entry = Value::from("***");
                 } else if key_lower.contains("nameserver") || key_lower == "fallback" {
                     redact_dns_server_value(entry);
@@ -328,6 +372,7 @@ fn build_redacted_yaml(root: &Value) -> String {
             map.insert(Value::from("proxies"), Value::Sequence(summary));
         }
     }
+    summarize_provider_maps(&mut redacted);
     redact_value(&mut redacted);
     serde_yaml_ng::to_string(&redacted).unwrap_or_default()
 }
@@ -838,6 +883,81 @@ rules:
         // Two split-DNS direct routes + two profile rules.
         assert_eq!(preview.rules.total, 4);
         assert_eq!(preview.tun.stack.as_deref(), Some("mixed"));
+    }
+
+    #[test]
+    fn full_preview_redacts_provider_payloads_headers_and_protocol_keys() {
+        let raw = r#"
+proxy-providers:
+  inline:
+    type: http
+    url: https://example.com/sub?token=provider-token
+    path: ./inline.yaml
+    headers:
+      X-API-Key: header-secret
+      Authorization: Bearer header-authorization
+    payload:
+      - { name: InlineNode, type: ss, server: 192.0.2.1, port: 443, password: inline-payload-secret }
+rule-providers:
+  ruleset:
+    type: http
+    behavior: domain
+    format: yaml
+    url: https://example.com/rules?token=rule-token
+    headers:
+      X-API-Key: rule-header-secret
+    payload:
+      - "DOMAIN,inline-payload.example,PROXY"
+proxies:
+  - { name: "WG-01", type: wireguard, server: 192.0.2.2, port: 51820, private-key: wg-private-key, public-key: wg-public-key, pre-shared-key: wg-pre-shared, psk: wg-psk, obfs-password: wg-obfs-password, client-secret: wg-client-secret, auth: wg-auth }
+x-custom-protocol:
+  obfs-password: top-level-obfs-password
+  psk: top-level-psk
+  client-secret: top-level-client-secret
+  X-API-Key: top-level-api-key
+rules:
+  - MATCH,DIRECT
+"#;
+        let preview = preview_full(
+            raw_composed(Some(raw)).as_ref(),
+            &AppSettings::default(),
+            &OverrideFileV2::default(),
+        )
+        .unwrap();
+        let yaml = &preview.redacted_yaml;
+        for secret in [
+            "provider-token",
+            "header-secret",
+            "header-authorization",
+            "inline-payload-secret",
+            "InlineNode",
+            "rule-token",
+            "rule-header-secret",
+            "inline-payload.example",
+            "wg-private-key",
+            "wg-public-key",
+            "wg-pre-shared",
+            "wg-psk",
+            "wg-obfs-password",
+            "wg-client-secret",
+            "wg-auth",
+            "top-level-obfs-password",
+            "top-level-psk",
+            "top-level-client-secret",
+            "top-level-api-key",
+        ] {
+            assert!(
+                !yaml.contains(secret),
+                "redacted preview leaked {secret:?}:\n{yaml}"
+            );
+        }
+        assert!(yaml.contains("WG-01"));
+        assert!(yaml.contains("inline:"));
+        assert!(yaml.contains("ruleset:"));
+        assert!(yaml.contains("type: http"));
+        assert!(yaml.contains("url: '***'"));
+        // Still valid, parseable YAML after structural summarization.
+        let _: Value = serde_yaml_ng::from_str(yaml).unwrap();
     }
 
     #[test]

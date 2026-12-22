@@ -18,6 +18,7 @@ export function NetworkSection() {
   const toggleTun = useAppStore((s) => s.toggleTun);
   const serviceBusy = useAppStore((s) => s.serviceBusy);
   const mixedPort = useAppStore((s) => s.mixedPort);
+  const controllerPort = useAppStore((s) => s.controllerPort);
   const allowLan = useAppStore((s) => s.allowLan);
   const ipv6 = useAppStore((s) => s.ipv6);
   const bypassList = useAppStore((s) => s.bypassList);
@@ -116,7 +117,12 @@ export function NetworkSection() {
         </SettingsRow>
       </SettingsSection>
 
-      <PortDrawer open={portOpen} currentPort={mixedPort} onClose={() => setPortOpen(false)} />
+      <PortDrawer
+        open={portOpen}
+        currentPort={mixedPort}
+        currentControllerPort={controllerPort}
+        onClose={() => setPortOpen(false)}
+      />
       <BypassDrawer open={bypassOpen} onClose={() => setBypassOpen(false)} />
       <CoreTuningDrawer open={tuningOpen} onClose={() => setTuningOpen(false)} />
       <ProxyToolkitDrawer open={toolkitOpen} onClose={() => setToolkitOpen(false)} />

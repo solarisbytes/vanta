@@ -142,6 +142,29 @@ fn make_name(fragment: Option<&str>, fallback: String) -> String {
     base.chars().take(MAX_NODE_NAME_CHARS).collect()
 }
 
+/// Accept an omitted/empty parameter or its default value; reject everything
+/// else instead of silently dropping a setting that changes how to reach the
+/// server (for example a non-`none` TCP header type or a non-`gun` gRPC mode).
+fn ensure_default_parameter(
+    scheme: &str,
+    param: &str,
+    value: Option<&str>,
+    default: &str,
+) -> Result<(), String> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    if value.eq_ignore_ascii_case(default) {
+        return Ok(());
+    }
+    Err(t!(
+        "core.nodeParser.unsupportedParameter",
+        scheme = scheme,
+        param = param,
+        value = value
+    ))
+}
+
 fn apply_transport(
     map: &mut Mapping,
     network_raw: Option<&str>,
@@ -383,6 +406,10 @@ fn parse_vmess(line: &str) -> Result<Mapping, String> {
     let host = json_string(&obj, "host");
     let fp = json_string(&obj, "fp");
     let alpn = json_string(&obj, "alpn");
+    // In the VMess JSON format `type` is the TCP header type, not the
+    // transport (`net` is the transport).
+    let header_type = json_string(&obj, "type");
+    ensure_default_parameter("vmess", "headerType", header_type.as_deref(), "none")?;
 
     let mut map = Mapping::new();
     insert_str(&mut map, "name", &name);
@@ -436,8 +463,33 @@ fn parse_vless(line: &str) -> Result<Mapping, String> {
             value = security
         ));
     }
+    ensure_default_parameter(
+        "vless",
+        "encryption",
+        q.get("encryption").map(String::as_str),
+        "none",
+    )?;
+    ensure_default_parameter(
+        "vless",
+        "headerType",
+        q.get("headertype").map(String::as_str),
+        "none",
+    )?;
+    ensure_default_parameter("vless", "mode", q.get("mode").map(String::as_str), "gun")?;
     let is_reality = security == "reality";
     let tls = is_reality || matches!(security.as_str(), "tls" | "xtls");
+    if !is_reality {
+        for key in ["pbk", "sid"] {
+            if let Some(value) = q.get(key).map(String::as_str).filter(|v| !v.is_empty()) {
+                return Err(t!(
+                    "core.nodeParser.unsupportedParameter",
+                    scheme = "vless",
+                    param = key,
+                    value = value
+                ));
+            }
+        }
+    }
 
     let mut map = Mapping::new();
     let name = make_name(url.fragment(), format!("VLESS {server}:{port}"));
@@ -501,6 +553,25 @@ fn parse_trojan(line: &str) -> Result<Mapping, String> {
         return Err(t!("core.nodeParser.missingCredentials", scheme = "trojan"));
     }
     let q = query_map(&url);
+    let security = q
+        .get("security")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(security.as_str(), "" | "tls") {
+        return Err(t!(
+            "core.nodeParser.unsupportedParameter",
+            scheme = "trojan",
+            param = "security",
+            value = security
+        ));
+    }
+    ensure_default_parameter(
+        "trojan",
+        "headerType",
+        q.get("headertype").map(String::as_str),
+        "none",
+    )?;
+    ensure_default_parameter("trojan", "mode", q.get("mode").map(String::as_str), "gun")?;
     let mut map = Mapping::new();
     let name = make_name(url.fragment(), format!("Trojan {server}:{port}"));
     insert_str(&mut map, "name", &name);
@@ -560,6 +631,16 @@ fn parse_hysteria2(line: &str) -> Result<Mapping, String> {
         ));
     }
     let q = query_map(&url);
+    if let Some(mport) = q.get("mport").filter(|v| !v.trim().is_empty()) {
+        // Port hopping needs Mihomo's `ports` field; refusing is safer than
+        // silently connecting to a single port from a hopping link.
+        return Err(t!(
+            "core.nodeParser.unsupportedParameter",
+            scheme = "hysteria2",
+            param = "mport",
+            value = mport
+        ));
+    }
     let mut map = Mapping::new();
     let name = make_name(url.fragment(), format!("HY2 {server}:{port}"));
     insert_str(&mut map, "name", &name);
@@ -920,6 +1001,85 @@ mod tests {
         assert!(parse_node_list(&bad_plugin)
             .unwrap_err()
             .contains("shadow-tls"));
+    }
+
+    #[test]
+    fn rejects_critical_parameters_that_would_otherwise_be_silently_dropped() {
+        let uuid = "11111111-1111-1111-1111-111111111111";
+
+        // VLESS TCP header obfuscation is not synthesized into http-opts.
+        let header_http = format!("vless://{uuid}@example.com:443?type=tcp&headerType=http#HTTP");
+        let err = parse_node_list(&header_http).unwrap_err();
+        assert!(err.contains("headerType"), "{err}");
+        assert!(err.contains("http"), "{err}");
+
+        // Normal TCP (with or without an explicit `none`) still parses.
+        let plain_tcp = format!("vless://{uuid}@example.com:443?type=tcp#TCP");
+        let batch = parse_node_list(&plain_tcp).unwrap();
+        assert!(batch.proxies[0].get(Value::from("network")).is_none());
+        let explicit_none = format!("vless://{uuid}@example.com:443?type=tcp&headerType=NONE#TCP");
+        assert!(parse_node_list(&explicit_none).is_ok());
+
+        let trojan_header = "trojan://pw@example.com:443?type=tcp&headerType=http#TrojanHTTP";
+        assert!(parse_node_list(trojan_header)
+            .unwrap_err()
+            .contains("headerType"));
+
+        let vmess_with_header = |header_type: &str, net: &str| {
+            let json = serde_json::json!({
+                "v": "2",
+                "ps": "VMess",
+                "add": "vmess.example.com",
+                "port": "443",
+                "id": uuid,
+                "aid": "0",
+                "scy": "auto",
+                "net": net,
+                "type": header_type,
+                "tls": "tls"
+            });
+            format!(
+                "vmess://{}",
+                base64::engine::general_purpose::STANDARD.encode(json.to_string())
+            )
+        };
+        let vmess_err = parse_node_list(&vmess_with_header("http", "tcp")).unwrap_err();
+        assert!(vmess_err.contains("headerType"), "{vmess_err}");
+        assert!(parse_node_list(&vmess_with_header("none", "tcp")).is_ok());
+
+        // gRPC only supports the default `gun` mode; `multi` cannot be represented.
+        let grpc_multi =
+            format!("vless://{uuid}@example.com:443?type=grpc&mode=multi&serviceName=svc#G");
+        assert!(parse_node_list(&grpc_multi).unwrap_err().contains("mode"));
+        let grpc_gun =
+            format!("vless://{uuid}@example.com:443?type=grpc&mode=gun&serviceName=svc#G");
+        let batch = parse_node_list(&grpc_gun).unwrap();
+        assert_eq!(
+            batch.proxies[0]
+                .get(Value::from("grpc-opts"))
+                .and_then(|opts| opts.get("grpc-service-name"))
+                .and_then(Value::as_str),
+            Some("svc")
+        );
+
+        // Recognized VLESS/Trojan/Hysteria2 parameters must not be dropped.
+        let encrypted = format!("vless://{uuid}@example.com:443?encryption=mlkem#E");
+        assert!(parse_node_list(&encrypted)
+            .unwrap_err()
+            .contains("encryption"));
+        let encryption_none = format!("vless://{uuid}@example.com:443?encryption=none#E");
+        assert!(parse_node_list(&encryption_none).is_ok());
+        let reality_without_security =
+            format!("vless://{uuid}@example.com:443?security=tls&pbk=abc#P");
+        assert!(parse_node_list(&reality_without_security)
+            .unwrap_err()
+            .contains("pbk"));
+        let trojan_reality = "trojan://pw@example.com:443?security=reality#T";
+        assert!(parse_node_list(trojan_reality)
+            .unwrap_err()
+            .contains("security"));
+        let hy2_hopping = "hy2://pw@example.com:443?mport=10000-20000#Hopping";
+        assert!(parse_node_list(hy2_hopping).unwrap_err().contains("mport"));
     }
 
     #[test]

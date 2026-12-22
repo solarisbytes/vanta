@@ -28,6 +28,11 @@ const OTHER_KEY: &str = "__other__";
 const MAX_KEYS_PER_DAY_DIMENSION: usize = 200;
 const MAX_DIMENSION_KEY_CHARS: usize = 160;
 const MAX_RUNNING_APPS: usize = 100;
+/// Pending writes only exist while SQLite writes are failing. Bound both the
+/// dimension-key count and the number of queued day/quarter buckets so a
+/// permanently broken database cannot grow memory without limit.
+const MAX_PENDING_DIMENSION_KEYS: usize = MAX_KEYS_PER_DAY_DIMENSION;
+const MAX_PENDING_BUCKETS: usize = 8;
 
 // ---------- Storage ----------
 
@@ -83,6 +88,126 @@ struct TrafficDelta {
     dimensions: Vec<DimensionDelta>,
 }
 
+impl TrafficDelta {
+    fn is_empty(&self) -> bool {
+        self.upload == 0 && self.download == 0 && self.dimensions.is_empty()
+    }
+
+    fn merge(&mut self, other: TrafficDelta) {
+        self.upload = self.upload.saturating_add(other.upload);
+        self.download = self.download.saturating_add(other.download);
+        for dimension in other.dimensions {
+            if dimension.upload == 0 && dimension.download == 0 {
+                continue;
+            }
+            if let Some(existing) = self
+                .dimensions
+                .iter_mut()
+                .find(|item| item.dimension == dimension.dimension && item.key == dimension.key)
+            {
+                existing.upload = existing.upload.saturating_add(dimension.upload);
+                existing.download = existing.download.saturating_add(dimension.download);
+                continue;
+            }
+            if self.dimensions.len() < MAX_PENDING_DIMENSION_KEYS {
+                self.dimensions.push(dimension);
+                continue;
+            }
+            // At the cap, fold into the per-dimension overflow bucket. If that
+            // bucket does not exist yet, evict one other entry and fold its
+            // amounts too so no billed bytes are lost.
+            if let Some(other) = self
+                .dimensions
+                .iter_mut()
+                .find(|item| item.dimension == dimension.dimension && item.key == OTHER_KEY)
+            {
+                other.upload = other.upload.saturating_add(dimension.upload);
+                other.download = other.download.saturating_add(dimension.download);
+                continue;
+            }
+            let evict_index = self
+                .dimensions
+                .iter()
+                .rposition(|item| item.dimension == dimension.dimension && item.key != OTHER_KEY)
+                .or_else(|| {
+                    self.dimensions
+                        .iter()
+                        .rposition(|item| item.key != OTHER_KEY)
+                });
+            if let Some(index) = evict_index {
+                let evicted = self.dimensions.swap_remove(index);
+                self.dimensions.push(DimensionDelta {
+                    dimension: dimension.dimension,
+                    key: OTHER_KEY.to_string(),
+                    upload: evicted.upload.saturating_add(dimension.upload),
+                    download: evicted.download.saturating_add(dimension.download),
+                });
+            } else if let Some(existing) = self.dimensions.first_mut() {
+                // All slots are already overflow buckets for other dimensions.
+                existing.upload = existing.upload.saturating_add(dimension.upload);
+                existing.download = existing.download.saturating_add(dimension.download);
+            }
+        }
+        self.dimensions
+            .sort_by(|a, b| a.dimension.cmp(b.dimension).then_with(|| a.key.cmp(&b.key)));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DatedTrafficDelta {
+    day: String,
+    quarter: String,
+    delta: TrafficDelta,
+}
+
+/// Deltas whose SQLite write failed. They stay here (bounded) until a later
+/// write succeeds, so a transient DB error cannot drop billed traffic.
+#[derive(Debug, Default)]
+struct PendingTraffic {
+    buckets: Vec<DatedTrafficDelta>,
+}
+
+impl PendingTraffic {
+    fn is_empty(&self) -> bool {
+        self.buckets.is_empty()
+    }
+
+    fn merge(&mut self, day: &str, quarter: &str, delta: TrafficDelta) {
+        if delta.is_empty() {
+            return;
+        }
+        if let Some(bucket) = self
+            .buckets
+            .iter_mut()
+            .find(|bucket| bucket.day == day && bucket.quarter == quarter)
+        {
+            bucket.delta.merge(delta);
+            return;
+        }
+        if self.buckets.len() >= MAX_PENDING_BUCKETS {
+            // Keep the bytes even during a multi-day outage; once the cap is
+            // reached, later deltas fold into the oldest bucket.
+            if let Some(oldest) = self.buckets.first_mut() {
+                oldest.delta.merge(delta);
+            }
+            return;
+        }
+        self.buckets.push(DatedTrafficDelta {
+            day: day.to_string(),
+            quarter: quarter.to_string(),
+            delta,
+        });
+    }
+
+    fn snapshot(&self) -> Vec<DatedTrafficDelta> {
+        self.buckets.clone()
+    }
+
+    fn clear(&mut self) {
+        self.buckets.clear();
+    }
+}
+
 #[derive(Default)]
 struct DimensionKeySet {
     keys: HashSet<String>,
@@ -106,11 +231,12 @@ impl DimensionKeySet {
     }
 }
 
-fn record_delta(root: &Path, day: &str, quarter: &str, delta: &TrafficDelta) -> Result<(), String> {
-    let mut conn = open_db(root)?;
-    let tx = conn
-        .transaction()
-        .map_err(|e| t!("core.trafficStats.beginTrafficWriteFailed", e = e))?;
+fn apply_delta_in_transaction(
+    tx: &rusqlite::Transaction<'_>,
+    day: &str,
+    quarter: &str,
+    delta: &TrafficDelta,
+) -> Result<(), String> {
     tx.execute(
         "INSERT INTO traffic_daily_total (day, upload, download)
          VALUES (?1, ?2, ?3)
@@ -153,6 +279,31 @@ fn record_delta(root: &Path, day: &str, quarter: &str, delta: &TrafficDelta) -> 
             ],
         )
         .map_err(|e| t!("core.trafficStats.writeTrafficBreakdownFailed", e = e))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn record_delta(root: &Path, day: &str, quarter: &str, delta: &TrafficDelta) -> Result<(), String> {
+    let mut conn = open_db(root)?;
+    let tx = conn
+        .transaction()
+        .map_err(|e| t!("core.trafficStats.beginTrafficWriteFailed", e = e))?;
+    apply_delta_in_transaction(&tx, day, quarter, delta)?;
+    tx.commit()
+        .map_err(|e| t!("core.trafficStats.commitTrafficWriteFailed", e = e))
+}
+
+fn record_delta_batch(root: &Path, batch: &[DatedTrafficDelta]) -> Result<(), String> {
+    if batch.is_empty() {
+        return Ok(());
+    }
+    let mut conn = open_db(root)?;
+    let tx = conn
+        .transaction()
+        .map_err(|e| t!("core.trafficStats.beginTrafficWriteFailed", e = e))?;
+    for bucket in batch {
+        apply_delta_in_transaction(&tx, &bucket.day, &bucket.quarter, &bucket.delta)?;
     }
     tx.commit()
         .map_err(|e| t!("core.trafficStats.commitTrafficWriteFailed", e = e))
@@ -740,6 +891,10 @@ struct CollectorCore {
     /// crossing midnight resets cardinality naturally without SQLite prewarm.
     dimension_keys: HashMap<&'static str, DimensionKeySet>,
     key_day: Option<String>,
+    /// Deltas that have not been persisted yet (failed SQLite writes).
+    pending: PendingTraffic,
+    /// Last write error; used to log only when the failure first appears/changes.
+    last_write_error: Option<String>,
 }
 
 struct CollectorOutput {
@@ -1032,20 +1187,30 @@ pub fn spawn_collector(app: AppHandle, core: Arc<CoreManager>) {
             // tray's current-exit summary keeps tracking background traffic.
             let _ = app.emit("connections-snapshot", &output.snapshot);
 
-            if output.delta.upload > 0
-                || output.delta.download > 0
-                || !output.delta.dimensions.is_empty()
-            {
+            collector.pending.merge(&day, &quarter, output.delta);
+            if !collector.pending.is_empty() {
                 let root = core.paths.root.clone();
-                let delta = output.delta;
-                match tokio::task::spawn_blocking(move || {
-                    record_delta(&root, &day, &quarter, &delta)
-                })
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(error)) => eprintln!("[vanta] 写入流量统计失败: {error}"),
-                    Err(error) => eprintln!("[vanta] 流量统计写入任务异常: {error}"),
+                // Retry all pending buckets plus the new delta in one SQLite
+                // transaction. `pending` is left untouched until success, so a
+                // failed write is retried/merged on the next tick rather than
+                // billing the same bytes twice.
+                let batch = collector.pending.snapshot();
+                let write_result =
+                    tokio::task::spawn_blocking(move || record_delta_batch(&root, &batch)).await;
+                let error = match write_result {
+                    Ok(Ok(())) => {
+                        collector.pending.clear();
+                        collector.last_write_error = None;
+                        None
+                    }
+                    Ok(Err(error)) => Some(error),
+                    Err(error) => Some(error.to_string()),
+                };
+                if let Some(error) = error {
+                    if collector.last_write_error.as_deref() != Some(error.as_str()) {
+                        eprintln!("[vanta] 写入流量统计失败: {error}");
+                        collector.last_write_error = Some(error);
+                    }
                 }
             }
         }
@@ -1448,6 +1613,154 @@ mod tests {
         assert!(empty.rule.is_empty());
         assert!(empty.process.is_empty());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn failed_write_keeps_pending_delta_and_merges_into_next_write() {
+        let root = temp_root();
+        // Point the DB at a path whose parent is a regular file so open_db fails.
+        let blocked_root = root.join("blocked");
+        fs::write(&blocked_root, "not a directory").unwrap();
+
+        let mut pending = PendingTraffic::default();
+        pending.merge(
+            "2026-12-15",
+            "2026-12-15T10:00",
+            TrafficDelta {
+                upload: 10,
+                download: 20,
+                dimensions: vec![DimensionDelta {
+                    dimension: "host",
+                    key: "example.com".to_string(),
+                    upload: 10,
+                    download: 20,
+                }],
+            },
+        );
+        let first_attempt = pending.snapshot();
+        assert!(record_delta_batch(&blocked_root, &first_attempt).is_err());
+        // The failed write must not clear pending state.
+        assert!(!pending.is_empty());
+
+        // The next collector tick adds its new delta to the same quarter.
+        pending.merge(
+            "2026-12-15",
+            "2026-12-15T10:00",
+            TrafficDelta {
+                upload: 5,
+                download: 7,
+                dimensions: vec![
+                    DimensionDelta {
+                        dimension: "host",
+                        key: "example.com".to_string(),
+                        upload: 5,
+                        download: 7,
+                    },
+                    DimensionDelta {
+                        dimension: "egress",
+                        key: "NodeA".to_string(),
+                        upload: 5,
+                        download: 7,
+                    },
+                ],
+            },
+        );
+        let retry = pending.snapshot();
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].day, "2026-12-15");
+        assert_eq!(retry[0].quarter, "2026-12-15T10:00");
+        assert_eq!(retry[0].delta.upload, 15);
+        assert_eq!(retry[0].delta.download, 27);
+        let host = dimension(&retry[0].delta.dimensions, "host", "example.com").unwrap();
+        assert_eq!((host.upload, host.download), (15, 27));
+        let egress = dimension(&retry[0].delta.dimensions, "egress", "NodeA").unwrap();
+        assert_eq!((egress.upload, egress.download), (5, 7));
+
+        // A successful retry persists the combined amounts exactly once.
+        record_delta_batch(&root, &retry).unwrap();
+        pending.clear();
+        assert!(pending.is_empty());
+        let end = NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let stats = load_traffic_stats_for_end(&root, end, 1).unwrap();
+        assert_eq!(stats.total_upload, 15);
+        assert_eq!(stats.total_download, 27);
+        assert_eq!(stats.host[0].upload, 15);
+        assert_eq!(stats.host[0].download, 27);
+        assert_eq!(stats.egress[0].upload, 5);
+        let quarters = load_traffic_quarters(&root, Some("2026-12-15")).unwrap();
+        assert_eq!(quarters.quarters[40].upload, 15);
+        assert_eq!(quarters.quarters[40].download, 27);
+
+        // A second successful flush must not re-bill the earlier bucket.
+        record_delta_batch(
+            &root,
+            &[DatedTrafficDelta {
+                day: "2026-12-15".to_string(),
+                quarter: "2026-12-15T10:00".to_string(),
+                delta: TrafficDelta::default(),
+            }],
+        )
+        .unwrap();
+        let stats = load_traffic_stats_for_end(&root, end, 1).unwrap();
+        assert_eq!(stats.total_upload, 15);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pending_delta_dimensions_and_buckets_stay_bounded_without_losing_bytes() {
+        let mut pending = PendingTraffic::default();
+        let mut expected_dimension_upload = 0u64;
+        for index in 0..(MAX_PENDING_DIMENSION_KEYS + 50) {
+            let bytes = index as u64 + 1;
+            expected_dimension_upload += bytes;
+            pending.merge(
+                "2026-12-15",
+                "2026-12-15T10:00",
+                TrafficDelta {
+                    upload: bytes,
+                    download: bytes,
+                    dimensions: vec![DimensionDelta {
+                        dimension: "host",
+                        key: format!("h{index}.example"),
+                        upload: bytes,
+                        download: bytes,
+                    }],
+                },
+            );
+        }
+        let batch = pending.snapshot();
+        assert_eq!(batch.len(), 1);
+        let delta = &batch[0].delta;
+        assert!(delta.dimensions.len() <= MAX_PENDING_DIMENSION_KEYS);
+        assert_eq!(delta.upload, expected_dimension_upload);
+        assert_eq!(
+            delta.dimensions.iter().map(|item| item.upload).sum::<u64>(),
+            expected_dimension_upload
+        );
+        assert!(delta.dimensions.iter().any(|item| item.key == OTHER_KEY));
+
+        // More day/quarter buckets than the cap: bytes are preserved by folding
+        // into the oldest bucket, while the bucket count stays bounded.
+        let mut pending = PendingTraffic::default();
+        let mut expected_total = 0u64;
+        for index in 0..(MAX_PENDING_BUCKETS + 4) {
+            expected_total += 1;
+            pending.merge(
+                "2026-12-15",
+                &format!("2026-12-15T{:02}:{:02}", index / 4, (index % 4) * 15),
+                TrafficDelta {
+                    upload: 1,
+                    download: 1,
+                    dimensions: Vec::new(),
+                },
+            );
+        }
+        let batch = pending.snapshot();
+        assert_eq!(batch.len(), MAX_PENDING_BUCKETS);
+        assert_eq!(
+            batch.iter().map(|bucket| bucket.delta.upload).sum::<u64>(),
+            expected_total
+        );
     }
 
     #[test]

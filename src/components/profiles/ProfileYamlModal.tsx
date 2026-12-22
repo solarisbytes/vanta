@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CopyPlus } from "lucide-react";
-import { Badge, Button, Icon, Modal, ModalFooter, ModalHeader, Textarea } from "@/components/ui";
+import {
+  Badge,
+  Button,
+  Icon,
+  InlineAlert,
+  Modal,
+  ModalFooter,
+  ModalHeader,
+  Textarea,
+} from "@/components/ui";
 import { useAsyncAction } from "@/hooks/useAsyncAction";
 import { cn } from "@/lib/cn";
 import { getProfileYaml, isTauriRuntime } from "@/services/tauri";
@@ -21,6 +30,7 @@ export function ProfileYamlModal({
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
   const { pending: saving, run } = useAsyncAction();
 
   useEffect(() => {
@@ -39,11 +49,14 @@ export function ProfileYamlModal({
         if (yaml != null) {
           setDraft(yaml);
         } else {
+          // Never leave the stale yamlPreview editable after a failed load.
+          setDraft("");
           setLoadFailed(true);
         }
       })
       .catch(() => {
         if (!active) return;
+        setDraft("");
         setLoadFailed(true);
       })
       .finally(() => {
@@ -53,7 +66,7 @@ export function ProfileYamlModal({
     return () => {
       active = false;
     };
-  }, [profile]);
+  }, [profile, retryKey]);
 
   if (!profile) return null;
 
@@ -90,12 +103,29 @@ export function ProfileYamlModal({
         onClose={onClose}
         closeDisabled={saving}
       />
-      <div className="p-5">
+      <div className="space-y-3 p-5">
+        {loadFailed && (
+          <InlineAlert
+            variant="error"
+            action={
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={loading || saving}
+                onClick={() => setRetryKey((key) => key + 1)}
+              >
+                {t("policies.workspace.retry")}
+              </Button>
+            }
+          >
+            {t("profiles.errors.fileReadFailed")}
+          </InlineAlert>
+        )}
         <Textarea
           aria-label={t("profiles.fields.yamlContent")}
           value={draft}
           readOnly={isRemote}
-          disabled={saving || loading}
+          disabled={saving || loading || loadFailed}
           onChange={(e) => setDraft(e.target.value)}
           rows={14}
           spellCheck={false}

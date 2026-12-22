@@ -14,9 +14,59 @@ import {
   RightDrawer,
 } from "@/components/ui";
 import { showErrorToast } from "@/lib/toast";
+import { resolveEffectiveRoute } from "@/lib/proxyGroupGraph";
 import { runEgressDiagnostics, runNetworkDiagnostics } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
-import type { DiagnosticEgressIpStage, NetworkDiagnosticsReport } from "@/types/vanta";
+import type {
+  DiagnosticEgressIpStage,
+  NetworkDiagnosticsReport,
+  ProxyGroup,
+  ProxyMode,
+} from "@/types/vanta";
+
+const NON_PROBEABLE_DIAGNOSTIC_TARGETS = new Set(["", "GLOBAL", "REJECT", "REJECT-DROP"]);
+
+function probeableDiagnosticLeaf(node: string | null | undefined): string | null {
+  const trimmed = node?.trim() ?? "";
+  if (!trimmed || NON_PROBEABLE_DIAGNOSTIC_TARGETS.has(trimmed.toUpperCase())) return null;
+  return trimmed;
+}
+
+/**
+ * Resolve the effective diagnostic route in the frontend. The backend no longer
+ * expands policy groups: it only echoes/probes the explicit leaf it is given.
+ * Global mode starts at the live GLOBAL selector; rule mode starts at the
+ * matched rule target; the caller's hint is only a fallback.
+ */
+export function resolveDiagnosticRoute(
+  mode: ProxyMode,
+  ruleTarget: string | null | undefined,
+  preferredProbeNode: string | null,
+  groups: readonly ProxyGroup[],
+  globalGroup: ProxyGroup | null
+): { path: string[]; leaf: string | null } {
+  if (mode === "direct") return { path: ["DIRECT"], leaf: "DIRECT" };
+
+  const preferred = preferredProbeNode?.trim() || null;
+  let initial: string | null;
+  if (mode === "global") {
+    initial = globalGroup ? "GLOBAL" : preferred;
+  } else {
+    const target = ruleTarget?.trim();
+    initial = target || preferred;
+  }
+  if (!initial) return { path: [], leaf: null };
+
+  const byName = new Map<string, ProxyGroup>();
+  for (const group of groups) byName.set(group.name, group);
+  // GLOBAL is excluded from the controller's `groups` list (it is not a rule
+  // target), so add the live snapshot as a virtual group for route resolution.
+  if (globalGroup) byName.set("GLOBAL", { ...globalGroup, name: "GLOBAL" });
+
+  const route = resolveEffectiveRoute(initial, byName);
+  if (!route) return { path: [initial], leaf: probeableDiagnosticLeaf(initial) };
+  return { path: route.path, leaf: probeableDiagnosticLeaf(route.leaf) };
+}
 
 function formatAsnLabel(egress: DiagnosticEgressIpStage, missingLabel: string): string {
   if (egress.asn === null) {
@@ -43,6 +93,17 @@ export function TargetDiagnosticsDrawer() {
   const lastAutoKeyRef = useRef<string | null>(null);
   const runSeqRef = useRef(0);
   const egressSeqRef = useRef(0);
+  const runTargetRef = useRef<string | null>(null);
+
+  const resetResults = useCallback(() => {
+    runSeqRef.current += 1;
+    egressSeqRef.current += 1;
+    runTargetRef.current = null;
+    setRunning(false);
+    setEgressLoading(false);
+    setReport(null);
+    setEgress(null);
+  }, []);
 
   const runDiagnosis = useCallback(
     async (rawTarget: string, preferredProbeNode: string | null) => {
@@ -50,17 +111,53 @@ export function TargetDiagnosticsDrawer() {
       if (!trimmed) return;
       const seq = ++runSeqRef.current;
       egressSeqRef.current += 1;
+      runTargetRef.current = trimmed;
       setRunning(true);
       setReport(null);
       setEgress(null);
       setEgressLoading(false);
       try {
-        const result = await runNetworkDiagnostics({
-          target: trimmed,
-          probeNode: preferredProbeNode,
-        });
+        // First pass resolves DNS + the matched rule without probing anything:
+        // the backend no longer expands policy groups, so the leaf is only
+        // known after the frontend resolves the route below.
+        const first = await runNetworkDiagnostics({ target: trimmed });
         if (seq !== runSeqRef.current) return;
-        setReport(result);
+        if (!first) {
+          setReport(null);
+          return;
+        }
+
+        const { groups, globalGroup } = useAppStore.getState();
+        const route = resolveDiagnosticRoute(
+          first.mode,
+          first.ruleMatch?.matched?.target ?? null,
+          preferredProbeNode,
+          groups,
+          globalGroup
+        );
+
+        let nextReport: NetworkDiagnosticsReport = {
+          ...first,
+          // The backend only echoes/probes the explicit leaf now. Expand the
+          // policy chain from the live group graph instead of trusting it.
+          routeChain: route.path.length > 0 ? route.path : first.routeChain,
+        };
+
+        if (route.leaf) {
+          // Probe the resolved leaf; DNS and rule matching are already done.
+          const probe = await runNetworkDiagnostics({
+            target: trimmed,
+            probeNode: route.leaf,
+            skipDns: true,
+            skipRules: true,
+          });
+          if (seq !== runSeqRef.current) return;
+          nextReport = { ...nextReport, connectivity: probe?.connectivity ?? null };
+        } else {
+          // The resolved route has no probeable leaf (e.g. REJECT).
+          nextReport = { ...nextReport, connectivity: null };
+        }
+        setReport(nextReport);
       } catch (err) {
         if (seq !== runSeqRef.current) return;
         showErrorToast(pushToast, t("targetDiagnostics.runFailed"), err);
@@ -90,16 +187,22 @@ export function TargetDiagnosticsDrawer() {
   useEffect(() => {
     if (!state.open) {
       lastAutoKeyRef.current = null;
+      resetResults();
+      setInput("");
       return;
     }
     setInput(state.target);
     const trimmed = state.target.trim();
+    if (!trimmed) {
+      if (runTargetRef.current !== null) resetResults();
+      return;
+    }
     const key = `${trimmed}\u0000${state.probeNode ?? ""}`;
-    if (trimmed && lastAutoKeyRef.current !== key) {
+    if (lastAutoKeyRef.current !== key) {
       lastAutoKeyRef.current = key;
       void runDiagnosis(trimmed, state.probeNode);
     }
-  }, [state.open, state.target, state.probeNode, runDiagnosis]);
+  }, [state.open, state.target, state.probeNode, runDiagnosis, resetResults]);
 
   const dns = report?.dns;
   const rule = report?.ruleMatch;
@@ -164,7 +267,13 @@ export function TargetDiagnosticsDrawer() {
             value={input}
             placeholder={t("targetDiagnostics.placeholder")}
             aria-label={t("targetDiagnostics.inputAria")}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              const value = e.target.value;
+              setInput(value);
+              // Results describe the last run target; editing it invalidates
+              // both the shown report and any in-flight request for the old one.
+              if (value.trim() !== (runTargetRef.current ?? "")) resetResults();
+            }}
           />
           <Button
             type="submit"

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { showErrorToast } from "@/lib/toast";
 import { formatBytes } from "@/lib/format";
@@ -19,7 +19,15 @@ import type {
   BackupResult,
 } from "@/types/vanta";
 import { channelDisplayName, isChannelSavedConfigured, type BusyAction } from "./backupViewModel";
-import { setBackupConfigSnapshot, useBackupConfigSnapshot } from "./backupConfigStore";
+import {
+  beginBackupConfigRead,
+  beginBackupConfigWrite,
+  endBackupConfigWrite,
+  enqueueBackupConfigWrite,
+  isBackupConfigReadCurrent,
+  setBackupConfigSnapshot,
+  useBackupConfigSnapshot,
+} from "./backupConfigStore";
 
 function buildBackupSummary(result: BackupResult, t: TFunction): string {
   const prunedText =
@@ -71,6 +79,10 @@ export function useBackupConfig(t: TFunction) {
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [backingUpChannelId, setBackingUpChannelId] = useState<string | null>(null);
+  const refreshSeq = useRef(0);
+  const autoBackupChangeSeq = useRef(0);
+  const intervalChangeSeq = useRef(0);
+  const keepSnapshotsChangeSeq = useRef(0);
 
   const applyServerView = useCallback((view: BackupConfig) => {
     setBackupConfigSnapshot(view);
@@ -80,8 +92,15 @@ export function useBackupConfig(t: TFunction) {
   }, []);
 
   const refreshConfig = useCallback(async () => {
+    const requestId = ++refreshSeq.current;
+    const readToken = beginBackupConfigRead();
     const latest = await getBackupConfig();
-    if (latest) applyServerView(latest);
+    if (!latest) return;
+    // A write started/finished while this read was in flight: its response is
+    // newer than this snapshot, so never apply the stale view.
+    if (requestId !== refreshSeq.current) return;
+    if (!isBackupConfigReadCurrent(readToken)) return;
+    applyServerView(latest);
   }, [applyServerView]);
 
   // Keep the optimistic auto-backup settings in sync when the shared snapshot
@@ -94,47 +113,53 @@ export function useBackupConfig(t: TFunction) {
   }, [config]);
 
   const saveChannel = useCallback(
-    async (input: BackupChannelInput): Promise<BackupChannel | null> => {
-      setBusyAction("save");
-      try {
-        const view = await saveBackupConfig({
-          upsertChannel: {
-            id: input.id,
-            name: input.name,
-            backend: input.backend,
-            secret: input.secret.length > 0 ? input.secret : undefined,
-            clearSecret: input.clearSecret,
-          },
-        });
-        if (!view) return null;
-        applyServerView(view);
-        pushToast({ title: t("settings.backup.toast.saved"), variant: "success" });
-        return view.channels.find((channel) => channel.id === input.id) ?? null;
-      } catch (err) {
-        showErrorToast(pushToast, t("settings.backup.toast.saveFailed"), err);
-        return null;
-      } finally {
-        setBusyAction(null);
-      }
-    },
+    (input: BackupChannelInput): Promise<BackupChannel | null> =>
+      enqueueBackupConfigWrite(async () => {
+        beginBackupConfigWrite();
+        setBusyAction("save");
+        try {
+          const view = await saveBackupConfig({
+            upsertChannel: {
+              id: input.id,
+              name: input.name,
+              backend: input.backend,
+              secret: input.secret.length > 0 ? input.secret : undefined,
+              clearSecret: input.clearSecret,
+            },
+          });
+          if (!view) return null;
+          applyServerView(view);
+          pushToast({ title: t("settings.backup.toast.saved"), variant: "success" });
+          return view.channels.find((channel) => channel.id === input.id) ?? null;
+        } catch (err) {
+          showErrorToast(pushToast, t("settings.backup.toast.saveFailed"), err);
+          return null;
+        } finally {
+          endBackupConfigWrite();
+          setBusyAction(null);
+        }
+      }),
     [applyServerView, pushToast, t]
   );
 
   const deleteChannel = useCallback(
-    async (id: string): Promise<boolean> => {
-      setBusyAction("delete");
-      try {
-        const view = await saveBackupConfig({ deleteChannelIds: [id] });
-        if (!view) return false;
-        applyServerView(view);
-        return true;
-      } catch (err) {
-        showErrorToast(pushToast, t("settings.backup.toast.saveFailed"), err);
-        return false;
-      } finally {
-        setBusyAction(null);
-      }
-    },
+    (id: string): Promise<boolean> =>
+      enqueueBackupConfigWrite(async () => {
+        beginBackupConfigWrite();
+        setBusyAction("delete");
+        try {
+          const view = await saveBackupConfig({ deleteChannelIds: [id] });
+          if (!view) return false;
+          applyServerView(view);
+          return true;
+        } catch (err) {
+          showErrorToast(pushToast, t("settings.backup.toast.saveFailed"), err);
+          return false;
+        } finally {
+          endBackupConfigWrite();
+          setBusyAction(null);
+        }
+      }),
     [applyServerView, pushToast, t]
   );
 
@@ -162,28 +187,34 @@ export function useBackupConfig(t: TFunction) {
   );
 
   const persistGlobal = useCallback(
-    async (patch: BackupConfigPatch): Promise<boolean> => {
-      setBusyAction("settings");
-      try {
-        const view = await saveBackupConfig(patch);
-        if (!view) return false;
-        applyServerView(view);
-        return true;
-      } catch (err) {
-        showErrorToast(pushToast, t("settings.backup.toast.saveFailed"), err);
-        return false;
-      } finally {
-        setBusyAction(null);
-      }
-    },
+    (patch: BackupConfigPatch): Promise<boolean> =>
+      enqueueBackupConfigWrite(async () => {
+        beginBackupConfigWrite();
+        setBusyAction("settings");
+        try {
+          const view = await saveBackupConfig(patch);
+          if (!view) return false;
+          applyServerView(view);
+          return true;
+        } catch (err) {
+          showErrorToast(pushToast, t("settings.backup.toast.saveFailed"), err);
+          return false;
+        } finally {
+          endBackupConfigWrite();
+          setBusyAction(null);
+        }
+      }),
     [applyServerView, pushToast, t]
   );
 
   const changeAutoBackup = useCallback(
     (value: boolean) => {
+      const changeSeq = ++autoBackupChangeSeq.current;
       setAutoBackup(value);
       void persistGlobal({ autoBackup: value }).then((ok) => {
-        if (!ok) setAutoBackup(!value);
+        // A newer change owns the optimistic value; only revert if this is
+        // still the latest request for the field.
+        if (!ok && changeSeq === autoBackupChangeSeq.current) setAutoBackup(!value);
       });
     },
     [persistGlobal]
@@ -191,10 +222,11 @@ export function useBackupConfig(t: TFunction) {
 
   const changeIntervalHours = useCallback(
     (value: number) => {
+      const changeSeq = ++intervalChangeSeq.current;
       const previous = intervalHours;
       setIntervalHours(value);
       void persistGlobal({ intervalHours: value }).then((ok) => {
-        if (!ok) setIntervalHours(previous);
+        if (!ok && changeSeq === intervalChangeSeq.current) setIntervalHours(previous);
       });
     },
     [intervalHours, persistGlobal]
@@ -202,10 +234,11 @@ export function useBackupConfig(t: TFunction) {
 
   const changeKeepSnapshots = useCallback(
     (value: number) => {
+      const changeSeq = ++keepSnapshotsChangeSeq.current;
       const previous = keepSnapshots;
       setKeepSnapshots(value);
       void persistGlobal({ keepSnapshots: value }).then((ok) => {
-        if (!ok) setKeepSnapshots(previous);
+        if (!ok && changeSeq === keepSnapshotsChangeSeq.current) setKeepSnapshots(previous);
       });
     },
     [keepSnapshots, persistGlobal]
@@ -306,6 +339,7 @@ export function useBackupConfig(t: TFunction) {
     changeIntervalHours,
     changeKeepSnapshots,
     persistGlobal,
+    refreshConfig,
     handleBackupNow,
     backupChannel,
     applyLatestConfig,

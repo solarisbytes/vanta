@@ -4,7 +4,6 @@ import { useLatestRequest } from "@/hooks/useLatestRequest";
 import { showErrorToast } from "@/lib/toast";
 import {
   getBackupConfig,
-  getOverrides,
   listBackupSnapshots,
   previewBackupRestore,
   restoreBackupSnapshot,
@@ -18,10 +17,8 @@ export function useBackupRestore(
   t: TFunction
 ) {
   const pushToast = useAppStore((s) => s.pushToast);
-  const reloadProfiles = useAppStore((s) => s.reloadProfiles);
-  const hydrateOverrides = useAppStore((s) => s.hydrateOverrides);
+  const hydrateFromBackend = useAppStore((s) => s.hydrateFromBackend);
   const loadPolicyWorkspace = useAppStore((s) => s.loadPolicyWorkspace);
-  const syncMihomoData = useAppStore((s) => s.syncMihomoData);
 
   const [snapshots, setSnapshots] = useState<RemoteSnapshotInfo[] | null>(null);
   const [snapshotsLoading, setSnapshotsLoading] = useState(false);
@@ -40,6 +37,7 @@ export function useBackupRestore(
     previewRequest.invalidate();
     setPreview(null);
     setPreviewLoading(false);
+    setConfirmRestoreOpen(false);
   }, [previewRequest]);
 
   const reset = useCallback(() => {
@@ -87,8 +85,18 @@ export function useBackupRestore(
   const chooseOverwrite = useCallback(
     (value: boolean) => {
       invalidatePreview();
-      setConfirmRestoreOpen(false);
       setOverwriteExisting(value);
+    },
+    [invalidatePreview]
+  );
+
+  // A preview is bound to the passphrase that produced it: editing the
+  // passphrase must drop the old plan (and any open confirmation) so the user
+  // re-previews before restoring.
+  const changePassphrase = useCallback(
+    (value: string) => {
+      setPassphrase(value);
+      invalidatePreview();
     },
     [invalidatePreview]
   );
@@ -98,6 +106,8 @@ export function useBackupRestore(
     const requestId = previewRequest.begin();
     const fileName = selectedFile;
     const overwrite = overwriteExisting;
+    // Never leave the previous plan actionable while the new preview runs.
+    setPreview(null);
     setPreviewLoading(true);
     setConfirmRestoreOpen(false);
     try {
@@ -130,7 +140,18 @@ export function useBackupRestore(
   ]);
 
   const handleRestore = useCallback(async () => {
-    if (!selectedFile || restoring || !channelId) return;
+    // Restore only what the user actually previewed with the current inputs.
+    if (
+      !selectedFile ||
+      !preview ||
+      previewLoading ||
+      restoring ||
+      !channelId ||
+      preview.fileName !== selectedFile ||
+      preview.overwriteExisting !== overwriteExisting
+    ) {
+      return;
+    }
     setRestoring(true);
     try {
       const result = await restoreBackupSnapshot(
@@ -154,11 +175,11 @@ export function useBackupRestore(
           ),
           variant: "success",
         });
-        await reloadProfiles();
-        const overrides = await getOverrides();
-        if (overrides) hydrateOverrides(overrides);
+        // A snapshot can replace profiles, overrides and the active
+        // composition: reload the whole app-store overview so settings,
+        // dashboard and profile pages do not keep showing pre-restore state.
+        await hydrateFromBackend();
         void loadPolicyWorkspace();
-        void syncMihomoData();
         const latest = await getBackupConfig();
         if (latest) onLatestConfig(latest);
         setConfirmRestoreOpen(false);
@@ -174,14 +195,14 @@ export function useBackupRestore(
   }, [
     channelId,
     selectedFile,
+    preview,
+    previewLoading,
     restoring,
     overwriteExisting,
     passphrase,
     pushToast,
-    reloadProfiles,
-    hydrateOverrides,
+    hydrateFromBackend,
     loadPolicyWorkspace,
-    syncMihomoData,
     onLatestConfig,
     invalidatePreview,
     t,
@@ -203,7 +224,7 @@ export function useBackupRestore(
     restoring,
     appliedCount,
     skippedCount,
-    setPassphrase,
+    setPassphrase: changePassphrase,
     setConfirmRestoreOpen,
     loadSnapshots,
     selectFile,

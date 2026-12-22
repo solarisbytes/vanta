@@ -31,15 +31,6 @@ pub enum SnapshotOverrides {
     V1(LegacyOverrideConfigV1),
 }
 
-impl SnapshotOverrides {
-    pub fn as_v2(&self) -> Option<&OverrideFileV2> {
-        match self {
-            Self::V2(v2) => Some(v2),
-            Self::V1(_) => None,
-        }
-    }
-}
-
 impl Serialize for SnapshotOverrides {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -476,10 +467,10 @@ pub fn apply_restore_merge(
         paths,
         payload,
         overwrite,
-        payload
-            .global_overrides
-            .as_ref()
-            .and_then(SnapshotOverrides::as_v2),
+        match payload.global_overrides.as_ref() {
+            Some(SnapshotOverrides::V2(v2)) => Some(v2),
+            _ => None,
+        },
     )
 }
 
@@ -548,33 +539,72 @@ pub fn apply_full_snapshot(paths: &AppPaths, payload: &SnapshotPayload) -> Resul
         .map(snapshot_profile_to_meta)
         .collect();
     profile_store::save_profiles(paths, &profiles)?;
-    write_global_overrides_or_remove(
-        paths,
-        payload
-            .global_overrides
-            .as_ref()
-            .and_then(SnapshotOverrides::as_v2),
-    )?;
+    write_global_overrides_or_remove(paths, payload.global_overrides.as_ref())?;
+    restore_composition_from_payload(paths, payload)?;
     Ok(())
+}
+
+/// Restore only the composition slice of `settings.json` from a snapshot
+/// payload, leaving unrelated settings (including pending legacy migration
+/// state) untouched. Used by full-restore rollback and crash recovery.
+pub(crate) fn restore_composition_from_payload(
+    paths: &AppPaths,
+    payload: &SnapshotPayload,
+) -> Result<(), String> {
+    let composition = payload.composition.clone().unwrap_or_default();
+    let mut settings = match profile_store::load_settings_outcome(paths) {
+        LoadOutcome::Ok(settings)
+        | LoadOutcome::Recovered {
+            value: settings, ..
+        } => settings,
+        LoadOutcome::Missing => {
+            let mut settings = crate::core::models::AppSettings::default();
+            settings.set_composition(composition);
+            return profile_store::save_settings(paths, &settings);
+        }
+        LoadOutcome::Corrupt { err, .. } => return Err(err),
+    };
+    settings.set_composition(composition);
+    profile_store::save_settings(paths, &settings)
 }
 
 fn write_global_overrides_or_remove(
     paths: &AppPaths,
-    overrides: Option<&OverrideFileV2>,
+    overrides: Option<&SnapshotOverrides>,
 ) -> Result<(), String> {
     match overrides {
-        Some(overrides) => profile_store::save_global_overrides(paths, overrides),
+        Some(SnapshotOverrides::V2(overrides)) => {
+            profile_store::save_global_overrides(paths, overrides)
+        }
+        // A legacy V1 safety snapshot is restored verbatim as legacy V1 JSON so
+        // a rollback never silently discards the user's pre-migration overrides.
+        Some(SnapshotOverrides::V1(v1)) => {
+            let json = serde_json::to_string(v1).map_err(|e| {
+                t!(
+                    "core.storage.serializeFailed",
+                    arg0 = "overrides.json",
+                    e = e
+                )
+            })?;
+            atomic_write_text(&paths.overrides_file, &json, false)
+        }
         None => {
             for path in [
                 paths.overrides_file.clone(),
                 paths.root.join("overrides.json.bak"),
             ] {
-                if path.exists() {
-                    let _ = fs::remove_file(path);
-                }
+                remove_file_if_exists(&path)?;
             }
             Ok(())
         }
+    }
+}
+
+fn remove_file_if_exists(path: &std::path::Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!("failed to remove {}: {err}", path.display())),
     }
 }
 
@@ -724,8 +754,15 @@ pub fn write_restore_journal(paths: &AppPaths, safety_backup_file: &str) -> Resu
     atomic_write_text(&paths.restore_journal_file, &json, true)
 }
 
-pub fn clear_restore_journal(paths: &AppPaths) {
-    let _ = fs::remove_file(&paths.restore_journal_file);
+pub fn clear_restore_journal(paths: &AppPaths) -> Result<(), String> {
+    match fs::remove_file(&paths.restore_journal_file) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!(
+            "failed to remove restore journal {}: {err}",
+            paths.restore_journal_file.display()
+        )),
+    }
 }
 
 /// Called at startup before profiles/overrides are loaded. If a previous restore was interrupted,
@@ -740,7 +777,7 @@ pub fn recover_incomplete_restore(paths: &AppPaths) -> Result<Option<String>, St
         serde_json::from_str(&raw).map_err(|e| t!("core.snapshot.invalidRestoreJournal", e = e))?;
     let payload = read_local_safety_backup(paths, &journal.safety_backup_file)?;
     apply_full_snapshot(paths, &payload)?;
-    clear_restore_journal(paths);
+    clear_restore_journal(paths)?;
     Ok(Some(journal.safety_backup_file))
 }
 
@@ -1039,5 +1076,252 @@ mod tests {
             "profiles": []
         });
         assert!(decode_snapshot(&serde_json::to_vec(&legacy_json).unwrap()).is_err());
+    }
+
+    fn legacy_v1_overrides() -> LegacyOverrideConfigV1 {
+        use crate::core::models::{LegacyCustomRuleOverrideV1, LegacyRuleTargetV1};
+        LegacyOverrideConfigV1 {
+            groups: Vec::new(),
+            rules: vec![LegacyCustomRuleOverrideV1 {
+                id: "legacy-rule-1".to_string(),
+                condition: "DOMAIN-SUFFIX,example.com".to_string(),
+                target: LegacyRuleTargetV1::Literal {
+                    name: "DIRECT".to_string(),
+                },
+                modifiers: vec!["no-resolve".to_string()],
+                enabled: true,
+                note: "preserved through rollback".to_string(),
+            }],
+        }
+    }
+
+    #[test]
+    fn full_snapshot_restores_legacy_v1_overrides_without_deleting_them() {
+        let root = std::env::temp_dir().join(format!(
+            "vanta-snapshot-v1-rollback-{}",
+            Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        fs::create_dir_all(&paths.root).unwrap();
+        // State written by the interrupted restore: v2 overrides plus their `.bak`.
+        profile_store::save_global_overrides(&paths, &OverrideFileV2::default()).unwrap();
+        fs::write(paths.root.join("overrides.json.bak"), r#"{"version":2}"#).unwrap();
+
+        let legacy = legacy_v1_overrides();
+        let mut payload = sample_payload();
+        payload.global_overrides = Some(SnapshotOverrides::V1(legacy.clone()));
+        apply_full_snapshot(&paths, &payload).unwrap();
+
+        assert!(paths.overrides_file.exists());
+        let raw = fs::read_to_string(&paths.overrides_file).unwrap();
+        let parsed: LegacyOverrideConfigV1 = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed, legacy);
+        match profile_store::load_global_overrides_disk_outcome(&paths) {
+            profile_store::OverridesDiskOutcome::LegacyV1 { config, .. } => {
+                assert_eq!(config, legacy)
+            }
+            other => panic!("expected legacy v1 overrides, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn full_snapshot_without_overrides_removes_primary_and_backup() {
+        let root = std::env::temp_dir().join(format!(
+            "vanta-snapshot-no-overrides-{}",
+            Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        profile_store::save_global_overrides(&paths, &OverrideFileV2::default()).unwrap();
+        fs::write(paths.root.join("overrides.json.bak"), "{}").unwrap();
+
+        let payload = sample_payload();
+        assert!(payload.global_overrides.is_none());
+        apply_full_snapshot(&paths, &payload).unwrap();
+        assert!(!paths.overrides_file.exists());
+        assert!(!paths.root.join("overrides.json.bak").exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failed_full_snapshot_restore_keeps_existing_overrides() {
+        let root = std::env::temp_dir().join(format!(
+            "vanta-snapshot-failed-restore-{}",
+            Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let existing = legacy_v1_overrides();
+        let raw_existing = serde_json::to_string(&existing).unwrap();
+        fs::write(&paths.overrides_file, &raw_existing).unwrap();
+
+        let mut invalid = sample_payload();
+        invalid.version = SNAPSHOT_VERSION + 1;
+        invalid.global_overrides = None;
+        assert!(apply_full_snapshot(&paths, &invalid).is_err());
+        assert_eq!(
+            fs::read_to_string(&paths.overrides_file).unwrap(),
+            raw_existing
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn crash_recovery_restores_safety_composition_and_preserves_other_settings() {
+        use crate::core::models::{CompositionSource, CompositionSourceMode, ProfileComposition};
+
+        let root = std::env::temp_dir().join(format!(
+            "vanta-snapshot-composition-recovery-{}",
+            Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+
+        let old_profile = SnapshotProfile {
+            id: "prof-old".to_string(),
+            name: "旧订阅".to_string(),
+            url: None,
+            headers: BTreeMap::new(),
+            profile_type: "local".to_string(),
+            updated_at: 1,
+            yaml: "proxies: []\nrules:\n  - MATCH,DIRECT\n".to_string(),
+        };
+        let new_profile = SnapshotProfile {
+            id: "prof-new".to_string(),
+            name: "新订阅".to_string(),
+            url: None,
+            headers: BTreeMap::new(),
+            profile_type: "local".to_string(),
+            updated_at: 2,
+            yaml: "proxies: []\nrules:\n  - MATCH,REJECT\n".to_string(),
+        };
+        let old_composition = ProfileComposition {
+            sources: vec![CompositionSource {
+                profile_id: "prof-old".to_string(),
+                mode: CompositionSourceMode::Full,
+                dialer_proxy: None,
+            }],
+        };
+        let new_composition = ProfileComposition {
+            sources: vec![CompositionSource {
+                profile_id: "prof-new".to_string(),
+                mode: CompositionSourceMode::Full,
+                dialer_proxy: None,
+            }],
+        };
+        let safety_payload = SnapshotPayload {
+            format: SNAPSHOT_FORMAT.to_string(),
+            version: SNAPSHOT_VERSION,
+            created_at: Utc::now().timestamp_millis(),
+            app_version: "0.4.1".to_string(),
+            device_id: "deviceabc123".to_string(),
+            profiles: vec![old_profile.clone()],
+            global_overrides: Some(SnapshotOverrides::V1(legacy_v1_overrides())),
+            composition: Some(old_composition.clone()),
+        };
+        profile_store::write_profile_yaml(&paths, "prof-old", &old_profile.yaml).unwrap();
+        profile_store::save_profiles(&paths, &[snapshot_profile_to_meta(&old_profile)]).unwrap();
+        let mut settings = crate::core::models::AppSettings::default();
+        settings.mixed_port = 19999;
+        settings.set_composition(old_composition.clone());
+        profile_store::save_settings(&paths, &settings).unwrap();
+
+        let safety_file = write_local_safety_backup(&paths, &safety_payload).unwrap();
+        write_restore_journal(&paths, &safety_file).unwrap();
+
+        // Simulate a crash after the new profile/composition were written.
+        profile_store::write_profile_yaml(&paths, "prof-new", &new_profile.yaml).unwrap();
+        profile_store::save_profiles(&paths, &[snapshot_profile_to_meta(&new_profile)]).unwrap();
+        settings.set_composition(new_composition);
+        profile_store::save_settings(&paths, &settings).unwrap();
+        profile_store::save_global_overrides(&paths, &OverrideFileV2::default()).unwrap();
+
+        let recovered = recover_incomplete_restore(&paths).unwrap();
+        assert_eq!(recovered.as_deref(), Some(safety_file.as_str()));
+        let restored_settings = match profile_store::load_settings_outcome(&paths) {
+            LoadOutcome::Ok(value) | LoadOutcome::Recovered { value, .. } => value,
+            other => panic!("expected restorable settings, got {other:?}"),
+        };
+        assert_eq!(restored_settings.composition, old_composition);
+        assert_eq!(
+            restored_settings.active_profile_id.as_deref(),
+            Some("prof-old")
+        );
+        assert_eq!(restored_settings.mixed_port, 19999);
+        assert_eq!(
+            profile_store::load_profiles(&paths)
+                .into_iter()
+                .map(|meta| meta.id)
+                .collect::<Vec<_>>(),
+            vec!["prof-old".to_string()]
+        );
+        assert!(matches!(
+            profile_store::load_global_overrides_disk_outcome(&paths),
+            profile_store::OverridesDiskOutcome::LegacyV1 { .. }
+        ));
+        assert!(!paths.restore_journal_file.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restore_composition_from_payload_uses_default_when_settings_missing() {
+        use crate::core::models::{CompositionSource, CompositionSourceMode, ProfileComposition};
+        let root = std::env::temp_dir().join(format!(
+            "vanta-snapshot-missing-settings-{}",
+            Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let composition = ProfileComposition {
+            sources: vec![CompositionSource {
+                profile_id: "prof-test".to_string(),
+                mode: CompositionSourceMode::Full,
+                dialer_proxy: None,
+            }],
+        };
+        let mut payload = sample_payload();
+        payload.composition = Some(composition.clone());
+        restore_composition_from_payload(&paths, &payload).unwrap();
+        let settings = match profile_store::load_settings_outcome(&paths) {
+            LoadOutcome::Ok(value) | LoadOutcome::Recovered { value, .. } => value,
+            other => panic!("expected saved default settings, got {other:?}"),
+        };
+        assert_eq!(settings.composition, composition);
+        assert_eq!(settings.active_profile_id.as_deref(), Some("prof-test"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restore_composition_from_payload_refuses_to_overwrite_corrupt_settings() {
+        let root = std::env::temp_dir().join(format!(
+            "vanta-snapshot-corrupt-settings-{}",
+            Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        fs::create_dir_all(&paths.root).unwrap();
+        fs::write(&paths.settings_file, "{ not valid settings").unwrap();
+
+        let payload = sample_payload();
+        assert!(restore_composition_from_payload(&paths, &payload).is_err());
+        assert!(!matches!(
+            profile_store::load_settings_outcome(&paths),
+            LoadOutcome::Ok(_)
+        ));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn clear_restore_journal_reports_removal_failure_and_accepts_missing() {
+        let root = std::env::temp_dir().join(format!(
+            "vanta-snapshot-journal-clear-{}",
+            Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        // Missing journal is already clear.
+        clear_restore_journal(&paths).unwrap();
+
+        // A non-empty directory at the journal path cannot be removed by remove_file.
+        fs::create_dir_all(paths.restore_journal_file.join("blocker")).unwrap();
+        assert!(clear_restore_journal(&paths).is_err());
+        assert!(paths.restore_journal_file.is_dir());
+
+        let _ = fs::remove_dir_all(root);
     }
 }

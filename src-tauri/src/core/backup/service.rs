@@ -717,6 +717,56 @@ fn plan_restore(
     }
 }
 
+/// Restore files from `safety_payload` and bring the in-memory settings
+/// composition and overrides back in sync with the rolled-back disk state.
+/// Does not reload the running core or clear the restore journal; callers do
+/// those only after deciding how to report failures.
+async fn rollback_restore_state(
+    core: &CoreManager,
+    safety_payload: &SnapshotPayload,
+) -> Result<(), String> {
+    snapshot::apply_full_snapshot(&core.paths, safety_payload)?;
+    let composition = match crate::core::profile_store::load_settings_outcome(&core.paths) {
+        crate::core::storage::LoadOutcome::Ok(settings)
+        | crate::core::storage::LoadOutcome::Recovered {
+            value: settings, ..
+        } => settings.composition,
+        crate::core::storage::LoadOutcome::Missing => Default::default(),
+        crate::core::storage::LoadOutcome::Corrupt { err, .. } => return Err(err),
+    };
+    {
+        let mut settings_guard = core.settings.lock().await;
+        settings_guard.set_composition(composition);
+    }
+    let restored_overrides = core.read_global_overrides();
+    *core.overrides.lock().await = restored_overrides;
+    Ok(())
+}
+
+/// Roll back a restore that has not reloaded the runtime yet and build the
+/// localized error returned to the caller. A journal that cannot be removed
+/// stays in place so startup retries the rollback instead of trusting new state.
+async fn failed_restore_rollback_message(
+    core: &CoreManager,
+    safety_payload: &SnapshotPayload,
+    err: String,
+) -> String {
+    match rollback_restore_state(core, safety_payload).await {
+        Ok(()) => match snapshot::clear_restore_journal(&core.paths) {
+            Ok(()) => t!("backup.service.restoreApplyRolledBack", err = err),
+            Err(clear_err) => t!(
+                "backup.service.restoreApplyRolledBack",
+                err = format!("{err}; {clear_err}")
+            ),
+        },
+        Err(rollback_err) => t!(
+            "backup.service.restoreApplyAndRollbackFailed",
+            err = err,
+            rollback_err = rollback_err
+        ),
+    }
+}
+
 pub async fn restore_snapshot(
     core: &CoreManager,
     app: &AppHandle,
@@ -788,14 +838,18 @@ pub async fn restore_snapshot(
 
     let mut validated_with_mihomo = false;
     if plan.active_changes {
-        validated_with_mihomo = core
+        if !core
             .validate_candidate_composition_with_labels(
                 &plan.effective_composition,
                 &plan.candidate_yamls,
                 &plan.candidate_labels,
                 &candidate_overrides,
             )
-            .await?;
+            .await?
+        {
+            return Err(t!("core.manager.coreValidationUnavailable"));
+        }
+        validated_with_mihomo = true;
     }
 
     let safety_payload =
@@ -814,47 +868,42 @@ pub async fn restore_snapshot(
     ) {
         Ok(outcome) => outcome,
         Err(err) => {
-            let rollback = snapshot::apply_full_snapshot(&core.paths, &safety_payload);
-            if rollback.is_ok() {
-                snapshot::clear_restore_journal(&core.paths);
-            }
-            return Err(match rollback {
-                Ok(()) => t!("backup.service.restoreApplyRolledBack", err = err),
-                Err(rollback_err) => {
-                    t!(
-                        "backup.service.restoreApplyAndRollbackFailed",
-                        err = err,
-                        rollback_err = rollback_err
-                    )
-                }
-            });
+            return Err(failed_restore_rollback_message(core, &safety_payload, err).await);
         }
     };
 
     let mut next_overrides = None;
     if plan.active_changes {
         if let Some(ref restored_comp) = plan.restored_composition {
-            let mut settings_guard = core.settings.lock().await;
-            settings_guard.set_composition(restored_comp.clone());
-            let _ = crate::core::profile_store::save_settings(&core.paths, &settings_guard);
+            let save_result = {
+                let mut settings_guard = core.settings.lock().await;
+                settings_guard.set_composition(restored_comp.clone());
+                let result =
+                    crate::core::profile_store::save_settings(&core.paths, &settings_guard);
+                if result.is_err() {
+                    // The persisted settings still carry the previous composition.
+                    settings_guard.set_composition(current_composition.clone());
+                }
+                result
+            };
+            if let Err(save_err) = save_result {
+                return Err(failed_restore_rollback_message(core, &safety_payload, save_err).await);
+            }
         }
         let overrides = core.read_global_overrides();
         *core.overrides.lock().await = overrides.clone();
         next_overrides = Some(overrides);
         if let Err(err) = core.reload_or_start(app).await {
             // Roll back files, composition, and in-memory overrides, then try to restore previous runtime.
-            let rollback = snapshot::apply_full_snapshot(&core.paths, &safety_payload);
-            if plan.restored_composition.is_some() {
-                let mut settings_guard = core.settings.lock().await;
-                settings_guard.set_composition(current_composition.clone());
-                let _ = crate::core::profile_store::save_settings(&core.paths, &settings_guard);
-            }
-            let previous_overrides = core.read_global_overrides();
-            *core.overrides.lock().await = previous_overrides;
             let mut message = t!("backup.service.reloadAfterRestoreFailed", err = err);
-            match rollback {
+            match rollback_restore_state(core, &safety_payload).await {
                 Ok(()) => {
-                    snapshot::clear_restore_journal(&core.paths);
+                    if let Err(clear_err) = snapshot::clear_restore_journal(&core.paths) {
+                        message.push_str(&t!(
+                            "backup.service.rollbackFilesFailedSuffix",
+                            rollback_err = clear_err
+                        ));
+                    }
                     if let Err(reload_err) = core.reload_or_start(app).await {
                         message.push_str(&t!(
                             "backup.service.reloadPreviousConfigFailedSuffix",
@@ -875,11 +924,42 @@ pub async fn restore_snapshot(
     }
 
     core.invalidate_compose_cache();
+    if let Err(clear_err) = snapshot::clear_restore_journal(&core.paths) {
+        // A reported success must not leave the rollback journal behind: the next
+        // start would otherwise silently undo the restore. Roll back now instead.
+        let mut message = t!(
+            "backup.service.restoreApplyRolledBack",
+            err = clear_err.clone()
+        );
+        match rollback_restore_state(core, &safety_payload).await {
+            Ok(()) => {
+                let combined_err = match snapshot::clear_restore_journal(&core.paths) {
+                    Ok(()) => clear_err,
+                    Err(second_err) => format!("{clear_err}; {second_err}"),
+                };
+                message = t!("backup.service.restoreApplyRolledBack", err = combined_err);
+                if let Err(reload_err) = core.reload_or_start(app).await {
+                    message.push_str(&t!(
+                        "backup.service.reloadPreviousConfigFailedSuffix",
+                        reload_err = reload_err
+                    ));
+                }
+                core.invalidate_compose_cache();
+            }
+            Err(rollback_err) => {
+                message.push_str(&t!(
+                    "backup.service.rollbackFilesFailedSuffix",
+                    rollback_err = rollback_err
+                ));
+            }
+        }
+        let _ = app.emit("profiles-updated", ());
+        return Err(message);
+    }
     if plan.will_apply_global_overrides && !migration_diags.is_empty() {
         let _ = crate::core::profile_store::save_migration_report(&core.paths, &migration_diags);
         *core.migration_report.lock().await = Some(migration_diags);
     }
-    snapshot::clear_restore_journal(&core.paths);
     drop(gate);
     {
         let mut guard = core.backup.lock().await;
@@ -919,7 +999,7 @@ mod tests {
     use crate::core::backup::{is_safe_file_name, BackupStore};
     use crate::core::models::{CompositionSource, CompositionSourceMode, ProfileComposition};
     use crate::core::paths::AppPaths;
-    use crate::core::snapshot::{self, export_snapshot, snapshot_file_name};
+    use crate::core::snapshot::{self, export_snapshot, snapshot_file_name, SnapshotPayload};
     use async_trait::async_trait;
     use std::collections::HashMap;
     use std::fs;
@@ -1156,6 +1236,89 @@ mod tests {
                 .is_ok()
         );
 
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn rollback_restore_state_syncs_in_memory_composition_and_overrides() {
+        use crate::core::models::{OverrideFileV2, Rule, TargetRef, OVERRIDES_VERSION_V2};
+
+        let dir = std::env::temp_dir().join(format!(
+            "vanta-backup-rollback-sync-test-{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let paths = AppPaths::resolve(dir.clone()).unwrap();
+        let core = crate::core::manager::CoreManager::new(paths.clone());
+
+        let old_composition = ProfileComposition {
+            sources: vec![CompositionSource {
+                profile_id: "prof-old".to_string(),
+                mode: CompositionSourceMode::Full,
+                dialer_proxy: None,
+            }],
+        };
+        let new_composition = ProfileComposition {
+            sources: vec![CompositionSource {
+                profile_id: "prof-new".to_string(),
+                mode: CompositionSourceMode::Full,
+                dialer_proxy: None,
+            }],
+        };
+        let old_overrides = OverrideFileV2 {
+            version: OVERRIDES_VERSION_V2,
+            policies: vec![],
+            rules: vec![Rule {
+                id: "rule-old-1".to_string(),
+                condition: "DOMAIN-SUFFIX,example.com".to_string(),
+                target: TargetRef::Builtin {
+                    name: "DIRECT".to_string(),
+                },
+                modifiers: vec![],
+                enabled: true,
+                note: None,
+            }],
+        };
+        let safety_payload = SnapshotPayload {
+            format: snapshot::SNAPSHOT_FORMAT.to_string(),
+            version: snapshot::SNAPSHOT_VERSION,
+            created_at: 1_700_000_000_000,
+            app_version: "0.4.1".to_string(),
+            device_id: "deviceabc123".to_string(),
+            profiles: vec![],
+            global_overrides: Some(snapshot::SnapshotOverrides::V2(old_overrides.clone())),
+            composition: Some(old_composition.clone()),
+        };
+
+        // Current disk + in-memory state after a partially applied restore.
+        {
+            let mut settings = core.settings.lock().await;
+            settings.set_composition(new_composition);
+            crate::core::profile_store::save_settings(&paths, &settings).unwrap();
+        }
+        crate::core::profile_store::save_global_overrides(&paths, &OverrideFileV2::default())
+            .unwrap();
+        *core.overrides.lock().await = OverrideFileV2::default();
+
+        let message =
+            super::failed_restore_rollback_message(&core, &safety_payload, "boom".to_string())
+                .await;
+        assert!(message.contains("boom"));
+
+        assert_eq!(core.settings.lock().await.composition, old_composition);
+        let persisted_settings = match crate::core::profile_store::load_settings_outcome(&paths) {
+            crate::core::storage::LoadOutcome::Ok(value)
+            | crate::core::storage::LoadOutcome::Recovered { value, .. } => value,
+            other => panic!("expected restored settings, got {other:?}"),
+        };
+        assert_eq!(persisted_settings.composition, old_composition);
+        assert_eq!(*core.overrides.lock().await, old_overrides);
+        match crate::core::profile_store::load_global_overrides_disk_outcome(&paths) {
+            crate::core::profile_store::OverridesDiskOutcome::V2(value) => {
+                assert_eq!(value, old_overrides)
+            }
+            other => panic!("expected v2 overrides, got {other:?}"),
+        }
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -119,6 +119,12 @@ export interface ProfileAlertEvent {
   body: string;
 }
 
+/** Payload of the `background-error` event emitted by scheduler/background tasks. */
+export interface BackgroundError {
+  source: string;
+  message: string;
+}
+
 export type TunDnsPolicy = "leak_safe" | "custom" | "profile";
 
 export type TunStack = "mixed" | "system" | "gvisor";
@@ -604,6 +610,18 @@ export interface ProxyGroup {
   fixed?: string | null;
 }
 
+/** Snapshot of the controller's proxy map. */
+export interface MihomoProxiesView {
+  groups: ProxyGroup[];
+  nodes: Record<string, ProxyNode>;
+  /**
+   * The live GLOBAL selector, when the controller exposes it. GLOBAL is kept
+   * out of `groups` (it is a mode-dependent entry, not a rule target) but the
+   * frontend still needs it to resolve the route chain in global mode.
+   */
+  globalGroup?: ProxyGroup | null;
+}
+
 export interface ProfileMeta {
   id: string;
   name: string;
@@ -885,7 +903,8 @@ export type BackupBackendConfig =
 
 export interface GDriveAuthResult {
   accountEmail: string;
-  refreshToken: string;
+  /** Opaque, short-lived Rust-side credential handle (never the refresh token). */
+  credentialToken: string;
 }
 
 export interface BackupPlatformHints {

@@ -3,13 +3,12 @@
 //! Uses `tauri-plugin-global-shortcut` strictly from Rust (no Webview capability).
 //! Conflicts or OS errors are recorded in status without rolling back `AppSettings`.
 
-use crate::core::manager::CoreManager;
 use crate::core::models::{GlobalShortcutActionStatus, GlobalShortcutSettings};
 use crate::core::tray;
 use crate::core::window_state;
 use crate::t;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
@@ -50,11 +49,15 @@ fn dispatch_action(app: &AppHandle, action: ShortcutAction) {
     match action {
         ShortcutAction::ToggleWindow => {
             if let Some(window) = app.get_webview_window("main") {
-                if window.is_visible().unwrap_or(false) {
+                let visible = window.is_visible().unwrap_or(false);
+                let minimized = window.is_minimized().unwrap_or(false);
+                if toggle_window_should_hide(visible, minimized) {
                     let _ = window.hide();
                     tray::enter_tray_background_mode(app);
                     window_state::set_main_window_active(false);
                 } else {
+                    // Minimized windows still report `is_visible() == true`;
+                    // `show_main_window` unminimizes, shows and focuses them.
                     tray::show_main_window(app);
                 }
             }
@@ -66,24 +69,15 @@ fn dispatch_action(app: &AppHandle, action: ShortcutAction) {
             tray::spawn_toggle_tun(app);
         }
         ShortcutAction::CycleMode => {
-            let handle = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let Some(core) = handle
-                    .try_state::<Arc<CoreManager>>()
-                    .map(|state| Arc::clone(state.inner()))
-                else {
-                    return;
-                };
-                let current_mode = core.status().await.desired_mode;
-                let next_mode = match current_mode.as_str() {
-                    "rule" => "global",
-                    "global" => "direct",
-                    _ => "rule",
-                };
-                tray::spawn_mode_action(&handle, next_mode);
-            });
+            tray::spawn_cycle_mode_action(app);
         }
     }
+}
+
+/// A minimized window still reports itself visible; only hide a window that is
+/// actually on screen, otherwise the shortcut restores it instead.
+fn toggle_window_should_hide(visible: bool, minimized: bool) -> bool {
+    visible && !minimized
 }
 
 struct ShortcutPlanEntry {
@@ -237,5 +231,13 @@ mod tests {
                 "toggleWindow"
             ]
         );
+    }
+
+    #[test]
+    fn minimized_window_is_restored_instead_of_hidden() {
+        assert!(toggle_window_should_hide(true, false));
+        assert!(!toggle_window_should_hide(true, true));
+        assert!(!toggle_window_should_hide(false, false));
+        assert!(!toggle_window_should_hide(false, true));
     }
 }

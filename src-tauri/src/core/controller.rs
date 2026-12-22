@@ -20,6 +20,9 @@ use url::Url;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const PROVIDER_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_DELAY_TIMEOUT_MS: &str = "5000";
+/// Inline rule-provider payloads are a preview only; never retain more than
+/// this many entries from a controller response in memory / over IPC.
+const MAX_RULE_PROVIDER_PAYLOAD_PREVIEW: usize = 500;
 const GROUP_TYPES: [&str; 6] = [
     "Selector",
     "URLTest",
@@ -238,7 +241,47 @@ struct RawRuleProvider {
     #[serde(default)]
     updated_at: Option<String>,
     #[serde(default)]
-    payload: Option<Vec<String>>,
+    payload: Option<BoundedPayload>,
+}
+
+/// Bounded `Vec<String>` deserializer: keeps at most
+/// [`MAX_RULE_PROVIDER_PAYLOAD_PREVIEW`] entries and drains (without
+/// allocating strings for) the rest of the sequence.
+#[derive(Debug)]
+struct BoundedPayload(Vec<String>);
+
+impl<'de> Deserialize<'de> for BoundedPayload {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct BoundedPayloadVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for BoundedPayloadVisitor {
+            type Value = BoundedPayload;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a list of rule strings")
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut entries = Vec::with_capacity(MAX_RULE_PROVIDER_PAYLOAD_PREVIEW.min(64));
+                while entries.len() < MAX_RULE_PROVIDER_PAYLOAD_PREVIEW {
+                    match seq.next_element::<String>()? {
+                        Some(entry) => entries.push(entry),
+                        None => return Ok(BoundedPayload(entries)),
+                    }
+                }
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(BoundedPayload(entries))
+            }
+        }
+
+        deserializer.deserialize_seq(BoundedPayloadVisitor)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -306,12 +349,32 @@ struct RawDnsAnswer {
 // ---------- Pure transformations ----------
 
 fn build_proxies_view(raw: RawProxiesResponse) -> MihomoProxiesView {
-    let global_order = raw
+    let (global_order, global_group) = raw
         .proxies
         .0
         .iter()
         .find(|(key, _)| key == "GLOBAL")
-        .and_then(|(_, group)| group.all.clone())
+        .map(|(key, group)| {
+            let all = group.all.clone().unwrap_or_default();
+            let global_group = GROUP_TYPES
+                .contains(&group.kind.as_str())
+                .then(|| ProxyGroupView {
+                    name: if group.name.is_empty() {
+                        key.clone()
+                    } else {
+                        group.name.clone()
+                    },
+                    group_type: group.kind.clone(),
+                    now: group
+                        .now
+                        .clone()
+                        .unwrap_or_else(|| all.first().cloned().unwrap_or_default()),
+                    all: all.clone(),
+                    icon: group.icon.clone(),
+                    fixed: group.fixed.clone(),
+                });
+            (all, global_group)
+        })
         .unwrap_or_default();
 
     let mut nodes: BTreeMap<String, ProxyNodeView> = BTreeMap::new();
@@ -374,7 +437,11 @@ fn build_proxies_view(raw: RawProxiesResponse) -> MihomoProxiesView {
         }
     }
 
-    MihomoProxiesView { groups, nodes }
+    MihomoProxiesView {
+        groups,
+        nodes,
+        global_group,
+    }
 }
 
 fn build_rules_view(raw: RawRulesResponse) -> Vec<RuleItemView> {
@@ -430,7 +497,7 @@ fn build_rule_providers_view(raw: RawRuleProvidersResponse) -> Vec<RuleProviderS
                     provider.vehicle_type
                 },
                 updated_at,
-                payload: provider.payload,
+                payload: provider.payload.map(|payload| payload.0),
             }
         })
         .collect()
@@ -821,6 +888,15 @@ mod tests {
         // GLOBAL is exposed as a node (like Mihomo's payload) but never as a group.
         assert!(view.nodes.contains_key("GLOBAL"));
         assert!(!names.contains(&"GLOBAL"));
+        let global = view
+            .global_group
+            .as_ref()
+            .expect("raw GLOBAL is exposed separately for route resolution");
+        assert_eq!(global.name, "GLOBAL");
+        assert_eq!(global.group_type, "Selector");
+        assert_eq!(global.now, "PROXY");
+        assert_eq!(global.all, vec!["PROXY", "DIRECT"]);
+        assert!(!names.contains(&global.name.as_str()));
     }
 
     #[test]
@@ -889,6 +965,38 @@ mod tests {
         let inline = providers.iter().find(|p| p.name == "inline").unwrap();
         assert_eq!(inline.behavior, "—");
         assert_eq!(inline.updated_at, None);
+    }
+
+    #[test]
+    fn rule_provider_payload_preview_is_bounded_at_deserialization() {
+        let entries: Vec<String> = (0..10_000)
+            .map(|index| format!("DOMAIN,r{index}.example"))
+            .collect();
+        let payload = serde_json::json!({
+            "providers": {
+                "huge": {
+                    "behavior": "domain",
+                    "format": "yaml",
+                    "ruleCount": 10_000,
+                    "type": "RuleSet",
+                    "payload": entries
+                }
+            }
+        });
+        let raw: RawRuleProvidersResponse = serde_json::from_value(payload).unwrap();
+        let providers = build_rule_providers_view(raw);
+        let huge = providers.iter().find(|p| p.name == "huge").unwrap();
+        assert_eq!(huge.rule_count, 10_000);
+        let preview = huge.payload.as_ref().expect("payload preview present");
+        assert_eq!(preview.len(), MAX_RULE_PROVIDER_PAYLOAD_PREVIEW);
+        assert_eq!(
+            preview.first().map(String::as_str),
+            Some("DOMAIN,r0.example")
+        );
+        assert_eq!(
+            preview.last().map(String::as_str),
+            Some("DOMAIN,r499.example")
+        );
     }
 
     #[test]

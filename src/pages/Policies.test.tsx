@@ -150,6 +150,8 @@ beforeEach(() => {
     policyLastRevision: 1,
     policyExternalConflict: false,
     policyQueuedExternalEvent: null,
+    overridesHydrated: true,
+    overridesLoadError: null,
     toasts: [],
   });
 });

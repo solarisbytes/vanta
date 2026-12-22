@@ -59,6 +59,16 @@ function appendLogEntry(
 }
 
 let syncMihomoSeq = 0;
+// Newest proxy-selection request per group. A slow failure from an older
+// request must not roll back a newer selection for the same group.
+const proxySelectionSeqByGroup = new Map<string, number>();
+
+/** See coreSlice: only the Vite dev demo may simulate desktop actions. */
+function desktopActionAvailable(get: () => AppState): boolean {
+  if (isTauriRuntime() || import.meta.env.DEV) return true;
+  get().pushToast({ title: i18n.t("rules.test.unavailable"), variant: "error" });
+  return false;
+}
 
 export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySliceState> = (
   set,
@@ -75,6 +85,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
         totalDownload: 3.62 * 1024 * 1024 * 1024,
         nodes: INITIAL_NODES,
         groups: INITIAL_GROUPS,
+        globalGroup: null,
         proxyProviders: [],
         connections: INITIAL_CONNECTIONS,
         rules: INITIAL_RULES,
@@ -94,6 +105,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
         totalDownload: 0,
         nodes: {},
         groups: [],
+        globalGroup: null,
         proxyProviders: [],
         connections: [],
         rules: [],
@@ -114,7 +126,13 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
         getMihomoProxyProviders().catch(() => null),
       ]);
       if (seq !== syncMihomoSeq || !get().coreRunning) return;
-      if (proxies) set({ groups: proxies.groups, nodes: proxies.nodes });
+      if (proxies) {
+        set({
+          groups: proxies.groups,
+          nodes: proxies.nodes,
+          globalGroup: proxies.globalGroup ?? null,
+        });
+      }
       if (rules) set({ rules });
       if (proxyProviders) set({ proxyProviders });
     };
@@ -183,10 +201,13 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     });
   },
   selectProxy: async (groupName, nodeName) => {
+    if (!desktopActionAvailable(get)) return;
     const groupExists = get().groups.some((g) => g.name === groupName);
     if (isTauriRuntime() && (!get().coreRunning || !groupExists)) {
       return;
     }
+    const seq = (proxySelectionSeqByGroup.get(groupName) ?? 0) + 1;
+    proxySelectionSeqByGroup.set(groupName, seq);
     const prevNow = get().groups.find((g) => g.name === groupName)?.now;
     set((s) => ({
       groups: s.groups.map((g) => (g.name === groupName ? { ...g, now: nodeName } : g)),
@@ -195,6 +216,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
       try {
         await selectMihomoProxy(groupName, nodeName);
       } catch (err) {
+        if (proxySelectionSeqByGroup.get(groupName) !== seq) return;
         if (prevNow !== undefined) {
           set((s) => ({
             groups: s.groups.map((g) => (g.name === groupName ? { ...g, now: prevNow } : g)),
@@ -203,6 +225,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
         showErrorToast(get().pushToast, i18n.t("store.telemetry.switchNodeFailed"), err);
         return;
       }
+      if (proxySelectionSeqByGroup.get(groupName) !== seq) return;
     }
     get().pushToast({
       title: i18n.t("store.telemetry.nodeSwitched"),
@@ -211,6 +234,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     });
   },
   unfixProxyGroup: async (groupName) => {
+    if (!desktopActionAvailable(get)) return;
     if (isTauriRuntime() && !get().coreRunning) return;
     try {
       await unfixMihomoProxyGroup(groupName);
@@ -228,6 +252,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     }
   },
   updateProxyProvider: async (name) => {
+    if (!desktopActionAvailable(get)) return;
     if (isTauriRuntime() && !get().coreRunning) return;
     try {
       await updateMihomoProxyProvider(name);
@@ -242,6 +267,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     }
   },
   healthcheckProxyProvider: async (name) => {
+    if (!desktopActionAvailable(get)) return;
     if (isTauriRuntime() && !get().coreRunning) return;
     try {
       await healthcheckMihomoProxyProvider(name);
@@ -256,6 +282,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     }
   },
   testNodeDelay: async (nodeName) => {
+    if (!desktopActionAvailable(get)) return;
     set((s) => {
       const target = s.nodes[nodeName];
       if (!target) return s;
@@ -312,6 +339,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     }, wait);
   },
   testGroupDelay: async (groupName, options) => {
+    if (!desktopActionAvailable(get)) return;
     const silent = options?.silent === true;
     const group = get().groups.find((g) => g.name === groupName);
     if (!group) return;
@@ -430,6 +458,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     }
   },
   closeConnection: async (id) => {
+    if (!desktopActionAvailable(get)) return;
     set((s) => ({
       connections: s.connections.map((c) =>
         c.id === id ? { ...c, closed: true, uploadSpeed: 0, downloadSpeed: 0 } : c
@@ -444,6 +473,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     }
   },
   closeAllConnections: async () => {
+    if (!desktopActionAvailable(get)) return;
     set((s) => ({
       connections: s.connections.map((c) => ({
         ...c,
@@ -464,6 +494,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
   },
   toggleLogsPaused: () => set((s) => ({ logsPaused: !s.logsPaused })),
   clearLogs: async () => {
+    if (!desktopActionAvailable(get)) return false;
     try {
       await ipcClearLogs();
       set({ logs: [] });

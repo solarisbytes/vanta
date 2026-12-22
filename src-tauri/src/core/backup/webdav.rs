@@ -7,6 +7,21 @@ use url::Url;
 
 const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/></D:prop></D:propfind>"#;
+const MAX_PROPFIND_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+async fn read_propfind_text(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let bytes = crate::core::read_response_bytes_limited(
+        response,
+        max_bytes,
+        || t!("backup.s3.responseTooLarge", label = "WebDAV"),
+        |e| t!("backup.webdav.readWebdavFolderResponseFailed", e = e),
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
 
 /// Minimal WebDAV client: PUT / GET / DELETE / MKCOL / PROPFIND only.
 /// Snapshot objects are immutable, so no conditional-write coordination is needed.
@@ -189,10 +204,7 @@ impl WebDavClient {
                 &t!("backup.s3.readingBackupFolder"),
             ));
         }
-        let body = response
-            .text()
-            .await
-            .map_err(|e| t!("backup.webdav.readWebdavFolderResponseFailed", e = e))?;
+        let body = read_propfind_text(response, MAX_PROPFIND_RESPONSE_BYTES).await?;
         let hrefs = parse_propfind_hrefs(&body)?;
         Ok(hrefs
             .iter()
@@ -348,6 +360,63 @@ fn file_name_from_href(href: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn fake_response(body: Vec<u8>, with_content_length: bool) -> reqwest::Response {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request).await;
+            if with_content_length {
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            } else {
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                for chunk in body.chunks(32) {
+                    let _ = stream
+                        .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                        .await;
+                    let _ = stream.write_all(chunk).await;
+                    let _ = stream.write_all(b"\r\n").await;
+                }
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+            }
+        });
+        reqwest::Client::new()
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_propfind_response_with_or_without_content_length() {
+        for with_content_length in [true, false] {
+            let response = fake_response(vec![b'x'; 256], with_content_length).await;
+            let err = read_propfind_text(response, 64).await.unwrap_err();
+            assert!(!err.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_propfind_response_at_the_limit() {
+        let response = fake_response(vec![b'x'; 64], true).await;
+        assert_eq!(read_propfind_text(response, 64).await.unwrap().len(), 64);
+    }
 
     #[test]
     fn rejects_credentials_in_url() {

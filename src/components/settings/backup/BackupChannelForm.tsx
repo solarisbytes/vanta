@@ -80,6 +80,9 @@ export const BackupChannelForm = forwardRef<
     const saved = await config.saveChannel(buildInput());
     if (saved) {
       setClearSecret(false);
+      // The backend consumes the opaque GDrive credential handle once it has
+      // been persisted; never keep a stale handle in React state.
+      setSecret("");
       onSaved(saved);
     }
   }, [buildInput, canSave, config, onSaved]);

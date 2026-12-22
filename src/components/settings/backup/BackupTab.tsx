@@ -1,6 +1,15 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Badge, Button, FormField, InlineAlert, Input, Switch, TextButton } from "@/components/ui";
+import {
+  Badge,
+  Button,
+  ConfirmDialog,
+  FormField,
+  InlineAlert,
+  Input,
+  Switch,
+  TextButton,
+} from "@/components/ui";
 import { formatRelativeTime } from "@/lib/format";
 import { getBackupBadge } from "./backupViewModel";
 import type { BackupConfigController } from "./useBackupConfig";
@@ -11,6 +20,8 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
   const [passphrase, setPassphrase] = useState("");
   const [confirmPassphrase, setConfirmPassphrase] = useState("");
   const [passphraseError, setPassphraseError] = useState<string | null>(null);
+  const [encryptionConfirm, setEncryptionConfirm] = useState<"disable" | "clear" | null>(null);
+  const [encryptionSaving, setEncryptionSaving] = useState(false);
 
   const encryptionEnabled = config.config?.encryptionEnabled ?? false;
   const allowPlaintextRestore = config.config?.allowPlaintextRestore ?? false;
@@ -100,7 +111,15 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
           <Switch
             checked={encryptionEnabled}
             disabled={settingsBusy || (!encryptionEnabled && !hasPassphrase)}
-            onCheckedChange={(checked) => void config.persistGlobal({ encryptionEnabled: checked })}
+            onCheckedChange={(checked) => {
+              if (checked) {
+                void config.persistGlobal({ encryptionEnabled: true });
+                return;
+              }
+              // Turning E2EE off is destructive for future backups: confirm
+              // before persisting instead of flipping the switch immediately.
+              setEncryptionConfirm("disable");
+            }}
             label={t("settings.backup.encryption.title")}
           />
         </div>
@@ -140,6 +159,12 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
           </p>
         )}
 
+        {hasPassphrase && (passphrase.length > 0 || confirmPassphrase.length > 0) && (
+          <InlineAlert variant="warning" role="status">
+            {t("settings.backup.encryption.lostWarning")}
+          </InlineAlert>
+        )}
+
         <div className="flex flex-wrap items-center gap-2">
           <Button
             size="sm"
@@ -156,12 +181,7 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
               size="sm"
               variant="ghost"
               disabled={settingsBusy}
-              onClick={() =>
-                void config.persistGlobal({
-                  encryptionEnabled: false,
-                  clearEncryptionPassphrase: true,
-                })
-              }
+              onClick={() => setEncryptionConfirm("clear")}
             >
               {t("settings.backup.encryption.clearPassphrase")}
             </Button>
@@ -189,6 +209,37 @@ export function BackupTab({ config }: { config: BackupConfigController }) {
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={encryptionConfirm !== null}
+        title={
+          encryptionConfirm === "clear"
+            ? t("settings.backup.encryption.clearPassphrase")
+            : t("settings.backup.encryption.title")
+        }
+        description={t("settings.backup.encryption.lostWarning")}
+        confirmText={
+          encryptionConfirm === "clear"
+            ? t("settings.backup.encryption.clearPassphrase")
+            : undefined
+        }
+        loading={settingsBusy || encryptionSaving}
+        onCancel={() => setEncryptionConfirm(null)}
+        onConfirm={async () => {
+          if (!encryptionConfirm || encryptionSaving) return;
+          const patch =
+            encryptionConfirm === "clear"
+              ? { encryptionEnabled: false, clearEncryptionPassphrase: true }
+              : { encryptionEnabled: false };
+          setEncryptionSaving(true);
+          try {
+            await config.persistGlobal(patch);
+            setEncryptionConfirm(null);
+          } finally {
+            setEncryptionSaving(false);
+          }
+        }}
+      />
     </div>
   );
 }

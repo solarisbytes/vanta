@@ -33,20 +33,55 @@ pub struct LocalGeodataSwap {
 }
 
 impl LocalGeodataSwap {
-    pub fn commit(self) {
-        let _ = fs::remove_file(&self.prev);
+    /// Remove the `.prev` backup after the caller has committed to the new
+    /// database. Errors are surfaced instead of silently leaving a stale backup.
+    pub fn commit(self) -> Result<(), String> {
+        if !self.had_prev {
+            return Ok(());
+        }
+        match fs::remove_file(&self.prev) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(t!(
+                "geodata.replaceFileFailed",
+                name = self.prev.display().to_string(),
+                e = error
+            )),
+        }
     }
 
-    pub fn rollback(self) {
+    /// Restore the previous database (or remove a newly added one), surfacing
+    /// any filesystem failure so callers do not report a successful rollback
+    /// when the new database is still active.
+    pub fn rollback(self) -> Result<(), String> {
         if self.had_prev && self.prev.exists() {
             // Remove the replacement first: `rename` cannot overwrite an existing
             // destination on Windows, which would leave the new DB active after a
             // failed validation/reload while reporting an error to the user.
-            let _ = fs::remove_file(&self.target);
-            let _ = fs::rename(&self.prev, &self.target);
+            remove_file_checked(&self.target, &self.target)?;
+            fs::rename(&self.prev, &self.target).map_err(|error| {
+                t!(
+                    "geodata.replaceFileFailed",
+                    name = self.target.display().to_string(),
+                    e = error
+                )
+            })?;
+            Ok(())
         } else {
-            let _ = fs::remove_file(&self.target);
+            remove_file_checked(&self.target, &self.target)
         }
+    }
+}
+
+fn remove_file_checked(path: &Path, name: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(t!(
+            "geodata.replaceFileFailed",
+            name = name.display().to_string(),
+            e = error
+        )),
     }
 }
 
@@ -137,14 +172,13 @@ pub fn stage_local_geodata(
     }
     if let Err(err) = fs::rename(&temp, &target) {
         let _ = fs::remove_file(&temp);
+        let mut message = t!("geodata.replaceFileFailed", name = canonical_name, e = err);
         if had_prev && prev.exists() {
-            let _ = fs::rename(&prev, &target);
+            if let Err(restore_err) = fs::rename(&prev, &target) {
+                message.push_str(&format!("; rollback: {restore_err}"));
+            }
         }
-        return Err(t!(
-            "geodata.replaceFileFailed",
-            name = canonical_name,
-            e = err
-        ));
+        return Err(message);
     }
 
     Ok(LocalGeodataSwap {
@@ -234,6 +268,39 @@ pub fn required_files(yaml: &str) -> Vec<&'static str> {
         files.push(ASN_FILE);
     }
     files
+}
+
+/// Add a synthetic first rule referencing `file_name`'s database so a
+/// `mihomo -t` validation loads/parses the database even when the active
+/// profile has no rule that references it. Used when importing a local
+/// database; the returned YAML is for validation only and must never be
+/// written as the runtime config.
+pub fn yaml_with_forced_geodata_reference(yaml: &str, file_name: &str) -> Result<String, String> {
+    let probe_rule = match file_name {
+        GEOIP_FILE => "GEOIP,CN,DIRECT",
+        GEOSITE_FILE => "GEOSITE,cn,DIRECT",
+        ASN_FILE => "IP-ASN,13335,DIRECT",
+        _ => return Err(t!("geodata.invalidLocalFileName", name = file_name)),
+    };
+    let mut doc: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(yaml).map_err(|e| t!("geodata.stripTempGeoRulesFailed", e = e))?;
+    let Some(root) = doc.as_mapping_mut() else {
+        return Err(t!(
+            "geodata.stripTempGeoRulesFailed",
+            e = "config root is not a mapping"
+        ));
+    };
+    let rules = root
+        .entry(serde_yaml_ng::Value::from("rules"))
+        .or_insert_with(|| serde_yaml_ng::Value::Sequence(Vec::new()));
+    let Some(sequence) = rules.as_sequence_mut() else {
+        return Err(t!(
+            "geodata.stripTempGeoRulesFailed",
+            e = "rules is not a sequence"
+        ));
+    };
+    sequence.insert(0, serde_yaml_ng::Value::from(probe_rule));
+    serde_yaml_ng::to_string(&doc).map_err(|e| t!("geodata.stripTempGeoRulesFailed", e = e))
 }
 
 /// Databases that a refresh should download. Manual updates include the optional ASN
@@ -528,6 +595,121 @@ async fn fetch_upstream_checksum(
     parse_upstream_sha256(text).ok_or_else(|| t!("geodata.invalidChecksumFormat", name = name))
 }
 
+struct CommittedDatabase {
+    target: PathBuf,
+    backup: PathBuf,
+    had_prev: bool,
+}
+
+fn rollback_committed_databases(committed: &[CommittedDatabase]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for entry in committed.iter().rev() {
+        if let Err(error) = fs::remove_file(&entry.target) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                errors.push(format!("{}: {error}", entry.target.display()));
+            }
+        }
+        if entry.had_prev {
+            if let Err(error) = fs::rename(&entry.backup, &entry.target) {
+                errors.push(format!("{}: {error}", entry.target.display()));
+            }
+        }
+    }
+    errors
+}
+
+/// Commit all staged databases as one logical replace: existing targets are
+/// moved to private backups first, and any failure restores every already
+/// replaced target (and removes newly created ones) before returning an error.
+fn commit_staged_databases(
+    staged: &[(PathBuf, PathBuf, &'static str)],
+    staging: &Path,
+) -> Result<Vec<&'static str>, String> {
+    let mut committed: Vec<CommittedDatabase> = Vec::new();
+    let mut downloaded: Vec<&'static str> = Vec::new();
+
+    let result = (|| -> Result<(), String> {
+        for (temp, target, name) in staged {
+            let backup = staging.join(format!(".{name}.prev"));
+            let _ = fs::remove_file(&backup);
+            let had_prev = match fs::symlink_metadata(target) {
+                Ok(meta) if meta.is_file() => true,
+                Ok(_) => {
+                    let rollback_errors = rollback_committed_databases(&committed);
+                    let mut message = t!(
+                        "geodata.replaceFileFailed",
+                        name = name,
+                        e = format!("{} is not a regular file", target.display())
+                    );
+                    if !rollback_errors.is_empty() {
+                        message.push_str(&format!("; rollback: {}", rollback_errors.join("; ")));
+                    }
+                    return Err(message);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => {
+                    let rollback_errors = rollback_committed_databases(&committed);
+                    let mut message = t!("geodata.replaceFileFailed", name = name, e = error);
+                    if !rollback_errors.is_empty() {
+                        message.push_str(&format!("; rollback: {}", rollback_errors.join("; ")));
+                    }
+                    return Err(message);
+                }
+            };
+
+            if had_prev {
+                if let Err(error) = fs::rename(target, &backup) {
+                    let rollback_errors = rollback_committed_databases(&committed);
+                    let mut message = t!("geodata.replaceFileFailed", name = name, e = error);
+                    if !rollback_errors.is_empty() {
+                        message.push_str(&format!("; rollback: {}", rollback_errors.join("; ")));
+                    }
+                    return Err(message);
+                }
+            }
+
+            if let Err(error) = fs::rename(temp, target) {
+                let mut rollback_errors = rollback_committed_databases(&committed);
+                if had_prev {
+                    let _ = fs::remove_file(target);
+                    if let Err(restore_error) = fs::rename(&backup, target) {
+                        rollback_errors.push(format!("{}: {restore_error}", target.display()));
+                    }
+                }
+                let mut message = t!("geodata.replaceFileFailed", name = name, e = error);
+                if !rollback_errors.is_empty() {
+                    message.push_str(&format!("; rollback: {}", rollback_errors.join("; ")));
+                }
+                return Err(message);
+            }
+
+            committed.push(CommittedDatabase {
+                target: target.clone(),
+                backup,
+                had_prev,
+            });
+            downloaded.push(*name);
+        }
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => {
+            for entry in &committed {
+                if entry.had_prev {
+                    let _ = fs::remove_file(&entry.backup);
+                }
+            }
+            let _ = fs::remove_dir_all(staging);
+            Ok(downloaded)
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(staging);
+            Err(error)
+        }
+    }
+}
+
 /// Download the requested databases into `dest` via the given proxy URL (when provided),
 /// replacing each file atomically. Files not listed in `targets` are left untouched.
 ///
@@ -618,16 +800,9 @@ pub async fn download_databases(
     }
 
     // Commit only after every database downloaded successfully, so a flaky network
-    // never leaves databases from two different releases on disk.
-    let mut downloaded = Vec::new();
-    for (temp, target, name) in &staged {
-        fs::rename(temp, target)
-            .map_err(|e| t!("geodata.replaceFileFailed", name = name, e = e))?;
-        downloaded.push(*name);
-    }
-    let _ = fs::remove_dir_all(&staging);
-
-    Ok(downloaded)
+    // never leaves databases from two different releases on disk. The commit is
+    // transactional: a failed rename restores every already-replaced database.
+    commit_staged_databases(&staged, &staging)
 }
 
 #[cfg(test)]
@@ -710,17 +885,113 @@ mod tests {
         write(&replacement, "new-content");
         let swap = stage_local_geodata(&dest, GEOSITE_FILE, &replacement).unwrap();
         assert_eq!(fs::read_to_string(&existing).unwrap(), "new-content");
-        swap.rollback();
+        swap.rollback().unwrap();
         assert_eq!(fs::read_to_string(&existing).unwrap(), "old-content");
 
         // Swap + commit removes .prev
         let swap = stage_local_geodata(&dest, GEOSITE_FILE, &replacement).unwrap();
-        swap.commit();
+        swap.commit().unwrap();
         assert_eq!(fs::read_to_string(&existing).unwrap(), "new-content");
         assert!(!dest.join(format!("{GEOSITE_FILE}.prev")).exists());
 
         let _ = fs::remove_dir_all(&dest);
         let _ = fs::remove_dir_all(&src_dir);
+    }
+
+    #[test]
+    fn commit_staged_databases_restores_earlier_targets_on_second_rename_failure() {
+        let dest = temp_dir("commit-dest");
+        let staging = dest.join(".geodata-staging-test");
+        fs::create_dir_all(&staging).unwrap();
+        write(&dest.join(GEOIP_FILE), "old-geoip");
+        write(&dest.join(GEOSITE_FILE), "old-geosite");
+        write(&staging.join(GEOIP_FILE), "new-geoip");
+        write(&staging.join(GEOSITE_FILE), "new-geosite");
+
+        // A directory at the second target is not a regular file and makes the
+        // commit fail after the first database has already been replaced.
+        fs::remove_file(dest.join(GEOSITE_FILE)).unwrap();
+        fs::create_dir(dest.join(GEOSITE_FILE)).unwrap();
+
+        let staged = vec![
+            (staging.join(GEOIP_FILE), dest.join(GEOIP_FILE), GEOIP_FILE),
+            (
+                staging.join(GEOSITE_FILE),
+                dest.join(GEOSITE_FILE),
+                GEOSITE_FILE,
+            ),
+        ];
+        let error = commit_staged_databases(&staged, &staging).unwrap_err();
+        assert!(error.contains(GEOSITE_FILE), "error: {error}");
+        assert_eq!(
+            fs::read_to_string(dest.join(GEOIP_FILE)).unwrap(),
+            "old-geoip",
+            "the already-replaced first database must be restored"
+        );
+        assert!(dest.join(GEOSITE_FILE).is_dir());
+        assert!(
+            !staging.exists(),
+            "staging (including private backups) must be cleaned after rollback"
+        );
+        let leftovers: Vec<String> = fs::read_dir(&dest)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with(".geodata-staging"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "leftover staging entries: {leftovers:?}"
+        );
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn commit_staged_databases_replaces_all_targets_and_removes_backups_on_success() {
+        let dest = temp_dir("commit-ok");
+        let staging = dest.join(".geodata-staging-test");
+        fs::create_dir_all(&staging).unwrap();
+        write(&dest.join(GEOIP_FILE), "old-geoip");
+        write(&staging.join(GEOIP_FILE), "new-geoip");
+        write(&staging.join(ASN_FILE), "new-asn");
+        let staged = vec![
+            (staging.join(GEOIP_FILE), dest.join(GEOIP_FILE), GEOIP_FILE),
+            (staging.join(ASN_FILE), dest.join(ASN_FILE), ASN_FILE),
+        ];
+        let downloaded = commit_staged_databases(&staged, &staging).unwrap();
+        assert_eq!(downloaded, vec![GEOIP_FILE, ASN_FILE]);
+        assert_eq!(
+            fs::read_to_string(dest.join(GEOIP_FILE)).unwrap(),
+            "new-geoip"
+        );
+        assert_eq!(fs::read_to_string(dest.join(ASN_FILE)).unwrap(), "new-asn");
+        assert!(!staging.exists());
+        let leftovers: Vec<String> = fs::read_dir(&dest)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with(".geodata-staging"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn forced_geodata_reference_adds_front_rule_and_rejects_unknown_names() {
+        let yaml = "rules:\n  - DOMAIN-SUFFIX,example.com,DIRECT\n  - MATCH,DIRECT\n";
+        for (file, expected) in [
+            (GEOIP_FILE, "GEOIP,CN,DIRECT"),
+            (GEOSITE_FILE, "GEOSITE,cn,DIRECT"),
+            (ASN_FILE, "IP-ASN,13335,DIRECT"),
+        ] {
+            let forced = yaml_with_forced_geodata_reference(yaml, file).unwrap();
+            let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&forced).unwrap();
+            let rules = doc["rules"].as_sequence().unwrap();
+            assert_eq!(rules.first().and_then(|rule| rule.as_str()), Some(expected));
+            assert!(forced.contains("DOMAIN-SUFFIX,example.com,DIRECT"));
+            assert!(references_geodata(&forced));
+        }
+        assert!(yaml_with_forced_geodata_reference(yaml, "evil.dat").is_err());
     }
 
     #[test]

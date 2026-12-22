@@ -30,5 +30,6 @@
 ## 发布与签名
 
 - 应用更新与内核清单均使用 minisign 签名校验，私钥不会进入仓库。
+- 特权服务（`vanta-service`）仅从 root 锁定路径或匹配编译期固定 Apple Team ID 的签名产物安装；bundled Mihomo 使用构建期固定 SHA-256，拒绝用户可写来源。未签名 debug 构建需显式 `VANTA_ALLOW_UNSIGNED_SERVICE_SOURCE=1` 才允许本地开启特权模式。
 - 发布产物附带 `SHA256SUMS`，可自行校验下载完整性。
 - 内置的 Google Drive OAuth 客户端（`VANTA_GDRIVE_CLIENT_ID` / `VANTA_GDRIVE_CLIENT_SECRET`，经 GitHub Actions Secrets 注入）按 OAuth 已安装应用规范视为可公开的客户端凭据，会随安装包分发；若被滥用，创建新的 OAuth 客户端并更新仓库 Secrets 后重新发布即可轮换。

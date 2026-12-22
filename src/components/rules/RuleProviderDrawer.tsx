@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import { Info, Loader2, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Badge, Button, Icon, Num, RightDrawer } from "@/components/ui";
@@ -27,25 +28,38 @@ export function RuleProviderDrawer({
 }) {
   const { t } = useTranslation();
   const pushToast = useAppStore((s) => s.pushToast);
-  const { pending: updating, run } = useAsyncAction();
+  const { pending, run } = useAsyncAction();
+  const [updatingName, setUpdatingName] = useState<string | null>(null);
+  const nameRef = useRef(name);
+  nameRef.current = name;
   if (!name) return null;
+  // The async action is global to the drawer instance; only present it as
+  // "updating" for the provider it actually belongs to.
+  const updating = pending && updatingName === name;
   const payload = provider?.payload;
   const isInline =
     provider?.vehicleType.toLowerCase() === "inline" || provider?.type.toLowerCase() === "inline";
 
   const handleUpdate = () => {
-    if (!provider || isInline) return;
+    if (!provider || isInline || pending) return;
+    const targetName = provider.name;
+    setUpdatingName(targetName);
     void run(async () => {
       try {
-        await updateMihomoRuleProvider(provider.name);
+        await updateMihomoRuleProvider(targetName);
+        if (nameRef.current !== targetName) return;
         pushToast({
           title: t("rules.providerDrawer.updated"),
-          description: provider.name,
+          description: targetName,
           variant: "success",
         });
         await onUpdated?.();
       } catch (err) {
-        showErrorToast(pushToast, t("rules.providerDrawer.updateFailed"), err);
+        if (nameRef.current === targetName) {
+          showErrorToast(pushToast, t("rules.providerDrawer.updateFailed"), err);
+        }
+      } finally {
+        setUpdatingName((current) => (current === targetName ? null : current));
       }
     });
   };
@@ -61,7 +75,7 @@ export function RuleProviderDrawer({
       className="max-w-[480px]"
       footer={
         provider ? (
-          <Button variant="secondary" disabled={isInline || updating} onClick={handleUpdate}>
+          <Button variant="secondary" disabled={isInline || pending} onClick={handleUpdate}>
             {updating ? (
               <Icon icon={Loader2} className="animate-spin" />
             ) : (

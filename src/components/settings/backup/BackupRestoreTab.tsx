@@ -257,7 +257,11 @@ export function BackupRestoreTab({
               </div>
               {appliedCount > 0 ? (
                 <div className="flex justify-end pt-1">
-                  <Button variant="primary" onClick={() => setConfirmRestoreOpen(true)}>
+                  <Button
+                    variant="primary"
+                    disabled={previewLoading || !preview}
+                    onClick={() => setConfirmRestoreOpen(true)}
+                  >
                     {t("settings.backup.restore.confirm")}
                   </Button>
                 </div>

@@ -8,12 +8,23 @@ export const CLASH_YAML_SECTION_RE =
 
 const BASE64_RE = /^[A-Za-z0-9+/=_-]+$/;
 
+/**
+ * Frontend pre-decode ceiling. Anything larger is rejected before whitespace
+ * stripping or `atob`, so a pasted/decoded payload cannot freeze the UI thread.
+ */
+export const MAX_FRONTEND_IMPORT_CHARS = 1024 * 1024;
+
+export function exceedsFrontendImportLimit(text: string): boolean {
+  return text.length > MAX_FRONTEND_IMPORT_CHARS;
+}
+
 export interface NodeListSummary {
   nodeCount: number;
   protocolCounts: Record<string, number>;
 }
 
 export function decodeBase64Lines(text: string): string[] {
+  if (exceedsFrontendImportLimit(text)) return [];
   const compact = text.replace(/\s+/g, "");
   if (compact.length < 8 || !BASE64_RE.test(compact)) return [];
   try {
@@ -43,6 +54,7 @@ export function summarizeNodeLines(lines: string[]): NodeListSummary | null {
 
 /** Detect a Base64-encoded node list synchronously (used to intercept paste). */
 export function looksLikeBase64NodeList(text: string): boolean {
+  if (exceedsFrontendImportLimit(text)) return false;
   if (text.replace(/\s+/g, "").length < 16) return false;
   return summarizeNodeLines(decodeBase64Lines(text)) !== null;
 }
