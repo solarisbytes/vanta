@@ -1,20 +1,49 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { getNodeHealthReport, getNodeHealthSamples } = vi.hoisted(() => ({
+const { getNodeHealthReport, getNodeHealthSamples, runEgressDiagnostics } = vi.hoisted(() => ({
   getNodeHealthReport: vi.fn(),
   getNodeHealthSamples: vi.fn(),
+  runEgressDiagnostics: vi.fn(),
 }));
 
 vi.mock("@/services/tauri", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/tauri")>();
-  return { ...actual, getNodeHealthReport, getNodeHealthSamples };
+  return { ...actual, getNodeHealthReport, getNodeHealthSamples, runEgressDiagnostics };
 });
 
-import type { NodeHealthReport, NodeHealthSeries } from "@/types/vanta";
+import type {
+  DiagnosticEgressIpStage,
+  NodeHealthNode,
+  NodeHealthReport,
+  NodeHealthSeries,
+} from "@/types/vanta";
 import { NodeHealthDrawer } from "./NodeHealthDrawer";
 
 const NOW = Date.now();
+
+function healthNode(node: string, overrides: Partial<NodeHealthNode> = {}): NodeHealthNode {
+  return {
+    node,
+    sampleCount: 20,
+    successRate: 1,
+    lastDelayMs: 80,
+    p95DelayMs: 80,
+    jitterMs: 5,
+    lastOkAt: NOW - 5_000,
+    consecutiveFailures: 0,
+    groups: [{ group: "Proxy", sampleCount: 20, successRate: 1 }],
+    ...overrides,
+  };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 const report: NodeHealthReport = {
   generatedAt: NOW,
@@ -68,6 +97,7 @@ function renderDrawer(initialNode?: string | null) {
 beforeEach(() => {
   getNodeHealthReport.mockReset();
   getNodeHealthSamples.mockReset();
+  runEgressDiagnostics.mockReset();
   getNodeHealthReport.mockResolvedValue(report);
   getNodeHealthSamples.mockResolvedValue(series);
 });
@@ -963,5 +993,507 @@ describe("NodeHealthDrawer detail & node switching", () => {
     fireEvent.click(compareUseButton);
     await waitFor(() => expect(onSelectNode).toHaveBeenCalledTimes(2));
     expect(onSelectNode).toHaveBeenLastCalledWith("PROXY", "US-01");
+  });
+});
+
+const datacenterEgress: DiagnosticEgressIpStage = {
+  ip: "203.0.113.10",
+  asn: 16509,
+  asnOrg: "AMAZON-02 - Amazon.com, Inc.",
+  asnDbAvailable: true,
+  endpoint: "https://api.ipify.org",
+  error: null,
+};
+
+describe("NodeHealthDrawer local risk mitigation", () => {
+  it("does not auto-run egress lookup and renders exit risk after explicit click", async () => {
+    runEgressDiagnostics.mockResolvedValue(datacenterEgress);
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    const rows = await screen.findAllByRole("button", { name: /的健康历史/ });
+    expect(within(rows[0]).getByText("风险：高风险")).toBeTruthy();
+    expect(screen.getByText(/隐私说明/)).toBeTruthy();
+    expect(runEgressDiagnostics).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+    await waitFor(() => expect(runEgressDiagnostics).toHaveBeenCalledTimes(1));
+
+    expect(await screen.findByText("203.0.113.10")).toBeTruthy();
+    expect(screen.getByText("AS16509 · AMAZON-02 - Amazon.com, Inc.")).toBeTruthy();
+    expect(screen.getByText("出口 IP 属于数据中心/云服务商：AWS")).toBeTruthy();
+    expect(screen.getAllByText("中风险").length).toBeGreaterThan(0);
+    expect(screen.getByText("当前出口为数据中心 IP，建议切换到更健康的节点")).toBeTruthy();
+  });
+
+  it("shows a localized error when the egress lookup rejects", async () => {
+    runEgressDiagnostics.mockRejectedValueOnce(new Error("egress blocked"));
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("检查出口 IP 失败");
+    expect(alert.textContent).toContain("egress blocked");
+  });
+
+  it("shows unavailable text when the egress lookup returns null without an error alert", async () => {
+    runEgressDiagnostics.mockResolvedValueOnce(null);
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+
+    expect(await screen.findByText(/无法获取出口诊断结果/)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows the missing ASN database hint and unknown severity", async () => {
+    runEgressDiagnostics.mockResolvedValueOnce({
+      ip: "198.51.100.1",
+      asn: null,
+      asnOrg: null,
+      asnDbAvailable: false,
+      endpoint: "https://api.ipify.org",
+      error: null,
+    });
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+
+    expect(await screen.findByText("198.51.100.1")).toBeTruthy();
+    expect(screen.getByText("缺少本地 ASN 数据库，无法解析 ASN")).toBeTruthy();
+    expect(screen.getByText("未知")).toBeTruthy();
+    expect(screen.getByText("ASN 信息不可用")).toBeTruthy();
+  });
+
+  it("shows node risk reasons and switches to a suggested healthy candidate in detail view", async () => {
+    const onSelectNode = vi.fn().mockResolvedValue(undefined);
+    const switchableGroupForNode = vi.fn(() => "AUTO");
+    const activeNodeInGroup = vi.fn(() => "HK-01");
+    render(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        initialNode="HK-01"
+        coreRunning
+        switchableGroupForNode={switchableGroupForNode}
+        activeNodeInGroup={activeNodeInGroup}
+        onSelectNode={onSelectNode}
+      />
+    );
+
+    expect(await screen.findByText("本地风险提示")).toBeTruthy();
+    expect(screen.getByText("连续失败 3 次")).toBeTruthy();
+    expect(screen.getByText("成功率偏低（50%）")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /选用 HK-01/ })).toBeNull();
+
+    const useButton = await screen.findByRole("button", { name: "在 AUTO 中选用 US-01" });
+    fireEvent.click(useButton);
+    await waitFor(() => expect(onSelectNode).toHaveBeenCalledWith("AUTO", "US-01"));
+  });
+
+  it("invalidates the exit IP snapshot after switching to a suggested healthy node", async () => {
+    const onSelectNode = vi.fn().mockResolvedValue(undefined);
+    runEgressDiagnostics.mockResolvedValueOnce(datacenterEgress);
+    render(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        coreRunning
+        switchableGroupForNode={() => "AUTO"}
+        activeNodeInGroup={() => "HK-01"}
+        onSelectNode={onSelectNode}
+      />
+    );
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+
+    expect(await screen.findByText("203.0.113.10")).toBeTruthy();
+    expect(screen.getByText("出口 IP 属于数据中心/云服务商：AWS")).toBeTruthy();
+    expect(screen.getByText("当前出口为数据中心 IP，建议切换到更健康的节点")).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole("button", { name: "在 AUTO 中选用 US-01" }));
+    await waitFor(() => expect(onSelectNode).toHaveBeenCalledWith("AUTO", "US-01"));
+
+    await waitFor(() => expect(screen.queryByText("203.0.113.10")).toBeNull());
+    expect(screen.queryByText("出口 IP 属于数据中心/云服务商：AWS")).toBeNull();
+    expect(screen.queryByText("当前出口为数据中心 IP，建议切换到更健康的节点")).toBeNull();
+    expect(runEgressDiagnostics).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the exit IP snapshot when switching to a suggested candidate rejects", async () => {
+    const onSelectNode = vi.fn().mockRejectedValueOnce(new Error("switch failed"));
+    runEgressDiagnostics.mockResolvedValueOnce(datacenterEgress);
+    render(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        coreRunning
+        switchableGroupForNode={() => "AUTO"}
+        activeNodeInGroup={() => "HK-01"}
+        onSelectNode={onSelectNode}
+      />
+    );
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+
+    expect(await screen.findByText("203.0.113.10")).toBeTruthy();
+    expect(screen.getByText("出口 IP 属于数据中心/云服务商：AWS")).toBeTruthy();
+    expect(screen.getByText("当前出口为数据中心 IP，建议切换到更健康的节点")).toBeTruthy();
+
+    const useButton = await screen.findByRole("button", { name: "在 AUTO 中选用 US-01" });
+    fireEvent.click(useButton);
+    await waitFor(() => expect(onSelectNode).toHaveBeenCalledWith("AUTO", "US-01"));
+    await waitFor(() => expect((useButton as HTMLButtonElement).disabled).toBe(false));
+
+    expect(screen.getByText("203.0.113.10")).toBeTruthy();
+    expect(screen.getByText("出口 IP 属于数据中心/云服务商：AWS")).toBeTruthy();
+    expect(screen.getByText("当前出口为数据中心 IP，建议切换到更健康的节点")).toBeTruthy();
+    expect(runEgressDiagnostics).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows empty guidance without switch buttons when groups are not switchable or core is stopped", async () => {
+    const switchableGroupForNode = vi.fn(() => null);
+    const { rerender } = render(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        coreRunning
+        switchableGroupForNode={switchableGroupForNode}
+        onSelectNode={vi.fn()}
+      />
+    );
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    expect(screen.getByText("检测到 1 个存在本地风险的节点")).toBeTruthy();
+    expect(screen.getByText(/没有可一键切换的健康候选节点/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /选用/ })).toBeNull();
+
+    rerender(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        coreRunning={false}
+        switchableGroupForNode={() => "AUTO"}
+        onSelectNode={vi.fn()}
+      />
+    );
+
+    expect(
+      (screen.getByRole("button", { name: "检查出口 IP 与 ASN" }) as HTMLButtonElement).disabled
+    ).toBe(true);
+    expect(screen.getByText("核心未运行，启动核心后才能检查出口 IP")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /选用/ })).toBeNull();
+  });
+
+  it("does not render a risk warning for a healthy node in detail view", async () => {
+    render(<NodeHealthDrawer open onClose={vi.fn()} initialNode="US-01" />);
+
+    await screen.findByText("延迟时间线");
+    expect(screen.queryByText("本地风险提示")).toBeNull();
+    expect(screen.queryByText("建议切换到以下健康节点")).toBeNull();
+  });
+});
+
+describe("NodeHealthDrawer risk guidance states", () => {
+  it("does not claim no risk when the report fails to load", async () => {
+    getNodeHealthReport.mockRejectedValueOnce(new Error("health.db locked"));
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByText("未检测到明显的本地风险。")).toBeNull();
+  });
+
+  it("does not claim no risk when the service returns null and shows unavailable text", async () => {
+    getNodeHealthReport.mockResolvedValue(null);
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    expect(await screen.findByText("健康数据不可用，暂无法评估本地风险")).toBeTruthy();
+    expect(screen.queryByText("未检测到明显的本地风险。")).toBeNull();
+  });
+
+  it("shows unavailable guidance instead of empty candidate guidance when health data fails to load", async () => {
+    getNodeHealthReport.mockRejectedValueOnce(new Error("health.db locked"));
+    runEgressDiagnostics.mockResolvedValueOnce(datacenterEgress);
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+
+    expect(await screen.findByText("203.0.113.10")).toBeTruthy();
+    expect(screen.getByText("健康数据不可用，暂无法评估本地风险")).toBeTruthy();
+    expect(
+      screen.queryByText("没有可一键切换的健康候选节点（核心未运行、直连模式或分组不可切换）")
+    ).toBeNull();
+  });
+
+  it("does not claim no risk when every node has insufficient samples", async () => {
+    getNodeHealthReport.mockResolvedValue({
+      generatedAt: NOW,
+      windowHours: 24,
+      nodes: [
+        healthNode("NEW-01", {
+          sampleCount: 2,
+          groups: [{ group: "Proxy", sampleCount: 2, successRate: 1 }],
+        }),
+      ],
+    });
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    expect(await screen.findByText("节点样本不足，暂无法评估本地风险")).toBeTruthy();
+    expect(screen.queryByText("未检测到明显的本地风险。")).toBeNull();
+  });
+
+  it("claims no risk only after an all-healthy confident report loads", async () => {
+    getNodeHealthReport.mockResolvedValue({
+      generatedAt: NOW,
+      windowHours: 24,
+      nodes: [healthNode("US-01")],
+    });
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    expect(await screen.findByText("未检测到明显的本地风险。")).toBeTruthy();
+  });
+
+  it("shows insufficient-sample guidance in overview and no risk warning in detail", async () => {
+    getNodeHealthReport.mockResolvedValue({
+      generatedAt: NOW,
+      windowHours: 24,
+      nodes: [
+        healthNode("NEW-01", {
+          sampleCount: 2,
+          groups: [{ group: "Proxy", sampleCount: 2, successRate: 1 }],
+        }),
+      ],
+    });
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    expect(await screen.findByText("节点样本不足，暂无法评估本地风险")).toBeTruthy();
+    expect(screen.queryByText("未检测到明显的本地风险。")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看 NEW-01 的健康历史" }));
+    await screen.findByText("延迟时间线");
+    expect(screen.queryByText("本地风险提示")).toBeNull();
+    expect(screen.queryByText("建议切换到以下健康节点")).toBeNull();
+  });
+});
+
+describe("NodeHealthDrawer candidate eligibility", () => {
+  const fourHealthyWithRiskReport: NodeHealthReport = {
+    generatedAt: NOW,
+    windowHours: 24,
+    nodes: [
+      healthNode("RISKY-01", {
+        sampleCount: 10,
+        successRate: 0.5,
+        lastDelayMs: 0,
+        p95DelayMs: 320,
+        jitterMs: 42,
+        consecutiveFailures: 3,
+        groups: [{ group: "Proxy", sampleCount: 10, successRate: 0.5 }],
+      }),
+      healthNode("FAST-01", { p95DelayMs: 50, jitterMs: 2 }),
+      healthNode("MID-01", { p95DelayMs: 120, jitterMs: 12 }),
+      healthNode("SLOW-01", { p95DelayMs: 200, jitterMs: 20 }),
+      healthNode("FOURTH-01", { p95DelayMs: 400, jitterMs: 60 }),
+    ],
+  };
+
+  it("offers the fourth healthy candidate when top-ranked candidates are not switchable", async () => {
+    getNodeHealthReport.mockResolvedValue(fourHealthyWithRiskReport);
+    const switchableGroupForNode = vi.fn((nodeName: string) =>
+      ["FAST-01", "MID-01", "SLOW-01"].includes(nodeName) ? null : "Proxy"
+    );
+    render(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        coreRunning
+        switchableGroupForNode={switchableGroupForNode}
+        activeNodeInGroup={() => "RISKY-01"}
+        onSelectNode={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    expect(await screen.findByRole("button", { name: "在 Proxy 中选用 FOURTH-01" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "在 Proxy 中选用 FAST-01" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "在 Proxy 中选用 MID-01" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "在 Proxy 中选用 SLOW-01" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看 RISKY-01 的健康历史" }));
+    expect(await screen.findByRole("button", { name: "在 Proxy 中选用 FOURTH-01" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "在 Proxy 中选用 FAST-01" })).toBeNull();
+  });
+
+  it("excludes the healthy active node from switch candidates in overview and detail", async () => {
+    getNodeHealthReport.mockResolvedValue({
+      generatedAt: NOW,
+      windowHours: 24,
+      nodes: [
+        healthNode("HK-01", { successRate: 0.5, consecutiveFailures: 3 }),
+        healthNode("US-01"),
+        healthNode("JP-01", { p95DelayMs: 200, jitterMs: 20 }),
+      ],
+    });
+    const switchableGroupForNode = vi.fn(() => "Proxy");
+    const activeNodeInGroup = vi.fn(() => "US-01");
+    render(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        coreRunning
+        switchableGroupForNode={switchableGroupForNode}
+        activeNodeInGroup={activeNodeInGroup}
+        onSelectNode={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    expect(await screen.findByRole("button", { name: "在 Proxy 中选用 JP-01" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "在 Proxy 中选用 US-01" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看 HK-01 的健康历史" }));
+    expect(await screen.findByRole("button", { name: "在 Proxy 中选用 JP-01" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "在 Proxy 中选用 US-01" })).toBeNull();
+  });
+});
+
+describe("NodeHealthDrawer egress error and race handling", () => {
+  it("surfaces the backend egress error text alongside the unknown-risk state", async () => {
+    runEgressDiagnostics.mockResolvedValueOnce({
+      ip: null,
+      asn: null,
+      asnOrg: null,
+      asnDbAvailable: true,
+      endpoint: "https://api.ipify.org",
+      error: "timeout",
+    });
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("检查出口 IP 失败");
+    expect(alert.textContent).toContain("timeout");
+    expect(screen.getByText("未知")).toBeTruthy();
+    expect(screen.getByText("无法获取出口 IP")).toBeTruthy();
+  });
+
+  it("renders the asn-not-found exit reason when ASN is missing from an available database", async () => {
+    runEgressDiagnostics.mockResolvedValueOnce({
+      ip: "198.51.100.1",
+      asn: null,
+      asnOrg: null,
+      asnDbAvailable: true,
+      endpoint: "https://api.ipify.org",
+      error: null,
+    });
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+
+    expect(await screen.findByText("198.51.100.1")).toBeTruthy();
+    expect(screen.getAllByText("本地 ASN 数据库中未找到该出口 IP").length).toBeGreaterThanOrEqual(
+      2
+    );
+    expect(screen.getByText("未知")).toBeTruthy();
+  });
+
+  it("renders the residential-or-other exit reason for a non-datacenter ASN", async () => {
+    runEgressDiagnostics.mockResolvedValueOnce({
+      ip: "198.51.100.2",
+      asn: 7922,
+      asnOrg: "Comcast Cable Communications, LLC",
+      asnDbAvailable: true,
+      endpoint: "https://api.ipify.org",
+      error: null,
+    });
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+
+    expect(await screen.findByText("198.51.100.2")).toBeTruthy();
+    expect(screen.getByText("AS7922 · Comcast Cable Communications, LLC")).toBeTruthy();
+    expect(screen.getByText("出口 IP 未匹配到已知数据中心服务商")).toBeTruthy();
+    expect(screen.getAllByText("低风险").length).toBeGreaterThan(0);
+  });
+
+  it("renders high-p95 and high-jitter node risk reasons in detail view", async () => {
+    getNodeHealthReport.mockResolvedValue({
+      generatedAt: NOW,
+      windowHours: 24,
+      nodes: [healthNode("LAGGY-01", { p95DelayMs: 1200, jitterMs: 200 }), healthNode("US-01")],
+    });
+    render(<NodeHealthDrawer open onClose={vi.fn()} initialNode="LAGGY-01" />);
+
+    expect(await screen.findByText("本地风险提示")).toBeTruthy();
+    expect(screen.getByText("P95 延迟偏高（1200 ms）")).toBeTruthy();
+    expect(screen.getByText("延迟抖动偏高（200 ms）")).toBeTruthy();
+  });
+
+  it("ignores a stale egress response after close and reopen and allows a new lookup", async () => {
+    const first = deferred<DiagnosticEgressIpStage | null>();
+    const second = deferred<DiagnosticEgressIpStage | null>();
+    runEgressDiagnostics.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const { rerender } = render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+    await waitFor(() => expect(runEgressDiagnostics).toHaveBeenCalledTimes(1));
+
+    rerender(<NodeHealthDrawer open={false} onClose={vi.fn()} coreRunning />);
+    rerender(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+
+    await act(async () => {
+      first.resolve({ ...datacenterEgress, ip: "198.51.100.77" });
+      await first.promise;
+    });
+    expect(screen.queryByText("198.51.100.77")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "检查出口 IP 与 ASN" }));
+    await waitFor(() => expect(runEgressDiagnostics).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      second.resolve({ ...datacenterEgress, ip: "203.0.113.99" });
+      await second.promise;
+    });
+    expect(await screen.findByText("203.0.113.99")).toBeTruthy();
+    expect(screen.queryByText("198.51.100.77")).toBeNull();
+  });
+
+  it("renders only the latest result when duplicate egress lookups overlap", async () => {
+    const first = deferred<DiagnosticEgressIpStage | null>();
+    const second = deferred<DiagnosticEgressIpStage | null>();
+    runEgressDiagnostics.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    render(<NodeHealthDrawer open onClose={vi.fn()} coreRunning />);
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    const button = screen.getByRole("button", { name: "检查出口 IP 与 ASN" });
+    act(() => {
+      button.click();
+      button.click();
+    });
+    expect(runEgressDiagnostics).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      second.resolve({ ...datacenterEgress, ip: "203.0.113.20" });
+      await second.promise;
+    });
+    expect(await screen.findByText("203.0.113.20")).toBeTruthy();
+
+    await act(async () => {
+      first.resolve({ ...datacenterEgress, ip: "203.0.113.10" });
+      await first.promise;
+    });
+    expect(screen.queryByText("203.0.113.10")).toBeNull();
+    expect(screen.getByText("203.0.113.20")).toBeTruthy();
   });
 });

@@ -1297,6 +1297,57 @@
         "caption": "{{samples}} 个采样 · {{groups}} 个分组",
         "openAria": "查看 {{name}} 的健康历史"
       },
+      "risk": {
+        "title": "本地风控缓解",
+        "description": "基于本地健康采样与出口 IP/ASN 的本地启发式评估，不查询第三方信誉库，也不进行验证码检测。",
+        "privacyNote": "隐私说明：仅在点击按钮时通过本地混合端口访问固定回显端点获取出口 IP；ASN 仅从本地 ASN.mmdb 读取；不调用任何第三方信誉 API。",
+        "lookupButton": "检查出口 IP 与 ASN",
+        "lookupRequiresCore": "核心未运行，启动核心后才能检查出口 IP",
+        "lookupLoading": "正在检查出口 IP…",
+        "lookupUnavailable": "无法获取出口诊断结果（核心未运行或当前环境不支持）",
+        "lookupError": "检查出口 IP 失败：{{message}}",
+        "exitIpLabel": "出口 IP",
+        "asnLabel": "ASN",
+        "asnValue": "AS{{asn}} · {{org}}",
+        "asnMissingDb": "缺少本地 ASN 数据库，无法解析 ASN",
+        "asnNotFound": "本地 ASN 数据库中未找到该出口 IP",
+        "severity": {
+          "high": "高风险",
+          "medium": "中风险",
+          "low": "低风险",
+          "unknown": "未知"
+        },
+        "exitReasons": {
+          "exit-unavailable": "无法获取出口 IP",
+          "asn-unavailable": "ASN 信息不可用",
+          "asn-not-found": "本地 ASN 数据库中未找到该出口 IP",
+          "datacenter-asn": "出口 IP 属于数据中心/云服务商：{{provider}}",
+          "residential-or-other": "出口 IP 未匹配到已知数据中心服务商"
+        },
+        "nodeReasons": {
+          "consecutive-failures": "连续失败 {{count}} 次",
+          "low-success-rate": "成功率偏低（{{percent}}%）",
+          "high-p95": "P95 延迟偏高（{{ms}} ms）",
+          "high-jitter": "延迟抖动偏高（{{ms}} ms）"
+        },
+        "nodeBadge": "风险：{{severity}}",
+        "guidance": {
+          "title": "缓解建议",
+          "riskyCount": "检测到 {{count}} 个存在本地风险的节点",
+          "datacenterHint": "当前出口为数据中心 IP，建议切换到更健康的节点",
+          "candidatesTitle": "健康候选节点",
+          "empty": "没有可一键切换的健康候选节点（核心未运行、直连模式或分组不可切换）",
+          "scoreValue": "稳定评分 {{score}}",
+          "unavailable": "健康数据不可用，暂无法评估本地风险",
+          "insufficient": "节点样本不足，暂无法评估本地风险",
+          "noRisk": "未检测到明显的本地风险。"
+        },
+        "detail": {
+          "title": "本地风险提示",
+          "candidatesTitle": "建议切换到以下健康节点",
+          "empty": "没有可一键切换的健康候选节点"
+        }
+      },
       "modes": {
         "ariaLabel": "健康视图模式",
         "issues": "问题优先",

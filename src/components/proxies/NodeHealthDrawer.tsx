@@ -34,8 +34,17 @@ import {
   type NodeHealthOverviewMode,
   type RankedNodeHealth,
 } from "@/lib/nodeStability";
-import { getNodeHealthReport, getNodeHealthSamples } from "@/services/tauri";
+import {
+  assessExitRisk,
+  assessNodeRisk,
+  selectSwitchCandidates,
+  type ExitRiskReason,
+  type NodeRiskReason,
+  type RiskSeverity,
+} from "@/lib/riskMitigation";
+import { getNodeHealthReport, getNodeHealthSamples, runEgressDiagnostics } from "@/services/tauri";
 import type {
+  DiagnosticEgressIpStage,
   NodeHealthNode,
   NodeHealthReport,
   NodeHealthSample,
@@ -54,6 +63,7 @@ const WINDOW_LABEL_KEY = {
 const MANUAL_GROUP = "manual";
 const ALL_GROUPS = "";
 const TOP_COMPARE_COUNT = 3;
+const RISK_CANDIDATE_LIMIT = 3;
 const TIMELINE_HEIGHT_CLASS = "h-16";
 const MIN_BAR_PERCENT = 4;
 const TIMELINE_MAX_COLUMNS = 120;
@@ -95,6 +105,21 @@ function barHeightPercent(bar: TimelineBar, maxDelayMs: number): string {
 
 function successRateLabel(rate: number): string {
   return formatPercent(rate * 100, 0);
+}
+
+function severityBadgeVariant(
+  severity: RiskSeverity
+): "danger" | "warning" | "success" | "neutral" {
+  switch (severity) {
+    case "high":
+      return "danger";
+    case "medium":
+      return "warning";
+    case "low":
+      return "success";
+    case "unknown":
+      return "neutral";
+  }
 }
 
 function timelineRateLabel(entry: NodeHealthNode | undefined, samples: NodeHealthSample[]): string {
@@ -154,6 +179,49 @@ function NodeSwitchButton({
     >
       {t("proxies.nodeHealth.actions.use")}
     </Button>
+  );
+}
+
+interface RiskCandidate {
+  candidate: RankedNodeHealth;
+  group: string;
+}
+
+function RiskCandidateList({
+  candidates,
+  activeNodeInGroup,
+  switchingNode,
+  onSelect,
+}: {
+  candidates: readonly RiskCandidate[];
+  activeNodeInGroup?: (groupName: string) => string | null;
+  switchingNode: string | null;
+  onSelect: (groupName: string, nodeName: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  return (
+    <ListGroup>
+      {candidates.map(({ candidate, group }) => (
+        <ListRow key={candidate.node.node} className="min-h-0 gap-2 py-2">
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-xs text-fg">{candidate.node.node}</div>
+            <div className="mt-0.5 flex items-center gap-2 text-caption text-fg-muted">
+              <Num>
+                {t("proxies.nodeHealth.risk.guidance.scoreValue", { score: candidate.score })}
+              </Num>
+              <Num>{successRateLabel(candidate.node.successRate)}</Num>
+            </div>
+          </div>
+          <NodeSwitchButton
+            nodeName={candidate.node.node}
+            groupName={group}
+            isCurrent={activeNodeInGroup?.(group) === candidate.node.node}
+            disabled={switchingNode !== null}
+            onSelect={(targetGroup, node) => void onSelect(targetGroup, node)}
+          />
+        </ListRow>
+      ))}
+    </ListGroup>
   );
 }
 
@@ -219,7 +287,12 @@ export function NodeHealthDrawer({
   const [series, setSeries] = useState<NodeHealthSeries | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [egress, setEgress] = useState<DiagnosticEgressIpStage | null>(null);
+  const [egressLoading, setEgressLoading] = useState(false);
+  const [egressError, setEgressError] = useState<string | null>(null);
+  const [egressUnavailable, setEgressUnavailable] = useState(false);
   const requestRef = useRef(0);
+  const egressRequestRef = useRef(0);
   const mountedRef = useRef(true);
   const prevOpenRef = useRef(false);
   const switchingRef = useRef(false);
@@ -240,6 +313,15 @@ export function NodeHealthDrawer({
       setOverviewMode("issues");
     }
   }, [open, initialNode]);
+
+  useEffect(() => {
+    if (open) return;
+    egressRequestRef.current += 1;
+    setEgress(null);
+    setEgressLoading(false);
+    setEgressError(null);
+    setEgressUnavailable(false);
+  }, [open]);
 
   const load = useCallback(async () => {
     const requestId = ++requestRef.current;
@@ -370,11 +452,146 @@ export function NodeHealthDrawer({
           setSwitchingNode(null);
         }
       }
+      egressRequestRef.current += 1;
+      if (mountedRef.current) {
+        setEgress(null);
+        setEgressError(null);
+        setEgressUnavailable(false);
+        setEgressLoading(false);
+      }
     },
     [coreRunning, onSelectNode]
   );
 
+  const handleEgressLookup = useCallback(async () => {
+    if (!coreRunning || egressLoading) return;
+    const requestId = ++egressRequestRef.current;
+    setEgressLoading(true);
+    setEgressError(null);
+    setEgressUnavailable(false);
+    try {
+      const result = await runEgressDiagnostics();
+      if (requestId !== egressRequestRef.current) return;
+      if (result === null) {
+        setEgress(null);
+        setEgressUnavailable(true);
+        return;
+      }
+      setEgress(result);
+    } catch (err) {
+      if (requestId !== egressRequestRef.current) return;
+      setEgress(null);
+      setEgressError(String(err));
+    } finally {
+      if (requestId === egressRequestRef.current) setEgressLoading(false);
+    }
+  }, [coreRunning, egressLoading]);
+
   const entry = selectedNode ? nodes.find((node) => node.node === selectedNode) : undefined;
+  const entryRisk = entry ? assessNodeRisk(entry) : null;
+  const exitAssessment = egress ? assessExitRisk(egress) : null;
+  const riskyNodes = useMemo(
+    () => nodes.filter((node) => assessNodeRisk(node).suggestSwitch),
+    [nodes]
+  );
+  const showRiskGuidance = riskyNodes.length > 0 || Boolean(exitAssessment?.isDatacenter);
+  const hasConfidentNode = useMemo(
+    () => nodes.some((node) => assessNodeRisk(node).severity !== "unknown"),
+    [nodes]
+  );
+  const isSwitchCandidateEligible = useCallback(
+    (entry: RankedNodeHealth): boolean => {
+      const group = resolveSwitchGroup(entry.node.node, preferredGroup);
+      if (group === null) return false;
+      return activeNodeInGroup?.(group) !== entry.node.node;
+    },
+    [resolveSwitchGroup, preferredGroup, activeNodeInGroup]
+  );
+  const buildRiskCandidates = useCallback(
+    (excludeNode: string | null): RiskCandidate[] => {
+      return selectSwitchCandidates(
+        excludeNode,
+        nodes,
+        RISK_CANDIDATE_LIMIT,
+        isSwitchCandidateEligible
+      ).flatMap((candidate) => {
+        const group = resolveSwitchGroup(candidate.node.node, preferredGroup);
+        return group === null ? [] : [{ candidate, group }];
+      });
+    },
+    [nodes, isSwitchCandidateEligible, resolveSwitchGroup, preferredGroup]
+  );
+  const riskCandidates = useMemo(
+    () => (showRiskGuidance ? buildRiskCandidates(null) : []),
+    [showRiskGuidance, buildRiskCandidates]
+  );
+  const showDetailRisk = entryRisk?.suggestSwitch === true;
+  const detailRiskCandidates = useMemo(
+    () => (showDetailRisk && selectedNode !== null ? buildRiskCandidates(selectedNode) : []),
+    [showDetailRisk, selectedNode, buildRiskCandidates]
+  );
+  const healthDataUnavailable = activeReport === null || error !== null;
+  const riskGuidanceMessageKey = useMemo(() => {
+    if (showRiskGuidance) return null;
+    if (healthDataUnavailable) return "proxies.nodeHealth.risk.guidance.unavailable";
+    if (!hasConfidentNode) return "proxies.nodeHealth.risk.guidance.insufficient";
+    return "proxies.nodeHealth.risk.guidance.noRisk";
+  }, [showRiskGuidance, healthDataUnavailable, hasConfidentNode]);
+  const emptyCandidatesMessageKey = healthDataUnavailable
+    ? "proxies.nodeHealth.risk.guidance.unavailable"
+    : "proxies.nodeHealth.risk.guidance.empty";
+
+  const nodeRiskReasonLabel = (reason: NodeRiskReason): string => {
+    switch (reason.code) {
+      case "consecutive-failures":
+        return t("proxies.nodeHealth.risk.nodeReasons.consecutive-failures", {
+          count: reason.params?.count ?? 0,
+        });
+      case "low-success-rate":
+        return t("proxies.nodeHealth.risk.nodeReasons.low-success-rate", {
+          percent: reason.params?.percent ?? 0,
+        });
+      case "high-p95":
+        return t("proxies.nodeHealth.risk.nodeReasons.high-p95", {
+          ms: reason.params?.ms ?? 0,
+        });
+      case "high-jitter":
+        return t("proxies.nodeHealth.risk.nodeReasons.high-jitter", {
+          ms: reason.params?.ms ?? 0,
+        });
+      default:
+        return "";
+    }
+  };
+
+  const exitRiskReasonLabel = (reason: ExitRiskReason): string => {
+    switch (reason.code) {
+      case "exit-unavailable":
+        return t("proxies.nodeHealth.risk.exitReasons.exit-unavailable");
+      case "asn-unavailable":
+        return t("proxies.nodeHealth.risk.exitReasons.asn-unavailable");
+      case "asn-not-found":
+        return t("proxies.nodeHealth.risk.exitReasons.asn-not-found");
+      case "datacenter-asn":
+        return t("proxies.nodeHealth.risk.exitReasons.datacenter-asn", {
+          provider: reason.params?.provider ?? "—",
+        });
+      case "residential-or-other":
+        return t("proxies.nodeHealth.risk.exitReasons.residential-or-other");
+    }
+  };
+
+  const exitAsnLabel = (value: DiagnosticEgressIpStage): string => {
+    if (value.asn !== null) {
+      const org = value.asnOrg?.trim() ?? "";
+      return org
+        ? t("proxies.nodeHealth.risk.asnValue", { asn: value.asn, org })
+        : `AS${value.asn}`;
+    }
+    return value.asnDbAvailable
+      ? t("proxies.nodeHealth.risk.asnNotFound")
+      : t("proxies.nodeHealth.risk.asnMissingDb");
+  };
   const samples = activeSeries?.samples ?? NO_SAMPLES;
   const failures = activeSeries?.failures ?? [];
   const groups = entry?.groups ?? [];
@@ -489,55 +706,175 @@ export function NodeHealthDrawer({
         {selectedNode === null ? (
           <>
             {overviewMode === "issues" && (
-              <DrawerSection
-                title={t("proxies.nodeHealth.overview.title")}
-                badge={<Badge variant="neutral">{nodes.length}</Badge>}
-              >
-                {nodes.length > 0 && (
-                  <ListGroup>
-                    {nodes.map((node) => (
-                      <ListRow
-                        key={node.node}
-                        as="button"
-                        interactive
-                        aria-label={t("proxies.nodeHealth.overview.openAria", { name: node.node })}
-                        onClick={() => setSelectedNode(node.node)}
+              <>
+                <DrawerSection
+                  title={t("proxies.nodeHealth.risk.title")}
+                  description={t("proxies.nodeHealth.risk.description")}
+                >
+                  <div className="space-y-3">
+                    <p className="text-caption text-fg-muted">
+                      {t("proxies.nodeHealth.risk.privacyNote")}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="xs"
+                        variant="secondary"
+                        disabled={egressLoading || !coreRunning}
+                        onClick={() => void handleEgressLookup()}
                       >
-                        <div className="min-w-0">
-                          <div className="truncate text-body text-fg">{node.node}</div>
-                          <div className="mt-0.5 truncate text-caption text-fg-muted">
-                            {t("proxies.nodeHealth.overview.caption", {
-                              samples: node.sampleCount,
-                              groups: node.groups.length,
+                        {egressLoading
+                          ? t("proxies.nodeHealth.risk.lookupLoading")
+                          : t("proxies.nodeHealth.risk.lookupButton")}
+                      </Button>
+                      {!coreRunning && (
+                        <span className="text-caption text-fg-muted">
+                          {t("proxies.nodeHealth.risk.lookupRequiresCore")}
+                        </span>
+                      )}
+                    </div>
+                    {egressError !== null && (
+                      <InlineAlert variant="error">
+                        {t("proxies.nodeHealth.risk.lookupError", { message: egressError })}
+                      </InlineAlert>
+                    )}
+                    {egressUnavailable && (
+                      <InlineAlert variant="warning">
+                        {t("proxies.nodeHealth.risk.lookupUnavailable")}
+                      </InlineAlert>
+                    )}
+                    {egress !== null && egress.error !== null && (
+                      <InlineAlert variant="error">
+                        {t("proxies.nodeHealth.risk.lookupError", { message: egress.error })}
+                      </InlineAlert>
+                    )}
+                    {egress !== null && exitAssessment !== null && (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-caption text-fg-muted">
+                            {t("proxies.nodeHealth.risk.exitIpLabel")}
+                          </span>
+                          <Num className="text-caption text-fg">{egress.ip ?? "—"}</Num>
+                          <Badge variant={severityBadgeVariant(exitAssessment.severity)}>
+                            {t(`proxies.nodeHealth.risk.severity.${exitAssessment.severity}`)}
+                          </Badge>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-caption text-fg-muted">
+                            {t("proxies.nodeHealth.risk.asnLabel")}
+                          </span>
+                          <span className="text-caption text-fg-secondary">
+                            {exitAsnLabel(egress)}
+                          </span>
+                        </div>
+                        <ul className="space-y-1 text-caption text-fg-secondary">
+                          {exitAssessment.reasons.map((reason, index) => (
+                            <li key={`${reason.code}-${index}`}>{exitRiskReasonLabel(reason)}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {riskGuidanceMessageKey !== null ? (
+                      <p className="text-caption text-fg-muted">{t(riskGuidanceMessageKey)}</p>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="text-caption font-medium text-fg">
+                          {t("proxies.nodeHealth.risk.guidance.title")}
+                        </div>
+                        {riskyNodes.length > 0 && (
+                          <p className="text-caption text-fg-muted">
+                            {t("proxies.nodeHealth.risk.guidance.riskyCount", {
+                              count: riskyNodes.length,
                             })}
-                          </div>
+                          </p>
+                        )}
+                        {exitAssessment?.isDatacenter && (
+                          <p className="text-caption text-fg-muted">
+                            {t("proxies.nodeHealth.risk.guidance.datacenterHint")}
+                          </p>
+                        )}
+                        <div className="text-caption font-medium text-fg">
+                          {t("proxies.nodeHealth.risk.guidance.candidatesTitle")}
                         </div>
-                        <div className="flex shrink-0 items-center gap-2">
-                          {node.consecutiveFailures > 0 && (
-                            <Badge variant="danger">
-                              {t("proxies.nodeHealth.failingBadge", {
-                                count: node.consecutiveFailures,
-                              })}
-                            </Badge>
-                          )}
-                          <LatencyValue
-                            delay={node.p95DelayMs}
-                            timeoutLabel={t("proxies.actions.timeout")}
-                            fallback="—"
-                            className="text-caption"
+                        {riskCandidates.length > 0 ? (
+                          <RiskCandidateList
+                            candidates={riskCandidates}
+                            activeNodeInGroup={activeNodeInGroup}
+                            switchingNode={switchingNode}
+                            onSelect={handleSelectNode}
                           />
-                          <Num className="text-caption text-fg-secondary">
-                            {successRateLabel(node.successRate)}
-                          </Num>
-                        </div>
-                      </ListRow>
-                    ))}
-                  </ListGroup>
-                )}
-                {nodes.length === 0 && error === null && (
-                  <EmptyState>{t("proxies.nodeHealth.empty")}</EmptyState>
-                )}
-              </DrawerSection>
+                        ) : (
+                          <p className="text-caption text-fg-muted">
+                            {t(emptyCandidatesMessageKey)}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </DrawerSection>
+                <DrawerSection
+                  title={t("proxies.nodeHealth.overview.title")}
+                  badge={<Badge variant="neutral">{nodes.length}</Badge>}
+                >
+                  {nodes.length > 0 && (
+                    <ListGroup>
+                      {nodes.map((node) => {
+                        const nodeRisk = assessNodeRisk(node);
+                        return (
+                          <ListRow
+                            key={node.node}
+                            as="button"
+                            interactive
+                            aria-label={t("proxies.nodeHealth.overview.openAria", {
+                              name: node.node,
+                            })}
+                            onClick={() => setSelectedNode(node.node)}
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-body text-fg">{node.node}</div>
+                              <div className="mt-0.5 truncate text-caption text-fg-muted">
+                                {t("proxies.nodeHealth.overview.caption", {
+                                  samples: node.sampleCount,
+                                  groups: node.groups.length,
+                                })}
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              {node.consecutiveFailures > 0 && (
+                                <Badge variant="danger">
+                                  {t("proxies.nodeHealth.failingBadge", {
+                                    count: node.consecutiveFailures,
+                                  })}
+                                </Badge>
+                              )}
+                              {nodeRisk.suggestSwitch && (
+                                <Badge variant={severityBadgeVariant(nodeRisk.severity)}>
+                                  {t("proxies.nodeHealth.risk.nodeBadge", {
+                                    severity: t(
+                                      `proxies.nodeHealth.risk.severity.${nodeRisk.severity}`
+                                    ),
+                                  })}
+                                </Badge>
+                              )}
+                              <LatencyValue
+                                delay={node.p95DelayMs}
+                                timeoutLabel={t("proxies.actions.timeout")}
+                                fallback="—"
+                                className="text-caption"
+                              />
+                              <Num className="text-caption text-fg-secondary">
+                                {successRateLabel(node.successRate)}
+                              </Num>
+                            </div>
+                          </ListRow>
+                        );
+                      })}
+                    </ListGroup>
+                  )}
+                  {nodes.length === 0 && error === null && (
+                    <EmptyState>{t("proxies.nodeHealth.empty")}</EmptyState>
+                  )}
+                </DrawerSection>
+              </>
             )}
 
             {overviewMode === "leaderboard" && (
@@ -1032,6 +1369,37 @@ export function NodeHealthDrawer({
                 </div>
               </div>
             </DrawerSection>
+
+            {showDetailRisk && entryRisk !== null && (
+              <DrawerSection title={t("proxies.nodeHealth.risk.detail.title")}>
+                <div className="space-y-3">
+                  <InlineAlert variant="warning">
+                    <ul className="space-y-1">
+                      {entryRisk.reasons.map((reason, index) => (
+                        <li key={`${reason.code}-${index}`}>{nodeRiskReasonLabel(reason)}</li>
+                      ))}
+                    </ul>
+                  </InlineAlert>
+                  <div className="space-y-2">
+                    <div className="text-caption font-medium text-fg">
+                      {t("proxies.nodeHealth.risk.detail.candidatesTitle")}
+                    </div>
+                    {detailRiskCandidates.length > 0 ? (
+                      <RiskCandidateList
+                        candidates={detailRiskCandidates}
+                        activeNodeInGroup={activeNodeInGroup}
+                        switchingNode={switchingNode}
+                        onSelect={handleSelectNode}
+                      />
+                    ) : (
+                      <p className="text-caption text-fg-muted">
+                        {t("proxies.nodeHealth.risk.detail.empty")}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </DrawerSection>
+            )}
 
             <DrawerSection title={t("proxies.nodeHealth.detail.timeline")}>
               {sampleCount > 0 && (

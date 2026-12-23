@@ -1297,6 +1297,57 @@
         "caption": "{{samples}} samples · {{groups}} groups",
         "openAria": "View health history for {{name}}"
       },
+      "risk": {
+        "title": "Local risk mitigation",
+        "description": "Local heuristic based on local health samples and exit IP/ASN. No third-party reputation lookup and no CAPTCHA detection.",
+        "privacyNote": "Privacy: exit IP is fetched from a fixed echo endpoint through the local mixed port only when you click the button; ASN is read only from the local ASN.mmdb; no third-party reputation API is called.",
+        "lookupButton": "Check exit IP & ASN",
+        "lookupRequiresCore": "Start the core before checking the exit IP",
+        "lookupLoading": "Checking exit IP…",
+        "lookupUnavailable": "Exit diagnostics are unavailable (core not running or environment unsupported)",
+        "lookupError": "Failed to check exit IP: {{message}}",
+        "exitIpLabel": "Exit IP",
+        "asnLabel": "ASN",
+        "asnValue": "AS{{asn}} · {{org}}",
+        "asnMissingDb": "Local ASN database is missing; ASN could not be resolved",
+        "asnNotFound": "Exit IP was not found in the local ASN database",
+        "severity": {
+          "high": "High risk",
+          "medium": "Medium risk",
+          "low": "Low risk",
+          "unknown": "Unknown"
+        },
+        "exitReasons": {
+          "exit-unavailable": "Could not determine the exit IP",
+          "asn-unavailable": "ASN information is unavailable",
+          "asn-not-found": "Exit IP was not found in the local ASN database",
+          "datacenter-asn": "Exit IP belongs to a datacenter/cloud provider: {{provider}}",
+          "residential-or-other": "Exit IP did not match a known datacenter provider"
+        },
+        "nodeReasons": {
+          "consecutive-failures": "{{count}} consecutive failures",
+          "low-success-rate": "Low success rate ({{percent}}%)",
+          "high-p95": "High P95 latency ({{ms}} ms)",
+          "high-jitter": "High jitter ({{ms}} ms)"
+        },
+        "nodeBadge": "Risk: {{severity}}",
+        "guidance": {
+          "title": "Mitigation guidance",
+          "riskyCount": "{{count}} nodes with local risk detected",
+          "datacenterHint": "Current exit is a datacenter IP; consider switching to a healthier node",
+          "candidatesTitle": "Healthy candidate nodes",
+          "empty": "No healthy candidate nodes can be switched to with one click (core stopped, direct mode, or group not switchable)",
+          "scoreValue": "Stability score {{score}}",
+          "unavailable": "Health data is unavailable; local risk cannot be assessed yet",
+          "insufficient": "Insufficient node samples; local risk cannot be assessed yet",
+          "noRisk": "No obvious local risk detected."
+        },
+        "detail": {
+          "title": "Local risk warning",
+          "candidatesTitle": "Suggested healthy nodes to switch to",
+          "empty": "No healthy candidate nodes can be switched to with one click"
+        }
+      },
       "modes": {
         "ariaLabel": "Health view mode",
         "issues": "Issues first",
