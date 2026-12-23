@@ -2,6 +2,15 @@
 
 Tauri 2 (2.12.x) + React 19 + TypeScript + Tailwind CSS v4 desktop client managing a bundled Mihomo (Clash.Meta) sidecar core with self-update. Architecture is cross-platform; macOS experience is the primary polish target.
 
+## Tool & Execution Efficiency
+
+- **Read and search in parallel**: identify all likely relevant files (source + tests + types/config) upfront and read them in one turn; combine related `grep`/`find` queries instead of searching sequentially.
+- **Targeted reads**: for files >300 lines, inspect structure or search first, then read only the needed line ranges (`offset`/`limit`).
+- **Edit and verify together**: batch independent edits in one turn (multiple `edits` per file, `codemode` for independent tool calls), then run the fastest relevant check (typecheck, lint, targeted test).
+- **No blind retries**: on failure, analyze the exact error output and fix the root cause before re-running — never repeat an identical failing call.
+- **Concise output**: skip conversational preambles, step-by-step narration before tool calls, and repetitive post-action summaries. State changed files and verification results.
+- These rules optimize turn count only; they never justify skipping the Verification Gate or test coverage.
+
 ## Architectural Invariants
 
 - **Immutable raw profiles**: `profiles/<id>.yaml` stays untouched by user overrides. `ConfigEngine` synthesizes `runtime.yaml` from `settings.json` + active profile + `overrides.json`, validates it with `mihomo -t`, and atomically swaps it before hot-reloading.
