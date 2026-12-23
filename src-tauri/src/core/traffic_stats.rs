@@ -15,7 +15,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 const DB_FILE: &str = "traffic.db";
+pub const TRAFFIC_RETENTION_DAYS: i64 = 365;
 const COLLECT_INTERVAL: Duration = Duration::from_secs(1);
+const PRUNE_INTERVAL: Duration = Duration::from_secs(60);
 /// While the window is hidden/minimized, poll only every Nth 1 s tick (the
 /// snapshot is still emitted at that cadence so the tray summary stays fresh).
 /// Cumulative counters still aggregate for long-lived connections, while
@@ -530,6 +532,34 @@ pub fn clear_traffic_stats(root: &Path) -> Result<(), String> {
         .map_err(|e| t!("core.trafficStats.clearDailyTrafficFailed", e = e))?;
     tx.execute("DELETE FROM traffic_quarter_hour_total", [])
         .map_err(|e| t!("core.trafficStats.clear15mTrafficFailed", e = e))?;
+    tx.commit()
+        .map_err(|e| t!("core.trafficStats.commitTrafficClearFailed", e = e))
+}
+
+fn prune_traffic_history(root: &Path, today: NaiveDate) -> Result<(), String> {
+    let cutoff_day = (today - ChronoDuration::days(TRAFFIC_RETENTION_DAYS))
+        .format("%Y-%m-%d")
+        .to_string();
+    let cutoff_quarter = format!("{cutoff_day}T00:00");
+    let mut conn = open_db(root)?;
+    let tx = conn
+        .transaction()
+        .map_err(|e| t!("core.trafficStats.beginTrafficClearFailed", e = e))?;
+    tx.execute(
+        "DELETE FROM traffic_daily_dimension WHERE day < ?1",
+        params![cutoff_day.as_str()],
+    )
+    .map_err(|e| t!("core.trafficStats.clearTrafficBreakdownFailed", e = e))?;
+    tx.execute(
+        "DELETE FROM traffic_daily_total WHERE day < ?1",
+        params![cutoff_day.as_str()],
+    )
+    .map_err(|e| t!("core.trafficStats.clearDailyTrafficFailed", e = e))?;
+    tx.execute(
+        "DELETE FROM traffic_quarter_hour_total WHERE quarter < ?1",
+        params![cutoff_quarter.as_str()],
+    )
+    .map_err(|e| t!("core.trafficStats.clear15mTrafficFailed", e = e))?;
     tx.commit()
         .map_err(|e| t!("core.trafficStats.commitTrafficClearFailed", e = e))
 }
@@ -1109,9 +1139,67 @@ fn hidden_tick_due(phase: &mut u32) -> bool {
     due
 }
 
+#[derive(Default)]
+struct DailyPruneState {
+    pruned_day: Option<String>,
+    last_error: Option<String>,
+}
+
+impl DailyPruneState {
+    fn should_attempt(&self, day: &str) -> bool {
+        self.pruned_day.as_deref() != Some(day)
+    }
+
+    fn record_success(&mut self, day: &str) {
+        self.pruned_day = Some(day.to_string());
+        self.last_error = None;
+    }
+
+    fn record_failure(&mut self, error: &str) -> bool {
+        if self.last_error.as_deref() == Some(error) {
+            return false;
+        }
+        self.last_error = Some(error.to_string());
+        true
+    }
+}
+
+fn spawn_traffic_pruner(core: Arc<CoreManager>) {
+    tauri::async_runtime::spawn(async move {
+        let mut ticker = tokio::time::interval(PRUNE_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut state = DailyPruneState::default();
+        loop {
+            ticker.tick().await;
+            let today = Local::now().date_naive();
+            let today_text = today.format("%Y-%m-%d").to_string();
+            if !state.should_attempt(&today_text) {
+                continue;
+            }
+            let root = core.paths.root.clone();
+            let result =
+                tokio::task::spawn_blocking(move || prune_traffic_history(&root, today)).await;
+            let error = match result {
+                Ok(Ok(())) => {
+                    state.record_success(&today_text);
+                    None
+                }
+                Ok(Err(error)) => Some(error),
+                Err(error) => Some(error.to_string()),
+            };
+            if let Some(error) = error {
+                if state.record_failure(&error) {
+                    eprintln!("[vanta] 清理过期流量统计失败: {error}");
+                }
+            }
+        }
+    });
+}
+
 /// The single consumer of Mihomo's connection list. It fans the live snapshot
 /// out to the UI while recording only deltas of cumulative counters locally.
 pub fn spawn_collector(app: AppHandle, core: Arc<CoreManager>) {
+    spawn_traffic_pruner(core.clone());
     tauri::async_runtime::spawn(async move {
         let client = match reqwest::Client::builder().timeout(SAMPLE_TIMEOUT).build() {
             Ok(client) => client,
@@ -1888,6 +1976,218 @@ mod tests {
         assert_eq!(apps[1].process_name, "AppB");
         assert_eq!(apps[1].connection_count, 1);
         assert!(apps[1].process_path.is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_traffic_history_deletes_only_rows_older_than_retention() {
+        let root = temp_root();
+        let today = Local::now().date_naive();
+        let cutoff = today - ChronoDuration::days(TRAFFIC_RETENTION_DAYS);
+        let expired = cutoff - ChronoDuration::days(1);
+        let expired_day = expired.format("%Y-%m-%d").to_string();
+        let cutoff_day = cutoff.format("%Y-%m-%d").to_string();
+        let today_day = today.format("%Y-%m-%d").to_string();
+
+        record_delta(
+            &root,
+            &expired_day,
+            &format!("{expired_day}T23:45"),
+            &TrafficDelta {
+                upload: 1,
+                download: 2,
+                dimensions: vec![DimensionDelta {
+                    dimension: "host",
+                    key: "expired.example".to_string(),
+                    upload: 1,
+                    download: 2,
+                }],
+            },
+        )
+        .unwrap();
+        record_delta(
+            &root,
+            &cutoff_day,
+            &format!("{cutoff_day}T00:00"),
+            &TrafficDelta {
+                upload: 10,
+                download: 20,
+                dimensions: vec![DimensionDelta {
+                    dimension: "host",
+                    key: "cutoff.example".to_string(),
+                    upload: 10,
+                    download: 20,
+                }],
+            },
+        )
+        .unwrap();
+        record_delta(
+            &root,
+            &today_day,
+            &format!("{today_day}T12:00"),
+            &TrafficDelta {
+                upload: 100,
+                download: 200,
+                dimensions: vec![DimensionDelta {
+                    dimension: "host",
+                    key: "today.example".to_string(),
+                    upload: 100,
+                    download: 200,
+                }],
+            },
+        )
+        .unwrap();
+
+        prune_traffic_history(&root, today).unwrap();
+
+        let conn = open_db(&root).unwrap();
+        let daily_days: Vec<String> = conn
+            .prepare("SELECT day FROM traffic_daily_total ORDER BY day")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(daily_days, vec![cutoff_day.clone(), today_day.clone()]);
+        let dimension_days: Vec<String> = conn
+            .prepare("SELECT DISTINCT day FROM traffic_daily_dimension ORDER BY day")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(dimension_days, vec![cutoff_day.clone(), today_day.clone()]);
+        let quarters: Vec<String> = conn
+            .prepare("SELECT quarter FROM traffic_quarter_hour_total ORDER BY quarter")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            quarters,
+            vec![format!("{cutoff_day}T00:00"), format!("{today_day}T12:00")]
+        );
+        let cutoff_stats = load_traffic_stats_for_end(&root, cutoff, 1).unwrap();
+        assert_eq!(cutoff_stats.total_upload, 10);
+        assert_eq!(cutoff_stats.total_download, 20);
+        assert_eq!(cutoff_stats.host[0].upload, 10);
+        assert_eq!(
+            load_traffic_quarters(&root, Some(&cutoff_day))
+                .unwrap()
+                .total_upload,
+            10
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_traffic_history_keeps_recent_data_loadable() {
+        let root = temp_root();
+        let today = Local::now().date_naive();
+        let cutoff = today - ChronoDuration::days(TRAFFIC_RETENTION_DAYS);
+        let expired = cutoff - ChronoDuration::days(1);
+        let expired_day = expired.format("%Y-%m-%d").to_string();
+        let today_day = today.format("%Y-%m-%d").to_string();
+
+        record_delta(
+            &root,
+            &expired_day,
+            &format!("{expired_day}T10:00"),
+            &TrafficDelta {
+                upload: 9_999,
+                download: 9_999,
+                dimensions: vec![DimensionDelta {
+                    dimension: "host",
+                    key: "expired.example".to_string(),
+                    upload: 9_999,
+                    download: 9_999,
+                }],
+            },
+        )
+        .unwrap();
+        record_delta(
+            &root,
+            &today_day,
+            &format!("{today_day}T10:00"),
+            &TrafficDelta {
+                upload: 123,
+                download: 456,
+                dimensions: vec![DimensionDelta {
+                    dimension: "egress",
+                    key: "NodeA".to_string(),
+                    upload: 123,
+                    download: 456,
+                }],
+            },
+        )
+        .unwrap();
+
+        prune_traffic_history(&root, today).unwrap();
+        prune_traffic_history(&root, today).unwrap();
+
+        let stats = load_traffic_stats(&root, 7).unwrap();
+        assert_eq!(stats.total_upload, 123);
+        assert_eq!(stats.total_download, 456);
+        assert_eq!(
+            stats
+                .days
+                .iter()
+                .find(|day| day.day == today_day)
+                .map(|day| (day.upload, day.download)),
+            Some((123, 456))
+        );
+        assert_eq!(stats.egress.len(), 1);
+        assert_eq!(stats.egress[0].key, "NodeA");
+        assert!(stats.host.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn daily_prune_state_attempts_until_success_and_dedups_errors() {
+        let mut state = DailyPruneState::default();
+        assert!(state.should_attempt("2026-12-15"));
+        assert!(state.record_failure("locked"));
+        assert!(!state.record_failure("locked"));
+        assert!(state.should_attempt("2026-12-15"));
+        assert!(state.record_failure("disk full"));
+        assert!(!state.record_failure("disk full"));
+        state.record_success("2026-12-15");
+        assert!(!state.should_attempt("2026-12-15"));
+        assert!(state.should_attempt("2026-12-16"));
+    }
+
+    #[test]
+    fn prune_traffic_history_fails_without_panicking_and_succeeds_after_repair() {
+        let root = temp_root();
+        let db_path = root.join(DB_FILE);
+        fs::create_dir_all(&db_path).unwrap();
+        let today = Local::now().date_naive();
+        assert!(prune_traffic_history(&root, today).is_err());
+        fs::remove_dir_all(&db_path).unwrap();
+        let cutoff = today - ChronoDuration::days(TRAFFIC_RETENTION_DAYS);
+        let expired = (cutoff - ChronoDuration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        record_delta(
+            &root,
+            &expired,
+            &format!("{expired}T10:00"),
+            &TrafficDelta {
+                upload: 5,
+                download: 6,
+                dimensions: Vec::new(),
+            },
+        )
+        .unwrap();
+        prune_traffic_history(&root, today).unwrap();
+        let conn = open_db(&root).unwrap();
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM traffic_daily_total", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(remaining, 0);
         let _ = fs::remove_dir_all(&root);
     }
 }

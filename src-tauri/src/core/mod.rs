@@ -24,6 +24,8 @@ pub mod node_health;
 pub mod node_parser;
 pub mod paths;
 pub mod policy;
+#[cfg(test)]
+mod privacy_tests;
 pub mod profile_store;
 pub mod rule_test;
 pub mod rule_verify;
