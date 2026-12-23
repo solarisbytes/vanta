@@ -1,6 +1,6 @@
 # 0013 — 远程规则包而非远程策略包
 
-- Status: Proposed
+- Status: Accepted
 - Supersedes: —
 
 ## Context
