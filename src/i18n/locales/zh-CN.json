@@ -1660,8 +1660,7 @@
       "error": "无法读取订阅规则：{{error}}",
       "retry": "重试",
       "empty": "当前订阅没有规则",
-      "noMatch": "没有匹配的订阅规则",
-      "takenOver": "已接管"
+      "noMatch": "没有匹配的订阅规则"
     },
     "targetSelect": {
       "ariaLabel": "目标策略",

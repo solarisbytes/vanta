@@ -481,6 +481,25 @@ pub fn remove_profile_yaml_backup(paths: &AppPaths, id: &str) {
     }
 }
 
+/// Raw `rules:` entries of a stored profile YAML, before composition or policy overrides.
+pub fn extract_raw_rules(raw_yaml: &str) -> Vec<String> {
+    let Ok(doc) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(raw_yaml) else {
+        return Vec::new();
+    };
+    doc.as_mapping()
+        .and_then(|map| map.get(serde_yaml_ng::Value::from("rules")))
+        .and_then(serde_yaml_ng::Value::as_sequence)
+        .map(|seq| {
+            seq.iter()
+                .filter_map(serde_yaml_ng::Value::as_str)
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn extract_yaml_names_and_rule_count(raw_yaml: &str) -> (Vec<String>, Vec<String>, usize) {
     let Ok(doc) = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(raw_yaml) else {
         return (Vec::new(), Vec::new(), 0);
@@ -1429,6 +1448,17 @@ pub fn update_profile_meta(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extract_raw_rules_reads_only_the_rules_sequence() {
+        let yaml = "rules:\n  - DOMAIN-SUFFIX,openai.com,Proxy\n  - \"MATCH,Proxy\"\n";
+        assert_eq!(
+            extract_raw_rules(yaml),
+            vec!["DOMAIN-SUFFIX,openai.com,Proxy", "MATCH,Proxy"]
+        );
+        assert!(extract_raw_rules("proxies: []\n").is_empty());
+        assert!(extract_raw_rules("not: [valid").is_empty());
+    }
 
     #[test]
     fn parses_full_userinfo_header() {

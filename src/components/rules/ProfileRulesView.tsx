@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   EmptyState,
+  InlineAlert,
   LIST_GRID_ROW_CLASS,
   ListHeaderRow,
   Num,
@@ -11,7 +12,7 @@ import {
   Select,
   VirtualList,
 } from "@/components/ui";
-import { describeGroupName, describeRuleLine, targetVariant } from "@/lib/ruleRuntime";
+import { describeRuleLine, targetVariant } from "@/lib/ruleRuntime";
 import type { PlannedRule, PolicyTopology } from "@/types/vanta";
 import { RuleToolbar } from "./RuleToolbar";
 import { cn } from "@/lib/cn";
@@ -149,11 +150,11 @@ export function ProfileRulesView({
       sourceFilteredRows.filter((rule) => {
         if (selectedType !== "ALL" && rule.type !== selectedType) return false;
         if (!normalizedQuery) return true;
-        return `${rule.line} ${describeGroupName(rule.target, topology)} ${rule.sourceProfileName ?? ""}`
+        return `${rule.line} ${rule.sourceProfileName ?? ""}`
           .toLowerCase()
           .includes(normalizedQuery);
       }),
-    [sourceFilteredRows, selectedType, normalizedQuery, topology]
+    [sourceFilteredRows, selectedType, normalizedQuery]
   );
 
   const hasActiveFilter =
@@ -173,75 +174,86 @@ export function ProfileRulesView({
   }
 
   function renderContent() {
-    if (error) {
-      return (
-        <EmptyState
-          className="px-3"
-          action={
-            <Button size="sm" variant="secondary" onClick={onRetry}>
-              {t("rules.profile.retry")}
-            </Button>
-          }
-        >
-          {t("rules.profile.error", { error })}
-        </EmptyState>
-      );
-    }
-
-    if (loading && profileRules.length === 0) {
+    if (loading && profileRules.length === 0 && !error) {
       return <EmptyState className="px-3">{t("rules.profile.loadingRules")}</EmptyState>;
     }
 
+    if (profileRules.length === 0) {
+      if (error) {
+        return (
+          <EmptyState
+            className="px-3"
+            action={
+              <Button size="sm" variant="secondary" onClick={onRetry}>
+                {t("rules.profile.retry")}
+              </Button>
+            }
+          >
+            {t("rules.profile.error", { error })}
+          </EmptyState>
+        );
+      }
+      return <EmptyState className="px-3">{t("rules.profile.empty")}</EmptyState>;
+    }
+
+    const errorBanner = error ? (
+      <InlineAlert
+        variant="error"
+        action={
+          <Button size="xs" variant="secondary" onClick={onRetry}>
+            {t("rules.profile.retry")}
+          </Button>
+        }
+      >
+        {t("rules.profile.error", { error })}
+      </InlineAlert>
+    ) : null;
+
     if (visibleRows.length === 0) {
       return (
-        <EmptyState className="px-3">
-          {profileRules.length === 0 ? t("rules.profile.empty") : t("rules.profile.noMatch")}
-        </EmptyState>
+        <>
+          {errorBanner}
+          <EmptyState className="px-3">{t("rules.profile.noMatch")}</EmptyState>
+        </>
       );
     }
 
     return (
-      <VirtualList
-        items={visibleRows}
-        estimateSize={40}
-        overscan={12}
-        className="min-h-0 flex-1 overflow-y-auto"
-        rowClassName={cn(LIST_GRID_ROW_CLASS, GRID_COLS)}
-        renderItem={(rule) => (
-          <>
-            <Num className="text-center text-caption text-fg-muted">{rule.sourceIndex + 1}</Num>
-            <div className="flex min-w-0 items-center gap-2">
-              <Badge variant="neutral" mono className="max-w-40 shrink-0 truncate justify-start">
-                {rule.type}
-              </Badge>
-              <Num className="truncate font-medium text-fg">{rule.payload || "—"}</Num>
-              {hasMultipleSources && rule.sourceProfileName && (
-                <Badge variant="neutral" className="max-w-28 shrink-0 truncate">
-                  {rule.sourceProfileName}
+      <>
+        {errorBanner}
+        <VirtualList
+          items={visibleRows}
+          estimateSize={40}
+          overscan={12}
+          className="min-h-0 flex-1 overflow-y-auto"
+          rowClassName={cn(LIST_GRID_ROW_CLASS, GRID_COLS)}
+          renderItem={(rule) => (
+            <>
+              <Num className="text-center text-caption text-fg-muted">{rule.sourceIndex + 1}</Num>
+              <div className="flex min-w-0 items-center gap-2">
+                <Badge variant="neutral" mono className="max-w-40 shrink-0 truncate justify-start">
+                  {rule.type}
                 </Badge>
-              )}
-            </div>
-            <span className="flex min-w-0 items-center justify-end gap-1.5">
-              {rule.rewrittenFrom && (
+                <Num className="truncate font-medium text-fg">{rule.payload || "—"}</Num>
+                {hasMultipleSources && rule.sourceProfileName && (
+                  <Badge variant="neutral" className="max-w-28 shrink-0 truncate">
+                    {rule.sourceProfileName}
+                  </Badge>
+                )}
+              </div>
+              <span className="flex min-w-0 items-center justify-end gap-1.5">
                 <Badge
-                  variant="accent"
-                  title={describeGroupName(rule.rewrittenFrom, topology)}
-                  className="max-w-24 shrink-0 truncate"
+                  variant={targetVariant(rule.target)}
+                  title={rule.target}
+                  className="w-fit max-w-full shrink-0 truncate"
                 >
-                  {t("rules.profile.takenOver")}
+                  {rule.target || "—"}
                 </Badge>
-              )}
-              <Badge
-                variant={targetVariant(rule.target)}
-                title={rule.target}
-                className="w-fit max-w-full shrink-0 truncate"
-              >
-                {describeGroupName(rule.target, topology) || "—"}
-              </Badge>
-            </span>
-          </>
-        )}
-      />
+              </span>
+            </>
+          )}
+        />
+      </>
     );
   }
 

@@ -16,6 +16,7 @@ import { RuntimeRules } from "@/components/rules/RuntimeRules";
 import { ProfileRulesView } from "@/components/rules/ProfileRulesView";
 import { RemoteRulesSection } from "@/components/rules/RemoteRulesSection";
 import { useRulesData } from "@/components/rules/useRulesData";
+import { effectiveProfileRuleCount } from "@/lib/ruleRuntime";
 import { canonicalEqual } from "@/lib/policyDraft";
 import { validateDraftLocally } from "@/lib/policyModel";
 import { useAppStore } from "@/stores/useAppStore";
@@ -49,6 +50,9 @@ export function RulesPage() {
   const [tab, setTab] = useState<RuleTab>("mine");
 
   const { workspace, runtime, refreshWorkspace, refreshRuntime } = useRulesData();
+  const profileRulesError = workspace.error ?? workspace.data?.profileRulesError ?? null;
+  const expectedRulesError = workspace.error ?? workspace.data?.expectedRulesError ?? null;
+  const profileRuleCount = expectedRulesError ? null : effectiveProfileRuleCount(workspace.data);
   const enabledProfiles = useMemo(
     () =>
       composition.sources
@@ -105,8 +109,8 @@ export function RulesPage() {
             diagnostics={diagnostics}
             onDispatch={dispatchPolicyDraft}
             onOpenPolicy={(id) => openPolicy(id)}
-            profileRuleCount={workspace.data?.profileRules.length ?? null}
-            profileRuleError={Boolean(workspace.error)}
+            profileRuleCount={profileRuleCount}
+            profileRuleError={Boolean(expectedRulesError)}
             onOpenProfileRules={() => setTab("profile")}
           />
         );
@@ -115,7 +119,7 @@ export function RulesPage() {
           <ProfileRulesView
             profileRules={workspace.data?.profileRules ?? []}
             loading={workspace.loading}
-            error={workspace.error}
+            error={profileRulesError}
             topology={topology}
             onRetry={() => void refreshWorkspace()}
           />

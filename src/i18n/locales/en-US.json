@@ -1662,8 +1662,7 @@
       "error": "Could not read profile rules: {{error}}",
       "retry": "Retry",
       "empty": "No profile rules available",
-      "noMatch": "No matching profile rules",
-      "takenOver": "Taken over"
+      "noMatch": "No matching profile rules"
     },
     "targetSelect": {
       "ariaLabel": "Target policy",

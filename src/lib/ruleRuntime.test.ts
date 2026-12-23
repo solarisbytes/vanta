@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { Policy, PolicyTopology } from "@/types/vanta";
-import { describeGroupName, resolveGroupRefName, resolveTargetName } from "./ruleRuntime";
+import type { Policy, PolicyTopology, RuleWorkspace } from "@/types/vanta";
+import {
+  describeGroupName,
+  effectiveProfileRuleCount,
+  resolveGroupRefName,
+  resolveTargetName,
+} from "./ruleRuntime";
 
 const topology: PolicyTopology = {
   mainGroup: "PROXY",
@@ -66,5 +71,31 @@ describe("describeGroupName", () => {
   it("keeps plain names for non-renamed groups and prefixes renamed ones", () => {
     expect(describeGroupName("流媒体", topology)).toBe("流媒体");
     expect(describeGroupName("流媒体 @机场B", topology)).toBe("机场B · 流媒体");
+  });
+});
+
+describe("effectiveProfileRuleCount", () => {
+  const workspace: RuleWorkspace = {
+    profileId: "p1",
+    profileName: "机场A",
+    profileUpdatedAt: 0,
+    profileRules: [
+      { id: "profile:0", line: "DOMAIN,a.com,Proxy", source: "profile" },
+      { id: "profile:1", line: "DOMAIN,b.com,Proxy", source: "profile" },
+      { id: "profile:2", line: "MATCH,Proxy", source: "profile" },
+    ],
+    expectedRules: [
+      { id: "custom:0", line: "DOMAIN-SUFFIX,local,DIRECT", source: "custom" },
+      { id: "profile:0", line: "DOMAIN,a.com,Proxy", source: "profile" },
+    ],
+  };
+
+  it("counts compiled profile rules instead of raw NodesOnly entries", () => {
+    expect(effectiveProfileRuleCount(workspace)).toBe(1);
+  });
+
+  it("returns null when composition failed", () => {
+    expect(effectiveProfileRuleCount({ ...workspace, expectedRulesError: "boom" })).toBeNull();
+    expect(effectiveProfileRuleCount(null)).toBeNull();
   });
 });

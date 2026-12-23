@@ -257,8 +257,14 @@ pub struct RuleWorkspace {
     pub profile_updated_at: i64,
     /// Rules from the raw profile, kept separate from user overrides.
     pub profile_rules: Vec<PlannedRule>,
+    /// Non-empty when any enabled profile YAML could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_rules_error: Option<String>,
     /// Final top-level rule sequence after incorporating enabled custom rules.
     pub expected_rules: Vec<PlannedRule>,
+    /// Non-empty when composition failed, leaving `expected_rules` unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_rules_error: Option<String>,
 }
 
 /// Outcome of probing the data plane after a rule was applied.

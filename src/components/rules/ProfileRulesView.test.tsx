@@ -119,4 +119,51 @@ describe("ProfileRulesView profile filter", () => {
     expect(screen.getByText("openai.com")).toBeTruthy();
     expect(screen.getByText("claude.ai")).toBeTruthy();
   });
+
+  it("renders raw subscription targets without composed group names", () => {
+    const renamedTopology: PolicyTopology = {
+      ...sampleTopology,
+      sources: [
+        {
+          ...sampleTopology.sources[0],
+          groups: [{ original: "Proxy", resolved: "机场A · Proxy" }],
+        },
+      ],
+    };
+    render(
+      <ProfileRulesView
+        profileRules={[
+          {
+            id: "profile:0",
+            line: "DOMAIN-SUFFIX,openai.com,Proxy",
+            source: "profile",
+            sourceProfileId: "p1",
+            sourceProfileName: "机场A",
+          },
+        ]}
+        loading={false}
+        error={null}
+        topology={renamedTopology}
+        onRetry={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Proxy")).toBeTruthy();
+    expect(screen.queryByText("机场A · Proxy")).toBeNull();
+  });
+
+  it("keeps readable raw rules visible when another source read failed", () => {
+    render(
+      <ProfileRulesView
+        profileRules={sampleRules.slice(0, 1)}
+        loading={false}
+        error="机场B: 读取失败"
+        topology={sampleTopology}
+        onRetry={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("openai.com")).toBeTruthy();
+    expect(screen.getByText(/无法读取订阅规则/)).toBeTruthy();
+  });
 });

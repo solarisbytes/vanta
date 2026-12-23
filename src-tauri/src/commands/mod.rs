@@ -15,12 +15,15 @@ use crate::core::models::{
     CompositionSourceMode, CoreUpdateStatus, GeodataStatus, GroupTargetRef, ImportPreview,
     LanAddress, LeakCheckReport, LeakProtectionStatus, LocalGeodataImportResult,
     LocalizedDiagnostic, LogExport, LogRecord, NodeHealthReport, NodeHealthSeries, OverrideFileV2,
-    OverridesUpdatedEvent, PendingDeepLink, PolicyWorkspace, ProfileComposition, ProfileFetchMode,
-    ProfileMeta, Rule, RuleSource, RuleTestPair, RuleTestResult, RuleWorkspace, RuntimeStatus,
-    SettingsPatch, SystemHealth, TrafficQuarters, TrafficStats, UiState, UiStatePatch,
+    OverridesUpdatedEvent, PendingDeepLink, PlannedRule, PolicyWorkspace, ProfileComposition,
+    ProfileFetchMode, ProfileMeta, Rule, RuleSource, RuleTestPair, RuleTestResult, RuleWorkspace,
+    RuntimeStatus, SettingsPatch, SystemHealth, TrafficQuarters, TrafficStats, UiState,
+    UiStatePatch,
 };
+use crate::core::paths::AppPaths;
 use crate::core::policy;
 use crate::core::profile_store;
+use crate::core::sources::SourcesFile;
 use crate::core::traffic_stats;
 use crate::core::version::app_version;
 use crate::platform::{autostart, service};
@@ -1824,35 +1827,42 @@ pub async fn get_rule_workspace(core: State<'_, SharedCore>) -> Result<RuleWorks
     let settings = core.settings.lock().await.clone();
     let overrides = core.overrides.lock().await.clone();
     let profiles = profile_store::load_profiles(&core.paths);
+    let sources = core.sources.lock().await.clone();
+    let composed = compose_active_yaml(&core, &settings, &overrides);
+    Ok(assemble_rule_workspace(
+        &core.paths,
+        &profiles,
+        &settings,
+        &overrides,
+        &sources,
+        composed,
+    ))
+}
+
+fn assemble_rule_workspace(
+    paths: &AppPaths,
+    profiles: &[ProfileMeta],
+    settings: &AppSettings,
+    overrides: &OverrideFileV2,
+    sources: &SourcesFile,
+    composed: Result<Option<ComposeOutput>, String>,
+) -> RuleWorkspace {
+    let (profile_rules, profile_rules_error) =
+        raw_profile_rules(paths, profiles, &settings.composition.sources);
+    let (expected_rules, expected_rules_error) = match composed {
+        Ok(composed) => (
+            expected_rule_plan(paths, settings, overrides, sources, composed.as_ref()),
+            None,
+        ),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+
     let active_profiles: Vec<&ProfileMeta> = settings
         .composition
         .sources
         .iter()
         .filter_map(|source| profiles.iter().find(|p| p.id == source.profile_id))
         .collect();
-    let sources = core.sources.lock().await.clone();
-    let composed = compose_active_yaml(&core, &settings, &overrides)?;
-    let compiled = policy::compile(composed.as_ref().map(|output| &output.topology), &overrides);
-    let remote = compile_remote_for_composed(
-        composed.as_ref(),
-        &compiled,
-        &overrides,
-        &sources,
-        &core.paths,
-    );
-    let mut expected_rules =
-        build_rule_plan_from_compiled_with_remote(composed.as_ref(), &settings, &compiled, &remote);
-    crate::core::sources::compile::expand_rule_plan_remote_rules(
-        &core.paths,
-        &sources,
-        &mut expected_rules,
-    );
-    let profile_rules = expected_rules
-        .iter()
-        .filter(|rule| rule.source == RuleSource::Profile)
-        .cloned()
-        .collect();
-
     let primary = active_profiles.first().copied();
     let profile_updated_at = active_profiles
         .iter()
@@ -1860,13 +1870,70 @@ pub async fn get_rule_workspace(core: State<'_, SharedCore>) -> Result<RuleWorks
         .max()
         .unwrap_or(0);
 
-    Ok(RuleWorkspace {
+    RuleWorkspace {
         profile_id: primary.map(|profile| profile.id.clone()),
         profile_name: primary.map(|profile| profile.name.clone()),
         profile_updated_at,
         profile_rules,
+        profile_rules_error,
         expected_rules,
-    })
+        expected_rules_error,
+    }
+}
+
+fn expected_rule_plan(
+    paths: &AppPaths,
+    settings: &AppSettings,
+    overrides: &OverrideFileV2,
+    sources: &SourcesFile,
+    composed: Option<&ComposeOutput>,
+) -> Vec<PlannedRule> {
+    let compiled = policy::compile(composed.map(|output| &output.topology), overrides);
+    let remote = compile_remote_for_composed(composed, &compiled, overrides, sources, paths);
+    let mut expected_rules =
+        build_rule_plan_from_compiled_with_remote(composed, settings, &compiled, &remote);
+    crate::core::sources::compile::expand_rule_plan_remote_rules(
+        paths,
+        sources,
+        &mut expected_rules,
+    );
+    expected_rules
+}
+
+/// Raw `rules:` entries from each enabled profile, untouched by composition or policy overrides.
+fn raw_profile_rules(
+    paths: &AppPaths,
+    profiles: &[ProfileMeta],
+    sources: &[CompositionSource],
+) -> (Vec<PlannedRule>, Option<String>) {
+    let mut rules = Vec::new();
+    let mut errors = Vec::new();
+    for source in sources {
+        let label = profiles
+            .iter()
+            .find(|profile| profile.id == source.profile_id)
+            .map(|profile| profile.name.clone())
+            .unwrap_or_else(|| source.profile_id.clone());
+        let raw_yaml = match profile_store::read_profile_yaml(paths, &source.profile_id) {
+            Ok(raw_yaml) => raw_yaml,
+            Err(err) => {
+                errors.push(format!("{label}: {err}"));
+                continue;
+            }
+        };
+        for line in profile_store::extract_raw_rules(&raw_yaml) {
+            rules.push(PlannedRule {
+                id: format!("profile:{}", rules.len()),
+                line,
+                source: RuleSource::Profile,
+                source_profile_id: Some(source.profile_id.clone()),
+                source_profile_name: Some(label.clone()),
+                rewritten_from: None,
+            });
+        }
+    }
+    let error = (!errors.is_empty()).then(|| errors.join("; "));
+    (rules, error)
 }
 
 /// Authoritative v2 apply transaction:
@@ -2197,11 +2264,36 @@ pub async fn list_lan_addresses() -> Result<Vec<LanAddress>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{evaluate_rule_preflight, persist_proxy_mode, runtime_config_changed};
+    use super::{
+        assemble_rule_workspace, evaluate_rule_preflight, persist_proxy_mode, raw_profile_rules,
+        runtime_config_changed,
+    };
     use crate::core::composer::{compose_sources, ComposeOptions, SourceInput};
     use crate::core::models::{
-        AppSettings, CompositionSourceMode, OverrideFileV2, Rule, RuleSource, TargetRef,
+        AppSettings, CompositionSource, CompositionSourceMode, OverrideFileV2, ProfileFetchMode,
+        ProfileMeta, Rule, RuleSource, TargetRef,
     };
+    use crate::core::paths::AppPaths;
+    use crate::core::profile_store;
+    use std::collections::BTreeMap;
+
+    fn profile_meta(id: &str, name: &str) -> ProfileMeta {
+        ProfileMeta {
+            id: id.to_string(),
+            name: name.to_string(),
+            url: None,
+            headers: BTreeMap::new(),
+            fetch_mode: ProfileFetchMode::Auto,
+            profile_type: "local".to_string(),
+            updated_at: 0,
+            used_bytes: 0,
+            total_bytes: 0,
+            expire_at: None,
+            node_count: 0,
+            rule_count: 0,
+            has_previous_version: false,
+        }
+    }
 
     fn composed_from(raw: &str) -> crate::core::composer::ComposeOutput {
         compose_sources(
@@ -2215,6 +2307,185 @@ mod tests {
             &ComposeOptions::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn profile_rules_are_raw_and_keep_source_order() {
+        let root = std::env::temp_dir().join(format!(
+            "vanta-raw-profile-rules-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        profile_store::write_profile_yaml(
+            &paths,
+            "p1",
+            "rules:\n  - DOMAIN-SUFFIX,openai.com,Proxy\n  - MATCH,Proxy\n",
+        )
+        .unwrap();
+        profile_store::write_profile_yaml(&paths, "p2", "rules:\n  - IP-CIDR,1.1.1.0/24,DIRECT\n")
+            .unwrap();
+        let profiles = vec![profile_meta("p1", "机场A"), profile_meta("p2", "机场B")];
+        let sources = vec![
+            CompositionSource {
+                profile_id: "p1".to_string(),
+                mode: CompositionSourceMode::Full,
+                dialer_proxy: None,
+            },
+            CompositionSource {
+                profile_id: "p2".to_string(),
+                mode: CompositionSourceMode::Full,
+                dialer_proxy: None,
+            },
+        ];
+
+        let (rules, error) = raw_profile_rules(&paths, &profiles, &sources);
+        assert!(error.is_none());
+        let lines: Vec<&str> = rules.iter().map(|rule| rule.line.as_str()).collect();
+        assert_eq!(
+            lines,
+            vec![
+                "DOMAIN-SUFFIX,openai.com,Proxy",
+                "MATCH,Proxy",
+                "IP-CIDR,1.1.1.0/24,DIRECT",
+            ]
+        );
+        assert_eq!(rules[0].source, RuleSource::Profile);
+        assert_eq!(rules[0].source_profile_id.as_deref(), Some("p1"));
+        assert_eq!(rules[0].source_profile_name.as_deref(), Some("机场A"));
+        assert_eq!(rules[2].source_profile_name.as_deref(), Some("机场B"));
+        assert!(rules.iter().all(|rule| rule.rewritten_from.is_none()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn assembled_workspace_keeps_raw_rules_when_policy_rewrites_or_composition_fails() {
+        use crate::core::models::{
+            Egress, NodeRef, Policy, ProfileGroupRef, Scheduler, OVERRIDES_VERSION_V2,
+        };
+        use crate::core::sources::SourcesFile;
+
+        const RAW: &str = r#"
+proxies:
+  - { name: "HK 01", type: ss, server: 1.1.1.1, port: 443 }
+proxy-groups:
+  - name: "节点选择"
+    type: select
+    proxies: ["HK 01", "DIRECT"]
+  - name: "流媒体"
+    type: select
+    proxies: ["HK 01", "节点选择"]
+rules:
+  - DOMAIN-SUFFIX,netflix.com,流媒体
+  - MATCH,节点选择
+"#;
+        let root = std::env::temp_dir().join(format!(
+            "vanta-rule-workspace-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        profile_store::write_profile_yaml(&paths, "p1", RAW).unwrap();
+        let profiles = vec![profile_meta("p1", "机场A")];
+        let mut settings = AppSettings::default();
+        settings.composition.sources = vec![CompositionSource {
+            profile_id: "p1".to_string(),
+            mode: CompositionSourceMode::Full,
+            dialer_proxy: None,
+        }];
+        let overrides = OverrideFileV2 {
+            version: OVERRIDES_VERSION_V2,
+            policies: vec![Policy {
+                id: "pol-media001".into(),
+                name: "流媒体精选".into(),
+                enabled: true,
+                egress: Egress::Manual {
+                    nodes: vec![NodeRef::Node {
+                        name: "HK 01".into(),
+                    }],
+                },
+                scheduler: Scheduler::Select,
+                merged_groups: vec![ProfileGroupRef::ProfileGroup {
+                    profile_id: "p1".into(),
+                    group: "流媒体".into(),
+                }],
+                matched_rules: vec![],
+                placements: vec![],
+            }],
+            rules: vec![],
+        };
+        let composed = compose_sources(
+            &[SourceInput {
+                profile_id: "p1",
+                label: "机场A",
+                mode: CompositionSourceMode::Full,
+                raw_yaml: RAW,
+                dialer_proxy: None,
+            }],
+            &ComposeOptions::default(),
+        );
+
+        let workspace = assemble_rule_workspace(
+            &paths,
+            &profiles,
+            &settings,
+            &overrides,
+            &SourcesFile::default(),
+            composed.map(Some),
+        );
+        let raw_lines: Vec<&str> = workspace
+            .profile_rules
+            .iter()
+            .map(|rule| rule.line.as_str())
+            .collect();
+        assert_eq!(
+            raw_lines,
+            vec!["DOMAIN-SUFFIX,netflix.com,流媒体", "MATCH,节点选择"]
+        );
+        assert!(workspace.profile_rules_error.is_none());
+        assert!(workspace.expected_rules.iter().any(|rule| {
+            rule.line == "DOMAIN-SUFFIX,netflix.com,流媒体精选"
+                && rule.rewritten_from.as_deref() == Some("流媒体")
+        }));
+        assert!(workspace.expected_rules_error.is_none());
+
+        let failed = assemble_rule_workspace(
+            &paths,
+            &profiles,
+            &settings,
+            &overrides,
+            &SourcesFile::default(),
+            Err("compose failed".to_string()),
+        );
+        assert_eq!(failed.profile_rules.len(), 2);
+        assert!(failed.profile_rules_error.is_none());
+        assert!(failed.expected_rules.is_empty());
+        assert_eq!(
+            failed.expected_rules_error.as_deref(),
+            Some("compose failed")
+        );
+
+        let mut partial_settings = settings.clone();
+        partial_settings
+            .composition
+            .sources
+            .push(CompositionSource {
+                profile_id: "missing".to_string(),
+                mode: CompositionSourceMode::Full,
+                dialer_proxy: None,
+            });
+        let partial = assemble_rule_workspace(
+            &paths,
+            &profiles,
+            &partial_settings,
+            &overrides,
+            &SourcesFile::default(),
+            Ok(None),
+        );
+        assert_eq!(partial.profile_rules.len(), 2);
+        assert!(partial
+            .profile_rules_error
+            .as_deref()
+            .is_some_and(|error| error.contains("missing")));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

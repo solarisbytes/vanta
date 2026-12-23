@@ -9,6 +9,7 @@ import type {
   PolicyTopology,
   RuleItem,
   RuleSource,
+  RuleWorkspace,
   ProfileGroupRef,
   TargetRef,
 } from "@/types/vanta";
@@ -124,6 +125,14 @@ export function resolveCompiledTargetName(
   policies: readonly Policy[] = []
 ): string {
   return resolvePolicyCompiledTargetName(target, topology, policies);
+}
+
+/** Profile rule count in the compiled plan, excluding NodesOnly-only raw rules. */
+export function effectiveProfileRuleCount(
+  workspace: RuleWorkspace | null | undefined
+): number | null {
+  if (!workspace || workspace.expectedRulesError) return null;
+  return workspace.expectedRules.filter((rule) => rule.source === "profile").length;
 }
 
 /**

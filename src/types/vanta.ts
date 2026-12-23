@@ -707,7 +707,11 @@ export interface RuleWorkspace {
   profileName: string | null;
   profileUpdatedAt: number;
   profileRules: PlannedRule[];
+  /** Non-empty when any enabled profile YAML could not be read. */
+  profileRulesError?: string | null;
   expectedRules: PlannedRule[];
+  /** Non-empty when composition failed, leaving `expectedRules` unavailable. */
+  expectedRulesError?: string | null;
 }
 
 export type RuleVerifyStatus =

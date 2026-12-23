@@ -88,6 +88,8 @@ export function RuntimeRules({
   const [sourceFilter, setSourceFilter] = useState<"all" | RuntimeRuleSource>("all");
   const [providerName, setProviderName] = useState<string | null>(null);
 
+  const workspaceError = workspace.error ?? workspace.data?.expectedRulesError ?? null;
+  const workspaceReady = Boolean(workspace.data) && !workspace.loading && !workspaceError;
   const alignment = useMemo(
     () => alignRuntimeRules(workspace.data?.expectedRules ?? [], runtime.rules),
     [workspace.data, runtime.rules]
@@ -96,7 +98,7 @@ export function RuntimeRules({
     ? t("rules.runtime.summary.loading")
     : runtime.fetchedAt !== null && !runtime.error
       ? [
-          workspace.data && !workspace.loading && alignment.converged
+          workspaceReady && alignment.converged
             ? mode === "rule"
               ? t("rules.runtime.summary.applied")
               : t("rules.runtime.summary.loaded")
@@ -201,15 +203,15 @@ export function RuntimeRules({
         </InlineAlert>
       )}
 
-      {workspace.error && !runtime.error && (
+      {workspaceError && !runtime.error && (
         <InlineAlert variant="warning">
-          {t("rules.runtime.errors.workspace", { error: workspace.error })}
+          {t("rules.runtime.errors.workspace", { error: workspaceError })}
         </InlineAlert>
       )}
 
       {runtime.fetchedAt !== null &&
         !runtime.error &&
-        !workspace.loading &&
+        workspaceReady &&
         mismatchNotice(t, alignment, workspace)}
 
       {!coreRunning ? (
