@@ -15,7 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-15-intel]
+        # 使用资源充足且高性能的 macos-latest (Apple Silicon) 替代稀缺的 macos-15-intel
+        os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
@@ -34,6 +35,9 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          # 在 macOS 上额外安装 Intel 编译目标
+          targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
 
       - name: Cache Rust builds
         uses: Swatinem/rust-cache@v2.9.3
@@ -69,21 +73,28 @@ jobs:
       - name: Check comment budget
         run: pnpm lint:comments
 
-      # tauri-build validates that every bundle.externalBin sidecar exists for the
-      # target triple inside build.rs, so the sidecar must be prepared before any
-      # cargo check/build, on every platform.
+      # 准备当前 runner 架构的 Mihomo sidecar
       - name: Prepare Mihomo sidecar
         uses: ./.github/actions/prepare-mihomo
 
-      # Warnings are denied in CI only (not in Cargo.toml): a new rustc lint must not
-      # break local or source builds, but should be caught before a release. Cargo caps
-      # lints for registry dependencies, so this only applies to this crate. Also catches
-      # warnings that only appear on a platform or build profile (e.g. unused_mut in
-      # release builds, macOS-only items on Windows/Linux).
+      # 在 macOS 上额外准备 Intel (x86_64) 架构的 sidecar 以支持交叉编译检查
+      - name: Prepare Mihomo sidecar (macOS Intel)
+        if: runner.os == 'macOS'
+        uses: ./.github/actions/prepare-mihomo
+        with:
+          target: x86_64-apple-darwin
+
       - name: Check backend (release profile)
         env:
           RUSTFLAGS: -D warnings
         run: cargo check --release --manifest-path src-tauri/Cargo.toml --all-targets
+
+      # 在 Apple Silicon 上交叉检查 Intel Mac 编译是否通过
+      - name: Check backend (macOS Intel cross-compile)
+        if: runner.os == 'macOS'
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --release --target x86_64-apple-darwin --manifest-path src-tauri/Cargo.toml --all-targets
 
       - name: Test backend
         if: runner.os != 'Windows'
