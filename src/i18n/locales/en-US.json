@@ -61,6 +61,18 @@
         "title": "Show speed in tray"
       }
     },
+    "subscription": {
+      "section": "Subscriptions",
+      "filterInfoNodes": {
+        "title": "Filter info nodes",
+        "description": "Remove traffic, expiry, and website entries that carry no server, and clean up references in proxy groups."
+      },
+      "blocklist": {
+        "title": "Custom blocklist",
+        "count_one": "{{count}} word",
+        "count_other": "{{count}} words"
+      }
+    },
     "general": {
       "section": "General & core",
       "autostart": {
@@ -596,6 +608,21 @@
         "edit": "Edit bypass rule {{index}}",
         "remove": "Remove bypass rule {{index}}",
         "hint": "Supports wildcard domains and CIDR ranges, e.g. 127.0.0.1, *.local, 192.168.0.0/16"
+      },
+      "infoNodeBlocklist": {
+        "title": "Info node blocklist",
+        "section": "Blocklist",
+        "description": "Nodes whose name contains any word are removed, case-insensitively, and changes apply immediately. Built-in rules already cover common entries such as remaining traffic and expiry.",
+        "placeholder": "e.g. multiplier, test, Traffic",
+        "inputAriaLabel": "Enter blocklist keyword",
+        "add": "Add",
+        "empty": "No custom blocklist words",
+        "removeAria": "Remove blocklist word {{value}}",
+        "duplicate": "This word is already in the list",
+        "tooLong": "A keyword cannot exceed 64 characters",
+        "maxEntries": "At most 64 keywords are allowed",
+        "saveFailed": "Save failed. Try again.",
+        "invalid": "A keyword cannot be empty or contain control characters"
       }
     },
     "backup": {

@@ -1,6 +1,6 @@
 //! Single pure policy compiler, diagnostics, filter evaluation, and v1->v2 migration.
 //!
-//! `compile()` performs no disk I/O and no localization. Structured `Diagnostic`
+//! `compile_with_info_node_filter()` performs no disk I/O and no localization. Structured `Diagnostic`
 //! entries carry `code + owner + field + params`; IPC boundaries translate them
 //! into `LocalizedDiagnostic` using the active `UiState::language`.
 
@@ -336,9 +336,18 @@ fn validate_ids(overrides: &OverrideFileV2, diags: &mut Vec<Diagnostic>) {
 }
 
 /// Compile v2 overrides against a composed topology. Pure function: no I/O, no localization.
+#[cfg(test)]
 pub fn compile(
     topology: Option<&ComposedTopology>,
     overrides: &OverrideFileV2,
+) -> CompiledPolicyPlan {
+    compile_with_info_node_filter(topology, overrides, true)
+}
+
+pub fn compile_with_info_node_filter(
+    topology: Option<&ComposedTopology>,
+    overrides: &OverrideFileV2,
+    exclude_info_nodes: bool,
 ) -> CompiledPolicyPlan {
     let base = ComposedTopology::from_base_yaml();
     let topology = topology.unwrap_or(&base);
@@ -576,6 +585,7 @@ pub fn compile(
                 exclude,
                 custom_filter.as_deref(),
                 custom_exclude.as_deref(),
+                exclude_info_nodes,
             ) {
                 Ok(evaluated) => {
                     let use_providers = topology.proxy_provider_keys.clone();
@@ -590,9 +600,10 @@ pub fn compile(
                     let (f, ef) = if use_providers.is_empty() {
                         (None, None)
                     } else {
+                        let exclude_filter = evaluated.provider_exclude_filter;
                         (
                             evaluated.provider_filter,
-                            Some(evaluated.provider_exclude_filter),
+                            (!exclude_filter.is_empty()).then_some(exclude_filter),
                         )
                     };
                     (evaluated.matched_static_nodes, use_providers, f, ef)
@@ -1470,11 +1481,12 @@ fn detect_policy_cycles(
 }
 
 /// Compile and return a localized error string when any `Error` diagnostic is present.
-pub fn compile_validated(
+pub fn compile_validated_with_info_node_filter(
     topology: Option<&ComposedTopology>,
     overrides: &OverrideFileV2,
+    exclude_info_nodes: bool,
 ) -> Result<CompiledPolicyPlan, String> {
-    let plan = compile(topology, overrides);
+    let plan = compile_with_info_node_filter(topology, overrides, exclude_info_nodes);
     if plan.has_errors() {
         Err(diagnostics::format_error_summary(&plan.diagnostics))
     } else {
@@ -1483,7 +1495,7 @@ pub fn compile_validated(
 }
 
 /// Rewrite profile rule targets using pre-resolved `rule_rewrites` and `target_rewrites`.
-/// Priority order (including single-rule vs. merged-group conflicts) is already resolved in `compile()`.
+/// Priority order (including single-rule vs. merged-group conflicts) is already resolved in `compile_with_info_node_filter()`.
 pub fn rewrite_profile_rules(
     lines: &[String],
     target_rewrites: &HashMap<String, String>,
@@ -1600,8 +1612,9 @@ pub fn build_workspace(
     topology: &ComposedTopology,
     overrides: &OverrideFileV2,
     migration_report: Option<&[Diagnostic]>,
+    exclude_info_nodes: bool,
 ) -> PolicyWorkspace {
-    let plan = compile(Some(topology), overrides);
+    let plan = compile_with_info_node_filter(Some(topology), overrides, exclude_info_nodes);
     let claimed_groups: BTreeMap<String, String> = plan.target_rewrites.into_iter().collect();
     PolicyWorkspace {
         topology: build_topology_snapshot(topology),

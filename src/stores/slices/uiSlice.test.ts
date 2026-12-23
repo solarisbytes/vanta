@@ -96,6 +96,29 @@ describe("hydrateFromBackend traySpeed", () => {
 
     expect(useAppStore.getState().traySpeed).toBe(true);
   });
+
+  it("defaults info-node filter settings when omitted from persisted settings", async () => {
+    useAppStore.setState({ filterInfoNodes: false, infoNodeBlocklist: ["stale"] });
+    mocks.getSettings.mockResolvedValue(baseSettings);
+
+    await useAppStore.getState().hydrateFromBackend();
+
+    expect(useAppStore.getState().filterInfoNodes).toBe(true);
+    expect(useAppStore.getState().infoNodeBlocklist).toEqual([]);
+  });
+
+  it("keeps explicit info-node filter settings", async () => {
+    mocks.getSettings.mockResolvedValue({
+      ...baseSettings,
+      filterInfoNodes: false,
+      infoNodeBlocklist: ["倍率"],
+    });
+
+    await useAppStore.getState().hydrateFromBackend();
+
+    expect(useAppStore.getState().filterInfoNodes).toBe(false);
+    expect(useAppStore.getState().infoNodeBlocklist).toEqual(["倍率"]);
+  });
 });
 
 const sampleOverrides: OverrideFileV2 = {

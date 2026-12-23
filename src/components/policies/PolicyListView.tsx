@@ -16,6 +16,7 @@ import {
 } from "@/components/ui";
 import { DeletePolicyDialog } from "./DeletePolicyDialog";
 import { computePolicyShadowing, matchesEgress, schedulerSummaryLabel } from "@/lib/policyModel";
+import { useAppStore } from "@/stores/useAppStore";
 import type {
   CompiledPolicySummary,
   LocalizedDiagnostic,
@@ -50,6 +51,7 @@ export function PolicyListView({
   onDeletePolicy: (id: string) => void;
 }) {
   const { t } = useTranslation();
+  const filterInfoNodes = useAppStore((s) => s.filterInfoNodes);
   const [query, setQuery] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Policy | null>(null);
 
@@ -96,7 +98,12 @@ export function PolicyListView({
 
   const renderPolicyBridgeSummary = (policy: Policy): string => {
     if (!policy.enabled) return t("policies.list.disabledLabel");
-    const matchedCount = matchesEgress(policy.egress, previewNodes, policyMap).length;
+    const matchedCount = matchesEgress(
+      policy.egress,
+      previewNodes,
+      policyMap,
+      filterInfoNodes
+    ).length;
     const ruleCount = ruleCountByPolicyId.get(policy.id) ?? 0;
     const mergedCount = policy.mergedGroups?.length ?? 0;
     const pickedRuleCount = policy.matchedRules?.length ?? 0;

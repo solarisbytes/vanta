@@ -163,6 +163,8 @@
         "invalidDelayTestUrl": "Delay test URL must be a valid https:// URL",
         "pinnedTrayGroupsMax": "At most {{max}} pinned tray groups are allowed",
         "invalidPinnedTrayGroup": "Pinned tray group name cannot be empty",
+        "infoNodeBlocklistMax": "At most {{max}} info-node blocklist keywords are allowed",
+        "invalidInfoNodeKeyword": "A blocklist keyword must be non-empty, at most 64 characters, and free of control characters: {{value}}",
         "invalidGlobalShortcut": "Invalid global shortcut: {{value}}",
         "duplicateGlobalShortcut": "Duplicate global shortcut: {{value}}",
         "remoteRulesIntervalRange": "Remote rule pack update interval cannot exceed 8760 hours"

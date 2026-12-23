@@ -44,6 +44,7 @@ fn resolve_targets(
     policies: &[Policy],
     source: &RemoteSource,
     sets: &[(usize, &super::RemoteSet)],
+    exclude_info_nodes: bool,
 ) -> Result<Vec<String>, Diagnostic> {
     let mut rules = Vec::with_capacity(sets.len());
     for (index, (_, set)) in sets.iter().enumerate() {
@@ -67,7 +68,7 @@ fn resolve_targets(
         policies: policies.to_vec(),
         rules,
     };
-    let plan = policy::compile(topology, &overrides);
+    let plan = policy::compile_with_info_node_filter(topology, &overrides, exclude_info_nodes);
     if plan.has_errors() {
         let target = source
             .bindings
@@ -126,6 +127,7 @@ pub fn compile_remote_sources(
     policies: &[Policy],
     local_rule_lines: &[String],
     existing_provider_names: &HashSet<String>,
+    exclude_info_nodes: bool,
 ) -> RemoteCompileOutput {
     let mut output = RemoteCompileOutput::default();
     let mut ordered: Vec<(usize, &RemoteSource)> = sources
@@ -175,7 +177,13 @@ pub fn compile_remote_sources(
         if source_failed {
             continue;
         }
-        let resolved = match resolve_targets(topology, policies, source, &enabled_sets) {
+        let resolved = match resolve_targets(
+            topology,
+            policies,
+            source,
+            &enabled_sets,
+            exclude_info_nodes,
+        ) {
             Ok(targets) => targets,
             Err(diag) => {
                 output.diagnostics.push(diag);
@@ -271,6 +279,7 @@ pub fn validate_bindings_for_slots(
     policies: &[Policy],
     bindings: &BTreeMap<String, TargetRef>,
     slot_ids: &[String],
+    exclude_info_nodes: bool,
 ) -> Result<(), Diagnostic> {
     let mut rules = Vec::new();
     for (index, slot) in slot_ids.iter().enumerate() {
@@ -294,7 +303,7 @@ pub fn validate_bindings_for_slots(
         policies: policies.to_vec(),
         rules: rules.clone(),
     };
-    let plan = policy::compile(topology, &overrides);
+    let plan = policy::compile_with_info_node_filter(topology, &overrides, exclude_info_nodes);
     let missing_target = rules.iter().find(|rule| {
         !plan
             .compiled_rules

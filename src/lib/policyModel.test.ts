@@ -153,6 +153,17 @@ describe("policyModel tokens & info-node parity", () => {
       )
     ).toEqual(["HK-01", "AI 精选"]);
   });
+
+  it("keeps info nodes in filter matches when filtering is disabled", () => {
+    expect(
+      matchesEgress(
+        { kind: "filter", include: ["剩余"], exclude: [] },
+        ["剩余流量：100GB", "HK-01"],
+        undefined,
+        false
+      )
+    ).toEqual(["剩余流量：100GB"]);
+  });
 });
 
 describe("egressToRegex", () => {
@@ -187,6 +198,15 @@ describe("egressToRegex", () => {
     ).toEqual({
       filter: "(?:(?i)(?:US))|(?:IPLC|IEPL)",
       excludeFilter: `(?:${INFO_NODE_EXCLUDE_FILTER})|(?:(?i)(?:倍率))|(?:维护|测试)`,
+    });
+  });
+
+  it("omits the built-in info-node exclusion when filtering is disabled", () => {
+    expect(egressToRegex({ kind: "filter", include: [], exclude: [] }, false)).toEqual({
+      excludeFilter: "",
+    });
+    expect(egressToRegex({ kind: "filter", include: [], exclude: ["测试"] }, false)).toEqual({
+      excludeFilter: "(?:(?i)(?:测试))",
     });
   });
 });
@@ -243,6 +263,15 @@ describe("collectRuntimePreviewNodes", () => {
     expect(collectRuntimePreviewNodes(false, {}, [], baseTopology)).toEqual([
       "HK-01",
       "US-01",
+      "JP-01",
+    ]);
+  });
+
+  it("keeps info nodes when filtering is disabled", () => {
+    expect(collectRuntimePreviewNodes(false, {}, [], baseTopology, false)).toEqual([
+      "HK-01",
+      "US-01",
+      "剩余流量：100GB",
       "JP-01",
     ]);
   });
@@ -629,5 +658,19 @@ describe("validateDraftLocally parity checks", () => {
       baseTopology
     );
     expect(matched.map((d) => d.code)).not.toContain("filter-egress-empty");
+  });
+
+  it("allows filter egress matching only info nodes when filtering is disabled", () => {
+    const draft: OverrideFileV2 = {
+      version: 2,
+      policies: [
+        basePolicy({
+          egress: { kind: "filter", include: ["剩余"], exclude: [] },
+        }),
+      ],
+      rules: [],
+    };
+    const codes = validateDraftLocally(draft, baseTopology, undefined, false).map((d) => d.code);
+    expect(codes).not.toContain("filter-egress-empty");
   });
 });

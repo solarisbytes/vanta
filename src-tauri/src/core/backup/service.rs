@@ -8,6 +8,7 @@ use crate::core::backup::models::{
 };
 use crate::core::backup::{store_from_config, BackupStore};
 use crate::core::manager::CoreManager;
+use crate::core::policy::filter::InfoNodeFilter;
 use crate::core::snapshot::{self, SnapshotPayload};
 use crate::core::version::app_version;
 use crate::t;
@@ -559,7 +560,14 @@ pub async fn preview_restore(
     .await?;
     let mut preview =
         snapshot::build_restore_preview(&core.paths, &file_name, &payload, overwrite_existing);
-    let current_composition = core.settings.lock().await.composition.clone();
+    let (current_composition, info_node_filter, filter_info_nodes) = {
+        let settings = core.settings.lock().await;
+        (
+            settings.composition.clone(),
+            InfoNodeFilter::from_settings(&settings),
+            settings.filter_info_nodes,
+        )
+    };
     let current_overrides = core.overrides.lock().await.clone();
     let plan = plan_restore(
         &core.paths,
@@ -578,12 +586,14 @@ pub async fn preview_restore(
         &plan.candidate_yamls,
         &plan.candidate_labels,
         Some(&policy_overrides),
+        &info_node_filter,
     )?;
     let (candidate_overrides, migration_diags) =
         resolve_candidate_overrides(&plan, composed.as_ref().map(|output| &output.topology))?;
-    let compiled = crate::core::policy::compile(
+    let compiled = crate::core::policy::compile_with_info_node_filter(
         composed.as_ref().map(|output| &output.topology),
         &candidate_overrides,
+        filter_info_nodes,
     );
     let mut all_diags = migration_diags;
     all_diags.extend(compiled.diagnostics);
@@ -833,11 +843,13 @@ pub async fn restore_snapshot(
         (Some(crate::core::snapshot::SnapshotOverrides::V2(v2)), true) => v2.clone(),
         _ => current_overrides.clone(),
     };
+    let info_node_filter = core.current_info_node_filter().await;
     let candidate_composed = core.compose_for_with_labels_and_overrides(
         &plan.effective_composition,
         &plan.candidate_yamls,
         &plan.candidate_labels,
         Some(&policy_overrides),
+        &info_node_filter,
     )?;
     let (candidate_overrides, migration_diags) = resolve_candidate_overrides(
         &plan,

@@ -95,6 +95,8 @@ mod tests {
         object.remove("pinnedTrayGroups");
         object.remove("globalShortcuts");
         object.remove("autoFailoverEnabled");
+        object.remove("filterInfoNodes");
+        object.remove("infoNodeBlocklist");
 
         let parsed: AppSettings = serde_json::from_value(value).expect("deserialize settings");
         assert!(parsed.app_auto_check);
@@ -111,6 +113,8 @@ mod tests {
         assert!(parsed.bypass_entries.is_empty());
         assert_eq!(parsed.delay_test_url, super::DEFAULT_DELAY_TEST_URL);
         assert!(parsed.pinned_tray_groups.is_empty());
+        assert!(parsed.filter_info_nodes);
+        assert!(parsed.info_node_blocklist.is_empty());
     }
 
     #[test]

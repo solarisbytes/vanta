@@ -197,7 +197,7 @@ fn compile_generates_snapshot_provider_path_and_keeps_remote_before_match() {
             note: None,
         }],
     };
-    let output = compile_remote_sources(&paths, &sources, None, &[], &[], &HashSet::new());
+    let output = compile_remote_sources(&paths, &sources, None, &[], &[], &HashSet::new(), true);
     assert!(!output.has_errors(), "{:?}", output.diagnostics);
     assert_eq!(output.providers.len(), 1);
     let (name, provider) = &output.providers[0];
@@ -240,7 +240,7 @@ fn missing_snapshot_is_reported_and_source_is_skipped_without_partial_rules() {
         version: SOURCES_VERSION,
         sources: vec![source],
     };
-    let output = compile_remote_sources(&paths, &sources, None, &[], &[], &HashSet::new());
+    let output = compile_remote_sources(&paths, &sources, None, &[], &[], &HashSet::new(), true);
     assert!(output.has_errors());
     assert!(output.rules.is_empty());
     assert!(output.providers.is_empty());
@@ -256,7 +256,7 @@ fn missing_binding_is_reported() {
         version: SOURCES_VERSION,
         sources: vec![source],
     };
-    let output = compile_remote_sources(&paths, &sources, None, &[], &[], &HashSet::new());
+    let output = compile_remote_sources(&paths, &sources, None, &[], &[], &HashSet::new(), true);
     assert!(output.has_errors());
     assert!(output
         .diagnostics
@@ -287,8 +287,15 @@ fn cloud_snapshot_exports_user_config_without_snapshots_and_restore_skips_safely
     let restored = crate::core::sources::store::load_sources_raw(&restored_paths).unwrap();
     assert_eq!(restored.sources.len(), 1);
     assert!(restored.sources[0].sets.is_empty());
-    let output =
-        compile_remote_sources(&restored_paths, &restored, None, &[], &[], &HashSet::new());
+    let output = compile_remote_sources(
+        &restored_paths,
+        &restored,
+        None,
+        &[],
+        &[],
+        &HashSet::new(),
+        true,
+    );
     assert!(!output.has_errors());
     assert!(output.rules.is_empty());
     let _ = std::fs::remove_dir_all(root);
@@ -415,14 +422,20 @@ fn validate_bindings_resolves_enabled_policy_and_rejects_disabled_policy() {
         Some(&topology),
         &enabled,
         &bindings,
-        &slots
+        &slots,
+        true,
     )
     .is_ok());
 
     let disabled = vec![test_policy("pol-ai12345678", "AI 专用", false)];
-    let issue =
-        super::compile::validate_bindings_for_slots(Some(&topology), &disabled, &bindings, &slots)
-            .expect_err("disabled policy target must be rejected");
+    let issue = super::compile::validate_bindings_for_slots(
+        Some(&topology),
+        &disabled,
+        &bindings,
+        &slots,
+        true,
+    )
+    .expect_err("disabled policy target must be rejected");
     assert_eq!(issue.code, super::diagnostics::REMOTE_DANGLING_TARGET);
 }
 
@@ -472,6 +485,7 @@ fn compile_resolves_enabled_policy_binding_target() {
         &policies,
         &[],
         &HashSet::new(),
+        true,
     );
     assert!(!output.has_errors());
     assert!(output.rules.iter().any(|rule| rule.ends_with(",AI 专用")));

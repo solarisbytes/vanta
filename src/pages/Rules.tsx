@@ -26,6 +26,7 @@ type RuleTab = "mine" | "profile" | "remote" | "runtime";
 export function RulesPage() {
   const { t } = useTranslation();
   const policySaved = useAppStore((s) => s.policySaved);
+  const filterInfoNodes = useAppStore((s) => s.filterInfoNodes);
   const policyDraft = useAppStore((s) => s.policyDraft);
   const policyWorkspace = useAppStore((s) => s.policyWorkspace);
   const policyApplyState = useAppStore((s) => s.policyApplyState);
@@ -85,8 +86,15 @@ export function RulesPage() {
   const topology = policyWorkspace?.topology ?? null;
   const diagnostics = useMemo(() => {
     if (!isDirty) return policyLastApplyDiagnostics ?? policyWorkspace?.diagnostics ?? [];
-    return validateDraftLocally(policyDraft, topology);
-  }, [isDirty, policyLastApplyDiagnostics, policyWorkspace?.diagnostics, policyDraft, topology]);
+    return validateDraftLocally(policyDraft, topology, undefined, filterInfoNodes);
+  }, [
+    isDirty,
+    policyLastApplyDiagnostics,
+    policyWorkspace?.diagnostics,
+    policyDraft,
+    topology,
+    filterInfoNodes,
+  ]);
 
   const saving = policyApplyState === "applying";
 

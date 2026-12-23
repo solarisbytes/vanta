@@ -39,6 +39,7 @@ export function PoliciesPage() {
   const runtimeGroups = useAppStore((s) => s.groups);
   const composition = useAppStore((s) => s.composition);
   const profiles = useAppStore((s) => s.profiles);
+  const filterInfoNodes = useAppStore((s) => s.filterInfoNodes);
 
   const [creating, setCreating] = useState(false);
   const [editorServerDiags, setEditorServerDiags] = useState<LocalizedDiagnostic[] | null>(null);
@@ -59,8 +60,15 @@ export function PoliciesPage() {
 
   const topology = workspace?.topology ?? null;
   const previewNodes = useMemo(
-    () => collectRuntimePreviewNodes(coreRunning, runtimeNodes, runtimeGroups, topology),
-    [coreRunning, runtimeNodes, runtimeGroups, topology]
+    () =>
+      collectRuntimePreviewNodes(
+        coreRunning,
+        runtimeNodes,
+        runtimeGroups,
+        topology,
+        filterInfoNodes
+      ),
+    [coreRunning, runtimeNodes, runtimeGroups, topology, filterInfoNodes]
   );
 
   const activeDiagnostics = useMemo(

@@ -55,6 +55,7 @@ fn build_views(core: &CoreManager, sources: &SourcesFile) -> Vec<RemoteSourceVie
         &overrides.policies,
         &[],
         &HashSet::new(),
+        settings.filter_info_nodes,
     );
     sources
         .sources
@@ -93,8 +94,15 @@ async fn validate_bindings(
 ) -> Result<(), String> {
     let topology = current_topology(core).await?;
     let policies = core.overrides.lock().await.policies.clone();
-    compile::validate_bindings_for_slots(topology.as_ref(), &policies, bindings, slot_ids)
-        .map_err(|diag| message_for(&diag.code, &diag.params))
+    let exclude_info_nodes = core.settings.lock().await.filter_info_nodes;
+    compile::validate_bindings_for_slots(
+        topology.as_ref(),
+        &policies,
+        bindings,
+        slot_ids,
+        exclude_info_nodes,
+    )
+    .map_err(|diag| message_for(&diag.code, &diag.params))
 }
 
 async fn persist_source_error(

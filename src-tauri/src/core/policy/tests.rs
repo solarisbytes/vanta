@@ -1521,3 +1521,44 @@ rules:
         "cycle path: {path}"
     );
 }
+
+#[test]
+fn workspace_respects_info_node_filter_toggle() {
+    let topology = sample_topology();
+    let overrides = OverrideFileV2 {
+        version: OVERRIDES_VERSION_V2,
+        policies: vec![Policy {
+            id: "pol-remain0001".into(),
+            name: "Remaining".into(),
+            enabled: true,
+            egress: Egress::Filter {
+                include: vec!["剩余".into()],
+                exclude: vec![],
+                custom_filter: None,
+                custom_exclude: None,
+            },
+            scheduler: Scheduler::Select,
+            merged_groups: vec![],
+            matched_rules: vec![],
+            placements: vec![],
+        }],
+        rules: vec![],
+    };
+
+    let filtered = build_workspace(&topology, &overrides, None, true);
+    assert!(filtered
+        .diagnostics
+        .iter()
+        .any(|diag| diag.code == diagnostics::FILTER_EGRESS_EMPTY));
+    assert!(filtered.summaries[0].matched_static_nodes.is_empty());
+
+    let unfiltered = build_workspace(&topology, &overrides, None, false);
+    assert!(!unfiltered
+        .diagnostics
+        .iter()
+        .any(|diag| diag.code == diagnostics::FILTER_EGRESS_EMPTY));
+    assert_eq!(
+        unfiltered.summaries[0].matched_static_nodes,
+        vec!["剩余流量：100G".to_string()]
+    );
+}

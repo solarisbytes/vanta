@@ -22,6 +22,7 @@ use crate::core::models::{
 };
 use crate::core::paths::AppPaths;
 use crate::core::policy;
+use crate::core::policy::filter::InfoNodeFilter;
 use crate::core::profile_store;
 use crate::core::sources::SourcesFile;
 use crate::core::traffic_stats;
@@ -729,6 +730,8 @@ fn runtime_config_changed(previous: &AppSettings, next: &AppSettings) -> bool {
         || previous.tun_stack != next.tun_stack
         || previous.tun_strict_route != next.tun_strict_route
         || previous.bypass_entries != next.bypass_entries
+        || previous.filter_info_nodes != next.filter_info_nodes
+        || (next.filter_info_nodes && previous.info_node_blocklist != next.info_node_blocklist)
         || previous.delay_test_url != next.delay_test_url
         || previous.core_log_level != next.core_log_level
         || previous.find_process_mode != next.find_process_mode
@@ -1254,11 +1257,13 @@ pub async fn rollback_profile_to_previous(
         {
             return Err(t!("core.manager.coreValidationUnavailable"));
         }
+        let info_node_filter = core.current_info_node_filter().await;
         let candidate = core.compose_for_with_labels_and_overrides(
             composition,
             &yaml_overrides,
             &std::collections::HashMap::new(),
             Some(&overrides),
+            &info_node_filter,
         )?;
         core.validate_remote_bindings_strict(candidate.as_ref().map(|c| &c.topology), &overrides)
             .await?;
@@ -1358,7 +1363,11 @@ pub async fn get_composition_diagnostics(
     let Some(mut composed) = composed else {
         return Ok(ComposeDiagnostics::default());
     };
-    let plan = policy::compile(Some(&composed.topology), &overrides);
+    let plan = policy::compile_with_info_node_filter(
+        Some(&composed.topology),
+        &overrides,
+        settings.filter_info_nodes,
+    );
     append_source_policy_warnings(&mut composed.diagnostics, plan.diagnostics);
     Ok(composed.diagnostics)
 }
@@ -1379,8 +1388,13 @@ pub async fn update_composition(
         }
     }
     let overrides = core.overrides.lock().await.clone();
-    let candidate =
-        core.compose_for_with_overrides(&cleaned, &std::collections::HashMap::new(), &overrides)?;
+    let info_node_filter = core.current_info_node_filter().await;
+    let candidate = core.compose_for_with_overrides(
+        &cleaned,
+        &std::collections::HashMap::new(),
+        &overrides,
+        &info_node_filter,
+    )?;
     core.validate_remote_bindings_strict(
         candidate.as_ref().map(|output| &output.topology),
         &overrides,
@@ -1437,10 +1451,12 @@ pub async fn activate_profile(
             dialer_proxy: None,
         }],
     };
+    let info_node_filter = core.current_info_node_filter().await;
     let candidate = core.compose_for_with_overrides(
         &candidate_composition,
         &std::collections::HashMap::new(),
         &overrides,
+        &info_node_filter,
     )?;
     core.validate_remote_bindings_strict(
         candidate.as_ref().map(|output| &output.topology),
@@ -1523,7 +1539,13 @@ pub async fn save_profile_yaml(
     serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&yaml)
         .map_err(|e| t!("commands.yamlSyntaxError", e = e))?;
 
-    let composition = core.settings.lock().await.composition.clone();
+    let (composition, info_node_filter) = {
+        let settings = core.settings.lock().await;
+        (
+            settings.composition.clone(),
+            InfoNodeFilter::from_settings(&settings),
+        )
+    };
     if composition.contains(&id) {
         let overrides = core.overrides.lock().await.clone();
         let mut yaml_overrides = std::collections::HashMap::new();
@@ -1533,6 +1555,7 @@ pub async fn save_profile_yaml(
             &yaml_overrides,
             &std::collections::HashMap::new(),
             Some(&overrides),
+            &info_node_filter,
         )?;
         core.validate_remote_bindings_strict(candidate.as_ref().map(|c| &c.topology), &overrides)
             .await?;
@@ -1628,9 +1651,18 @@ pub async fn delete_profile(
     if current_composition.contains(&id) {
         let mut next = current_composition;
         next.sources.retain(|source| source.profile_id != id);
-        let candidate =
-            core.compose_for_with_overrides(&next, &std::collections::HashMap::new(), &overrides)?;
-        policy::compile_validated(candidate.as_ref().map(|c| &c.topology), &overrides)?;
+        let info_node_filter = core.current_info_node_filter().await;
+        let candidate = core.compose_for_with_overrides(
+            &next,
+            &std::collections::HashMap::new(),
+            &overrides,
+            &info_node_filter,
+        )?;
+        policy::compile_validated_with_info_node_filter(
+            candidate.as_ref().map(|c| &c.topology),
+            &overrides,
+            info_node_filter.enabled,
+        )?;
         core.validate_remote_bindings_strict(candidate.as_ref().map(|c| &c.topology), &overrides)
             .await?;
     }
@@ -1719,6 +1751,7 @@ pub async fn get_policy_workspace(
         &topology,
         &overrides,
         migration_report.as_deref(),
+        settings.filter_info_nodes,
     ))
 }
 
@@ -1888,8 +1921,19 @@ fn expected_rule_plan(
     sources: &SourcesFile,
     composed: Option<&ComposeOutput>,
 ) -> Vec<PlannedRule> {
-    let compiled = policy::compile(composed.map(|output| &output.topology), overrides);
-    let remote = compile_remote_for_composed(composed, &compiled, overrides, sources, paths);
+    let compiled = policy::compile_with_info_node_filter(
+        composed.map(|output| &output.topology),
+        overrides,
+        settings.filter_info_nodes,
+    );
+    let remote = compile_remote_for_composed(
+        composed,
+        &compiled,
+        overrides,
+        sources,
+        paths,
+        settings.filter_info_nodes,
+    );
     let mut expected_rules =
         build_rule_plan_from_compiled_with_remote(composed, settings, &compiled, &remote);
     crate::core::sources::compile::expand_rule_plan_remote_rules(
@@ -1938,7 +1982,7 @@ fn raw_profile_rules(
 
 /// Authoritative v2 apply transaction:
 /// 1. Serialize under `state_lock`
-/// 2. Pure `policy::compile()` — any Error rejects immediately without disk writes
+/// 2. Pure `policy::compile_with_info_node_filter()` — any Error rejects immediately without disk writes
 /// 3. Synthesize YAML and run `mihomo -t` — failure returns `runtime-config-invalid` without disk writes
 /// 4. Atomically write `overrides.json` and update memory — write failure returns `overrides-write-failed`
 /// 5. Run `reload_or_start` — failure rolls back memory & disk and returns `reload-failed`
@@ -1987,9 +2031,19 @@ pub async fn apply_overrides(
     let settings = core.settings.lock().await.clone();
     let sources = core.sources.lock().await.clone();
     let composed = core.compose_current_with_overrides(&settings, &draft, false)?;
-    let plan = policy::compile(composed.as_ref().map(|output| &output.topology), &draft);
-    let remote =
-        compile_remote_for_composed(composed.as_ref(), &plan, &draft, &sources, &core.paths);
+    let plan = policy::compile_with_info_node_filter(
+        composed.as_ref().map(|output| &output.topology),
+        &draft,
+        settings.filter_info_nodes,
+    );
+    let remote = compile_remote_for_composed(
+        composed.as_ref(),
+        &plan,
+        &draft,
+        &sources,
+        &core.paths,
+        settings.filter_info_nodes,
+    );
     let mut diagnostics = plan.diagnostics.clone();
     diagnostics.extend(remote.diagnostics.clone());
     let localized = policy::diagnostics::localize_diagnostics(&diagnostics);
@@ -2537,6 +2591,20 @@ rules:
         let mut find_process_changed = base.clone();
         find_process_changed.find_process_mode = "always".to_string();
         assert!(runtime_config_changed(&base, &find_process_changed));
+
+        let mut filter_changed = base.clone();
+        filter_changed.filter_info_nodes = false;
+        assert!(runtime_config_changed(&base, &filter_changed));
+
+        let mut blocklist_changed = base.clone();
+        blocklist_changed.info_node_blocklist = vec!["test".to_string()];
+        assert!(runtime_config_changed(&base, &blocklist_changed));
+
+        let mut disabled_base = base.clone();
+        disabled_base.filter_info_nodes = false;
+        let mut disabled_next = disabled_base.clone();
+        disabled_next.info_node_blocklist = vec!["test".to_string()];
+        assert!(!runtime_config_changed(&disabled_base, &disabled_next));
     }
 
     #[tokio::test]

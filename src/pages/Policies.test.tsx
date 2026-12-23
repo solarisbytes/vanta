@@ -152,6 +152,7 @@ beforeEach(() => {
     policyQueuedExternalEvent: null,
     overridesHydrated: true,
     overridesLoadError: null,
+    filterInfoNodes: true,
     toasts: [],
   });
 });
@@ -600,6 +601,28 @@ describe("PoliciesPage", () => {
     expect(screen.getByText("已选 3 个（有序）")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "清空" }));
     expect(screen.getByText("已选 0 个（有序）")).toBeTruthy();
+  });
+
+  it("shows info nodes in the manual picker when info-node filtering is off", async () => {
+    const user = userEvent.setup();
+    const workspaceWithInfoNode: PolicyWorkspace = {
+      ...baseWorkspace,
+      topology: {
+        ...baseWorkspace.topology,
+        staticNodes: ["HK-01", "剩余流量：100GB"],
+      },
+    };
+    getPolicyWorkspaceMock.mockResolvedValue(workspaceWithInfoNode);
+    useAppStore.setState({
+      filterInfoNodes: false,
+      policyWorkspace: workspaceWithInfoNode,
+      selectedPolicyId: "pol-ai000001",
+    });
+
+    render(<PoliciesPage />);
+    await user.click(screen.getByRole("radio", { name: "手动挑选" }));
+
+    expect(screen.getByText("剩余流量：100GB")).toBeTruthy();
   });
 
   it("displays all rules beyond 60 when expanding a profile policy group", async () => {

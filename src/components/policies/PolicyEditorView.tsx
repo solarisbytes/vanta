@@ -38,6 +38,7 @@ import type {
   ProxyNode,
   Rule,
 } from "@/types/vanta";
+import { useAppStore } from "@/stores/useAppStore";
 import { DeletePolicyDialog } from "./DeletePolicyDialog";
 import { PolicyEgressSection } from "./PolicyEgressSection";
 import { PolicyEntrySection } from "./PolicyEntrySection";
@@ -182,6 +183,7 @@ export function PolicyEditorView({
   onClearServerDiagnostics,
 }: PolicyEditorViewProps) {
   const { t } = useTranslation();
+  const filterInfoNodes = useAppStore((s) => s.filterInfoNodes);
 
   const [policy, setPolicy] = useState<Policy>(() =>
     buildInitialPolicy(baseOverrides, topology, initialPolicy)
@@ -284,8 +286,8 @@ export function PolicyEditorView({
   );
 
   const localDiagnostics = useMemo(
-    () => validateDraftLocally(validationOverrides, topology, shadowing),
-    [validationOverrides, topology, shadowing]
+    () => validateDraftLocally(validationOverrides, topology, shadowing, filterInfoNodes),
+    [validationOverrides, topology, shadowing, filterInfoNodes]
   );
 
   const mergedDiagnostics = useMemo(() => {

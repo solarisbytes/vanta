@@ -25,6 +25,7 @@ import { isInfoNode } from "@/lib/infoNodes";
 import { matchesEgress, normalizeTokens, validateOptionalHttpUrl } from "@/lib/policyModel";
 import { REGION_TOKEN_PRESETS } from "@/lib/policyTemplates";
 import type { Egress, NodeRef, Policy, PolicyTopology, ProxyNode, Scheduler } from "@/types/vanta";
+import { useAppStore } from "@/stores/useAppStore";
 
 type FilterEgress = Extract<Egress, { kind: "filter" }>;
 type ManualEgress = Extract<Egress, { kind: "manual" }>;
@@ -79,6 +80,7 @@ export function PolicyEgressSection({
   onChangeScheduler: (next: Scheduler) => void;
 }) {
   const { t } = useTranslation();
+  const filterInfoNodes = useAppStore((s) => s.filterInfoNodes);
 
   // Preserve both filter and manual drafts locally so toggling between modes never loses input.
   const [savedFilter, setSavedFilter] = useState<FilterEgress>(() =>
@@ -147,8 +149,8 @@ export function PolicyEgressSection({
   };
 
   const matchedNodes = useMemo(
-    () => matchesEgress(egress, previewNodes, policyMap),
-    [egress, previewNodes, policyMap]
+    () => matchesEgress(egress, previewNodes, policyMap, filterInfoNodes),
+    [egress, previewNodes, policyMap, filterInfoNodes]
   );
 
   // Map static node name -> source profile label for clarity in multi-profile setups.
@@ -177,11 +179,11 @@ export function PolicyEgressSection({
       const name = raw.trim();
       if (!name || seen.has(name)) return false;
       seen.add(name);
-      if (isInfoNode(name)) return false;
+      if (filterInfoNodes && isInfoNode(name)) return false;
       if (q && !name.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [topology, manualQuery]);
+  }, [topology, manualQuery, filterInfoNodes]);
 
   const { selectedManualNodeSet, selectedManualPolicySet } = useMemo(() => {
     const nodeSet = new Set<string>();

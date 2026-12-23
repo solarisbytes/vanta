@@ -499,7 +499,8 @@ export function matchesTokens(name: string, tokens: readonly string[]): boolean 
 export function matchesEgress(
   egress: Egress,
   nodeNames: readonly string[],
-  policyMap?: ReadonlyMap<string, Policy>
+  policyMap?: ReadonlyMap<string, Policy>,
+  excludeInfoNodes = true
 ): string[] {
   if (egress.kind === "manual") {
     const seen = new Set<string>();
@@ -529,7 +530,7 @@ export function matchesEgress(
 
   for (const raw of nodeNames) {
     const name = raw.trim();
-    if (!name || isInfoNode(name) || seen.has(name)) continue;
+    if (!name || (excludeInfoNodes && isInfoNode(name)) || seen.has(name)) continue;
     if (include.length > 0 && !matchesTokens(name, include)) continue;
     if (exclude.length > 0 && matchesTokens(name, exclude)) continue;
     seen.add(name);
@@ -544,7 +545,10 @@ function tokenAlternationRegex(tokens: readonly string[]): string | null {
 }
 
 /** Generate the exact Mihomo `filter` / `exclude-filter` regex pair matching Rust `core/policy/filter.rs`. */
-export function egressToRegex(egress: Extract<Egress, { kind: "filter" }>): {
+export function egressToRegex(
+  egress: Extract<Egress, { kind: "filter" }>,
+  excludeInfoNodes = true
+): {
   filter?: string;
   excludeFilter: string;
 } {
@@ -563,7 +567,7 @@ export function egressToRegex(egress: Extract<Egress, { kind: "filter" }>): {
     filter = customFilter;
   }
 
-  const excludeParts: string[] = [`(?:${INFO_NODE_EXCLUDE_FILTER})`];
+  const excludeParts: string[] = excludeInfoNodes ? [`(?:${INFO_NODE_EXCLUDE_FILTER})`] : [];
   const excludeTok = tokenAlternationRegex(exclude);
   if (excludeTok) excludeParts.push(`(?:${excludeTok})`);
   if (customExclude) excludeParts.push(`(?:${customExclude})`);
@@ -620,7 +624,8 @@ export function collectRuntimePreviewNodes(
   coreRunning: boolean,
   runtimeNodes: Record<string, ProxyNode>,
   runtimeGroups: readonly ProxyGroup[],
-  topology: PolicyTopology | null | undefined
+  topology: PolicyTopology | null | undefined,
+  excludeInfoNodes = true
 ): string[] {
   if (coreRunning && Object.keys(runtimeNodes).length > 0) {
     const groupSet = new Set<string>(runtimeGroups.map((g) => g.name.trim()));
@@ -631,7 +636,11 @@ export function collectRuntimePreviewNodes(
     const runtimeLeafOrder: string[] = [];
     for (const [raw, node] of Object.entries(runtimeNodes)) {
       const name = raw.trim();
-      if (isRuntimeBuiltinOrGroupNode(name, node, groupSet) || isInfoNode(name)) continue;
+      if (
+        isRuntimeBuiltinOrGroupNode(name, node, groupSet) ||
+        (excludeInfoNodes && isInfoNode(name))
+      )
+        continue;
       if (!runtimeLeaves.has(name)) {
         runtimeLeaves.add(name);
         runtimeLeafOrder.push(name);
@@ -659,7 +668,7 @@ export function collectRuntimePreviewNodes(
   const out: string[] = [];
   for (const raw of topology?.staticNodes ?? []) {
     const name = raw.trim();
-    if (!name || isInfoNode(name) || seen.has(name)) continue;
+    if (!name || (excludeInfoNodes && isInfoNode(name)) || seen.has(name)) continue;
     seen.add(name);
     out.push(name);
   }
@@ -937,14 +946,15 @@ function matchesFilterStaticNodes(
   egress: Extract<Egress, { kind: "filter" }>,
   staticNodes: readonly string[],
   customFilterRe: RegExp | null,
-  customExcludeRe: RegExp | null
+  customExcludeRe: RegExp | null,
+  excludeInfoNodes: boolean
 ): boolean {
   const include = normalizeTokens(egress.include);
   const exclude = normalizeTokens(egress.exclude);
   const hasIncludeCriteria = include.length > 0 || Boolean(egress.customFilter?.trim());
   return staticNodes.some((raw) => {
     const name = raw.trim();
-    if (!name || isInfoNode(name)) return false;
+    if (!name || (excludeInfoNodes && isInfoNode(name))) return false;
     const included =
       !hasIncludeCriteria || matchesTokens(name, include) || Boolean(customFilterRe?.test(name));
     if (!included) return false;
@@ -1078,7 +1088,8 @@ function detectLocalPolicyCycles(
 export function validateDraftLocally(
   draft: OverrideFileV2,
   topology: PolicyTopology | null | undefined,
-  precomputedShadowing?: LocalShadowingResult
+  precomputedShadowing?: LocalShadowingResult,
+  excludeInfoNodes = true
 ): LocalizedDiagnostic[] {
   const diags: LocalizedDiagnostic[] = [];
   const staticNodeSet = new Set(topology?.staticNodes ?? []);
@@ -1257,7 +1268,8 @@ export function validateDraftLocally(
           p.egress,
           topology.staticNodes,
           filterCompiled.regex,
-          excludeCompiled.regex
+          excludeCompiled.regex,
+          excludeInfoNodes
         );
         if (!matched) {
           diags.push({

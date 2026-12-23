@@ -1,3 +1,4 @@
+use crate::core::models::AppSettings;
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -15,6 +16,58 @@ fn info_node_regex() -> &'static Regex {
 
 pub fn is_info_node(name: &str) -> bool {
     info_node_regex().is_match(name)
+}
+
+/// Global subscription node filter: built-in info-node detection plus
+/// case-insensitive substring keywords from settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InfoNodeFilter {
+    pub enabled: bool,
+    pub blocklist: Vec<String>,
+}
+
+impl InfoNodeFilter {
+    pub fn from_settings(settings: &AppSettings) -> Self {
+        Self::new(settings.filter_info_nodes, &settings.info_node_blocklist)
+    }
+
+    pub fn new(enabled: bool, blocklist: &[String]) -> Self {
+        let mut seen = HashSet::new();
+        let mut normalized = Vec::new();
+        for raw in blocklist {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+                continue;
+            }
+            let lowered = trimmed.to_lowercase();
+            if seen.insert(lowered.clone()) {
+                normalized.push(lowered);
+            }
+        }
+        Self {
+            enabled,
+            blocklist: normalized,
+        }
+    }
+
+    pub fn matches(&self, name: &str) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        if is_info_node(name) {
+            return true;
+        }
+        if self.blocklist.is_empty() {
+            return false;
+        }
+        let lower = name.to_lowercase();
+        self.blocklist.iter().any(|keyword| lower.contains(keyword))
+    }
+
+    /// Regex for Mihomo proxy-provider `exclude-filter`.
+    pub fn exclude_filter_regex(&self) -> String {
+        build_exclude_filter_regex(&self.blocklist, None)
+    }
 }
 
 /// Trim tokens, drop empty strings, and deduplicate while preserving first-seen order.
@@ -58,7 +111,18 @@ pub fn build_filter_regex(include: &[String], custom_filter: Option<&str>) -> Op
 /// Build the Mihomo `exclude-filter` regex used for `use` proxy-providers.
 /// Always includes `INFO_NODE_EXCLUDE_FILTER` and wraps every branch in `(?:...)`.
 pub fn build_exclude_filter_regex(exclude: &[String], custom_exclude: Option<&str>) -> String {
-    let mut parts = vec![format!("(?:{INFO_NODE_EXCLUDE_FILTER})")];
+    build_exclude_filter_regex_with_info(exclude, custom_exclude, true)
+}
+
+fn build_exclude_filter_regex_with_info(
+    exclude: &[String],
+    custom_exclude: Option<&str>,
+    include_info_nodes: bool,
+) -> String {
+    let mut parts = Vec::new();
+    if include_info_nodes {
+        parts.push(format!("(?:{INFO_NODE_EXCLUDE_FILTER})"));
+    }
     if let Some(tok) = token_alternation_regex(exclude) {
         parts.push(format!("(?:{tok})"));
     }
@@ -91,13 +155,13 @@ pub struct EvaluatedFilterEgress {
 }
 
 /// Validate custom & combined regexes and evaluate static nodes against a `filter` egress.
-/// Info nodes are always excluded.
 pub fn evaluate_filter_egress(
     static_nodes: &[String],
     include: &[String],
     exclude: &[String],
     custom_filter: Option<&str>,
     custom_exclude: Option<&str>,
+    exclude_info_nodes: bool,
 ) -> Result<EvaluatedFilterEgress, FilterRegexError> {
     let include_norm = normalize_tokens(include);
     let exclude_norm = normalize_tokens(exclude);
@@ -128,11 +192,17 @@ pub fn evaluate_filter_egress(
         })?;
     }
 
-    let provider_exclude_filter = build_exclude_filter_regex(&exclude_norm, custom_exclude_trimmed);
-    Regex::new(&provider_exclude_filter).map_err(|err| FilterRegexError {
-        field: "egress.customExclude",
-        reason: err.to_string(),
-    })?;
+    let provider_exclude_filter = build_exclude_filter_regex_with_info(
+        &exclude_norm,
+        custom_exclude_trimmed,
+        exclude_info_nodes,
+    );
+    if !provider_exclude_filter.is_empty() {
+        Regex::new(&provider_exclude_filter).map_err(|err| FilterRegexError {
+            field: "egress.customExclude",
+            reason: err.to_string(),
+        })?;
+    }
 
     let has_include_criteria = !include_norm.is_empty() || custom_filter_re.is_some();
     let mut seen = HashSet::new();
@@ -140,7 +210,7 @@ pub fn evaluate_filter_egress(
 
     for node in static_nodes {
         let name = node.trim();
-        if name.is_empty() || is_info_node(name) {
+        if name.is_empty() || (exclude_info_nodes && is_info_node(name)) {
             continue;
         }
         let included = if !has_include_criteria {

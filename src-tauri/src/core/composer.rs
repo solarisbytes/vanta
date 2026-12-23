@@ -4,7 +4,7 @@ use crate::core::models::{
     ProfileRuleEntry, SyntheticGroup,
 };
 use crate::core::policy::diagnostics;
-use crate::core::policy::filter::{is_info_node, INFO_NODE_EXCLUDE_FILTER};
+use crate::core::policy::filter::InfoNodeFilter;
 use crate::t;
 use regex::Regex;
 use serde_yaml_ng::{Mapping, Value};
@@ -41,6 +41,8 @@ pub struct ComposeOptions {
     pub probe_url: String,
     /// Enabled policy `id -> name` map so source-level `dialer-proxy` can target user policies.
     pub policy_names: BTreeMap<String, String>,
+    /// Global subscription info-node filter. Defaults to disabled for pure composition callers.
+    pub info_node_filter: InfoNodeFilter,
 }
 
 impl Default for ComposeOptions {
@@ -51,6 +53,7 @@ impl Default for ComposeOptions {
             auto_group_name: "AUTO".to_string(),
             probe_url: DEFAULT_PROBE_URL.to_string(),
             policy_names: BTreeMap::new(),
+            info_node_filter: InfoNodeFilter::default(),
         }
     }
 }
@@ -65,6 +68,11 @@ impl ComposeOptions {
             probe_url,
             ..Self::default()
         }
+    }
+
+    pub fn with_info_node_filter(mut self, info_node_filter: InfoNodeFilter) -> Self {
+        self.info_node_filter = info_node_filter;
+        self
     }
 }
 
@@ -215,7 +223,16 @@ pub fn compose_sources(
         && sources[0].dialer_proxy.is_none()
     {
         let src = &sources[0];
-        let root = parse_source_root(src)?;
+        let mut root = parse_source_root(src)?;
+        let filter_changed = apply_info_node_filter_to_root(&mut root, &options.info_node_filter);
+        let filtered_yaml = if filter_changed {
+            Some(
+                serde_yaml_ng::to_string(&Value::Mapping(root.clone()))
+                    .map_err(|e| t!("config.composer.synthesizeRuntimeFailed", e = e))?,
+            )
+        } else {
+            None
+        };
         let proxy_count = root
             .get(Value::from("proxies"))
             .and_then(Value::as_sequence)
@@ -329,7 +346,7 @@ pub fn compose_sources(
             Vec::new(),
         );
         return Ok(ComposeOutput {
-            yaml: src.raw_yaml.to_string(),
+            yaml: filtered_yaml.unwrap_or_else(|| src.raw_yaml.to_string()),
             diagnostics: ComposeDiagnostics {
                 source_count: 1,
                 proxy_count,
@@ -348,10 +365,11 @@ pub fn compose_sources(
     // Step 0: parse all sources and reject unsupported features (`sub-rules` / `SUB-RULE`).
     let mut parsed_sources = Vec::with_capacity(sources.len());
     for src in sources {
-        let root_map = parse_source_root(src)?;
+        let mut root_map = parse_source_root(src)?;
         if src.mode == CompositionSourceMode::Full {
             reject_sub_rules(&root_map, src.label)?;
         }
+        apply_info_node_filter_to_root(&mut root_map, &options.info_node_filter);
         parsed_sources.push(ParsedSource {
             input: src,
             root_map,
@@ -782,14 +800,10 @@ fn assemble_synthetic_entry_topology(
         );
         auto_group.insert(Value::from("type"), Value::from("url-test"));
         auto_group.insert(Value::from("include-all"), Value::from(true));
-        let has_usable_nodes_or_providers = buckets.iter().any(|bucket| {
-            !bucket.proxy_providers.is_empty()
-                || bucket.proxy_names.iter().any(|name| !is_info_node(name))
-        });
-        if has_usable_nodes_or_providers {
+        if options.info_node_filter.enabled {
             auto_group.insert(
                 Value::from("exclude-filter"),
-                Value::from(INFO_NODE_EXCLUDE_FILTER),
+                Value::from(options.info_node_filter.exclude_filter_regex()),
             );
         }
         auto_group.insert(Value::from("url"), Value::from(options.probe_url.as_str()));
@@ -828,6 +842,301 @@ fn assemble_synthetic_entry_topology(
         source_profile_id: None,
         source_profile_name: None,
     });
+}
+
+fn apply_info_node_filter_to_root(root: &mut Mapping, filter: &InfoNodeFilter) -> bool {
+    if !filter.enabled {
+        return false;
+    }
+    let mut changed = false;
+    let mut dropped: HashSet<String> = HashSet::new();
+
+    if let Some(proxies) = root
+        .get_mut(Value::from("proxies"))
+        .and_then(Value::as_sequence_mut)
+    {
+        let before = proxies.len();
+        proxies.retain(|proxy| {
+            let Some(map) = proxy.as_mapping() else {
+                return true;
+            };
+            let Some(name) = map
+                .get(Value::from("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            else {
+                return true;
+            };
+            if filter.matches(name) {
+                dropped.insert(name.to_string());
+                false
+            } else {
+                true
+            }
+        });
+        if proxies.len() != before {
+            changed = true;
+        }
+    }
+
+    if dropped.is_empty() {
+        changed |= apply_provider_exclude_filter(root, filter);
+        return changed;
+    }
+
+    if let Some(proxies) = root
+        .get_mut(Value::from("proxies"))
+        .and_then(Value::as_sequence_mut)
+    {
+        for proxy in proxies.iter_mut() {
+            if let Some(map) = proxy.as_mapping_mut() {
+                changed |= remove_dropped_target_key(map, "dialer-proxy", &dropped);
+            }
+        }
+    }
+
+    if let Some(groups) = root
+        .get_mut(Value::from("proxy-groups"))
+        .and_then(Value::as_sequence_mut)
+    {
+        for group in groups.iter_mut() {
+            let Some(map) = group.as_mapping_mut() else {
+                continue;
+            };
+            changed |= remove_dropped_target_key(map, "dialer-proxy", &dropped);
+            let mut became_empty = false;
+            if let Some(seq) = map
+                .get_mut(Value::from("proxies"))
+                .and_then(Value::as_sequence_mut)
+            {
+                let before = seq.len();
+                seq.retain(|item| {
+                    item.as_str()
+                        .map(str::trim)
+                        .is_none_or(|name| !dropped.contains(name))
+                });
+                if seq.len() != before {
+                    changed = true;
+                }
+                became_empty = before > 0 && seq.is_empty();
+            }
+            if became_empty {
+                if group_has_effective_other_sources(map) {
+                    map.remove(Value::from("proxies"));
+                } else {
+                    map.insert(
+                        Value::from("proxies"),
+                        Value::Sequence(vec![Value::from("DIRECT")]),
+                    );
+                }
+                changed = true;
+            }
+        }
+    }
+
+    if let Some(providers) = root
+        .get_mut(Value::from("proxy-providers"))
+        .and_then(Value::as_mapping_mut)
+    {
+        for provider in providers.values_mut() {
+            let Some(map) = provider.as_mapping_mut() else {
+                continue;
+            };
+            changed |= remove_dropped_target_key(map, "proxy", &dropped);
+            if let Some(override_map) = map
+                .get_mut(Value::from("override"))
+                .and_then(Value::as_mapping_mut)
+            {
+                changed |= remove_dropped_target_key(override_map, "dialer-proxy", &dropped);
+            }
+        }
+    }
+
+    if let Some(providers) = root
+        .get_mut(Value::from("rule-providers"))
+        .and_then(Value::as_mapping_mut)
+    {
+        for provider in providers.values_mut() {
+            if let Some(map) = provider.as_mapping_mut() {
+                changed |= remove_dropped_target_key(map, "proxy", &dropped);
+            }
+        }
+    }
+
+    let main_group = root_main_group(root);
+    let mut dropped_terminal_match = false;
+    if let Some(rules) = root
+        .get_mut(Value::from("rules"))
+        .and_then(Value::as_sequence_mut)
+    {
+        let (rules_changed, dropped_terminal) = prune_rule_sequence(rules, &dropped);
+        changed |= rules_changed;
+        dropped_terminal_match = dropped_terminal;
+    }
+    if dropped_terminal_match {
+        let has_terminal = root
+            .get(Value::from("rules"))
+            .and_then(Value::as_sequence)
+            .is_some_and(|rules| {
+                rules
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(is_terminal_match_rule)
+            });
+        if !has_terminal {
+            if let Some(rules) = root
+                .get_mut(Value::from("rules"))
+                .and_then(Value::as_sequence_mut)
+            {
+                rules.push(Value::from(format!("MATCH,{main_group}")));
+                changed = true;
+            }
+        }
+    }
+
+    if let Some(sub_rules) = root
+        .get_mut(Value::from("sub-rules"))
+        .and_then(Value::as_mapping_mut)
+    {
+        for seq_val in sub_rules.values_mut() {
+            let Some(seq) = seq_val.as_sequence_mut() else {
+                continue;
+            };
+            let (seq_changed, dropped_terminal) = prune_rule_sequence(seq, &dropped);
+            if seq_changed {
+                changed = true;
+            }
+            if dropped_terminal
+                && !seq
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(is_terminal_match_rule)
+            {
+                seq.push(Value::from(format!("MATCH,{main_group}")));
+                changed = true;
+            }
+        }
+    }
+
+    changed |= apply_provider_exclude_filter(root, filter);
+    changed
+}
+
+fn remove_dropped_target_key(map: &mut Mapping, key: &str, dropped: &HashSet<String>) -> bool {
+    let remove = map
+        .get(Value::from(key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|target| dropped.contains(target));
+    if remove {
+        map.remove(Value::from(key));
+    }
+    remove
+}
+
+fn group_has_effective_other_sources(map: &Mapping) -> bool {
+    [
+        "include-all",
+        "include-all-proxies",
+        "include-all-providers",
+    ]
+    .iter()
+    .any(|key| map.get(Value::from(*key)).and_then(Value::as_bool) == Some(true))
+        || map
+            .get(Value::from("use"))
+            .and_then(Value::as_sequence)
+            .is_some_and(|seq| !seq.is_empty())
+}
+
+fn prune_rule_sequence(rules: &mut Vec<Value>, dropped: &HashSet<String>) -> (bool, bool) {
+    let before = rules.len();
+    let mut dropped_terminal = false;
+    rules.retain(|value| {
+        let Some(line) = value
+            .as_str()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+        else {
+            return true;
+        };
+        let Some(target) = rule_target_name(line) else {
+            return true;
+        };
+        if dropped.contains(&target) {
+            if is_terminal_match_rule(line) {
+                dropped_terminal = true;
+            }
+            false
+        } else {
+            true
+        }
+    });
+    (rules.len() != before, dropped_terminal)
+}
+
+fn apply_provider_exclude_filter(root: &mut Mapping, filter: &InfoNodeFilter) -> bool {
+    let Some(providers) = root
+        .get_mut(Value::from("proxy-providers"))
+        .and_then(Value::as_mapping_mut)
+    else {
+        return false;
+    };
+    let filter_regex = filter.exclude_filter_regex();
+    let mut changed = false;
+    for provider in providers.values_mut() {
+        let Some(map) = provider.as_mapping_mut() else {
+            continue;
+        };
+        let existing = map
+            .get(Value::from("exclude-filter"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|expr| !expr.is_empty());
+        let combined = match existing {
+            Some(expr) => format!("{filter_regex}|(?:{expr})"),
+            None => filter_regex.clone(),
+        };
+        if existing != Some(combined.as_str()) {
+            map.insert(Value::from("exclude-filter"), Value::from(combined));
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn rule_target_name(line: &str) -> Option<String> {
+    let fields = split_top_level_fields(line.trim());
+    let rule_type = fields.first()?.trim().to_ascii_uppercase();
+    let target = if rule_type == "MATCH" || rule_type == "FINAL" {
+        fields.get(1)?
+    } else {
+        fields.get(2)?
+    };
+    let target = target.trim();
+    (!target.is_empty()).then(|| target.to_string())
+}
+
+fn root_main_group(root: &Mapping) -> String {
+    let group_map: HashMap<String, String> = root
+        .get(Value::from("proxy-groups"))
+        .and_then(Value::as_sequence)
+        .map(|groups| {
+            groups
+                .iter()
+                .filter_map(|group| {
+                    group
+                        .as_mapping()
+                        .and_then(|map| map.get(Value::from("name")))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(|name| (name.to_string(), name.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    resolve_main_group(root, &group_map)
 }
 
 fn parse_source_root(src: &SourceInput<'_>) -> Result<Mapping, String> {
@@ -1896,19 +2205,13 @@ fn build_source_selector_group(
     let mut map = Mapping::new();
     map.insert(Value::from("name"), Value::from(name));
     map.insert(Value::from("type"), Value::from("select"));
-    let usable_proxies: Vec<&String> = proxy_names.iter().filter(|p| !is_info_node(p)).collect();
-    let effective_proxies: Vec<&String> = if usable_proxies.is_empty() && provider_keys.is_empty() {
-        proxy_names.iter().collect()
-    } else {
-        usable_proxies
-    };
-    if !effective_proxies.is_empty() {
+    if !proxy_names.is_empty() {
         map.insert(
             Value::from("proxies"),
             Value::Sequence(
-                effective_proxies
-                    .into_iter()
-                    .map(|p| Value::from(p.as_str()))
+                proxy_names
+                    .iter()
+                    .map(|name| Value::from(name.as_str()))
                     .collect(),
             ),
         );
@@ -2264,6 +2567,7 @@ fn extract_rule_origins(
 mod tests {
     use super::*;
     use crate::core::config_engine::is_safe_relative_provider_path;
+    use crate::core::policy::filter::INFO_NODE_EXCLUDE_FILTER;
 
     fn parse_yaml(raw: &str) -> Mapping {
         serde_yaml_ng::from_str::<Value>(raw)
@@ -3011,5 +3315,373 @@ proxies:
             err.contains("pa") || err.contains("Deleted") || err.contains("不存在"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn info_node_filter_drops_matching_nodes_and_cleans_references() {
+        let raw = r#"
+proxies:
+  - { name: "HK 01", type: ss, server: 1.1.1.1, port: 443 }
+  - { name: "HK 02", type: ss, server: 2.2.2.2, port: 443, dialer-proxy: "剩余流量：100G" }
+  - { name: "剩余流量：100G", type: ss, server: 3.3.3.3, port: 443 }
+  - { name: "Test Node", type: ss, server: 4.4.4.4, port: 443 }
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies: ["HK 01", "HK 02", "剩余流量：100G", "Test Node", "DIRECT"]
+  - name: "Info Only"
+    type: select
+    proxies: ["剩余流量：100G"]
+rules:
+  - DOMAIN,example.com,剩余流量：100G
+  - MATCH,PROXY
+"#;
+        let out = compose_sources(
+            &[SourceInput {
+                profile_id: "p1",
+                label: "Airport",
+                mode: CompositionSourceMode::Full,
+                raw_yaml: raw,
+                dialer_proxy: None,
+            }],
+            &ComposeOptions::default()
+                .with_info_node_filter(InfoNodeFilter::new(true, &["test node".to_string()])),
+        )
+        .unwrap();
+        let root = parse_yaml(&out.yaml);
+        assert_eq!(out.topology.static_nodes, vec!["HK 01", "HK 02"]);
+        assert_eq!(out.diagnostics.proxy_count, 2);
+        assert_eq!(
+            string_seq(group_by_name(&root, "PROXY"), "proxies"),
+            vec!["HK 01", "HK 02", "DIRECT"]
+        );
+        assert_eq!(
+            string_seq(group_by_name(&root, "Info Only"), "proxies"),
+            vec!["DIRECT"]
+        );
+        assert_eq!(string_seq(&root, "rules"), vec!["MATCH,PROXY"]);
+        let hk02 = root
+            .get(Value::from("proxies"))
+            .and_then(Value::as_sequence)
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_mapping)
+            .find(|m| m.get(Value::from("name")).and_then(Value::as_str) == Some("HK 02"))
+            .unwrap();
+        assert!(!hk02.contains_key(Value::from("dialer-proxy")));
+    }
+
+    #[test]
+    fn info_node_filter_merges_provider_exclude_filter_and_respects_toggle() {
+        let raw = r#"
+proxies: []
+proxy-providers:
+  main:
+    type: http
+    url: https://example.com/sub.yaml
+    path: providers/main.yaml
+    exclude-filter: "维护"
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    use: ["main"]
+rules:
+  - MATCH,PROXY
+"#;
+        let enabled = compose_sources(
+            &[SourceInput {
+                profile_id: "p1",
+                label: "Airport",
+                mode: CompositionSourceMode::Full,
+                raw_yaml: raw,
+                dialer_proxy: None,
+            }],
+            &ComposeOptions::default()
+                .with_info_node_filter(InfoNodeFilter::new(true, &["倍率".to_string()])),
+        )
+        .unwrap();
+        let root = parse_yaml(&enabled.yaml);
+        let provider = root
+            .get(Value::from("proxy-providers"))
+            .and_then(Value::as_mapping)
+            .and_then(|m| m.get(Value::from("main")))
+            .and_then(Value::as_mapping)
+            .unwrap();
+        let exclude = provider
+            .get(Value::from("exclude-filter"))
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(exclude.contains(INFO_NODE_EXCLUDE_FILTER));
+        assert!(exclude.contains("倍率"));
+        assert!(exclude.contains("维护"));
+
+        let disabled = compose_sources(
+            &[SourceInput {
+                profile_id: "p1",
+                label: "Airport",
+                mode: CompositionSourceMode::Full,
+                raw_yaml: raw,
+                dialer_proxy: None,
+            }],
+            &ComposeOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(disabled.yaml, raw);
+    }
+
+    #[test]
+    fn info_node_filter_cleans_non_proxy_references_and_sub_rules() {
+        let raw = r#"
+proxies:
+  - { name: "HK 01", type: ss, server: 1.1.1.1, port: 443 }
+  - { name: "剩余流量：100G", type: ss, server: 3.3.3.3, port: 443 }
+proxy-providers:
+  sub1:
+    type: http
+    url: https://example.com/sub.yaml
+    path: providers/sub1.yaml
+    proxy: "剩余流量：100G"
+    override:
+      dialer-proxy: "剩余流量：100G"
+rule-providers:
+  rules1:
+    type: http
+    behavior: classical
+    url: https://example.com/rules.yaml
+    path: providers/rules1.yaml
+    proxy: "剩余流量：100G"
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies: ["HK 01", "剩余流量：100G"]
+    dialer-proxy: "剩余流量：100G"
+sub-rules:
+  sub1:
+    - DOMAIN,example.com,剩余流量：100G
+    - MATCH,剩余流量：100G
+rules:
+  - DOMAIN,example.org,剩余流量：100G
+  - MATCH,PROXY
+"#;
+        let out = compose_sources(
+            &[SourceInput {
+                profile_id: "p1",
+                label: "Airport",
+                mode: CompositionSourceMode::Full,
+                raw_yaml: raw,
+                dialer_proxy: None,
+            }],
+            &ComposeOptions::default().with_info_node_filter(InfoNodeFilter::new(true, &[])),
+        )
+        .unwrap();
+        let root = parse_yaml(&out.yaml);
+        let group = group_by_name(&root, "PROXY");
+        assert!(!group.contains_key(Value::from("dialer-proxy")));
+        let provider = root
+            .get(Value::from("proxy-providers"))
+            .and_then(Value::as_mapping)
+            .and_then(|m| m.get(Value::from("sub1")))
+            .and_then(Value::as_mapping)
+            .unwrap();
+        assert!(!provider.contains_key(Value::from("proxy")));
+        assert!(!provider
+            .get(Value::from("override"))
+            .and_then(Value::as_mapping)
+            .is_some_and(|o| o.contains_key(Value::from("dialer-proxy"))));
+        let rule_provider = root
+            .get(Value::from("rule-providers"))
+            .and_then(Value::as_mapping)
+            .and_then(|m| m.get(Value::from("rules1")))
+            .and_then(Value::as_mapping)
+            .unwrap();
+        assert!(!rule_provider.contains_key(Value::from("proxy")));
+        let sub_rules = root
+            .get(Value::from("sub-rules"))
+            .and_then(Value::as_mapping)
+            .and_then(|m| m.get(Value::from("sub1")))
+            .and_then(Value::as_sequence)
+            .unwrap();
+        let sub_lines: Vec<String> = sub_rules
+            .iter()
+            .filter_map(Value::as_str)
+            .map(ToOwned::to_owned)
+            .collect();
+        assert_eq!(sub_lines, vec!["MATCH,PROXY"]);
+        assert_eq!(string_seq(&root, "rules"), vec!["MATCH,PROXY"]);
+    }
+
+    #[test]
+    fn info_node_filter_treats_false_or_empty_group_sources_as_empty() {
+        let raw = r#"
+proxies:
+  - { name: "HK 01", type: ss, server: 1.1.1.1, port: 443 }
+  - { name: "剩余流量：100G", type: ss, server: 3.3.3.3, port: 443 }
+proxy-groups:
+  - name: "FalseInclude"
+    type: select
+    proxies: ["剩余流量：100G"]
+    include-all: false
+  - name: "EmptyUse"
+    type: select
+    proxies: ["剩余流量：100G"]
+    use: []
+  - name: "TrueInclude"
+    type: select
+    proxies: ["剩余流量：100G"]
+    include-all: true
+rules:
+  - MATCH,PROXY
+"#;
+        let out = compose_sources(
+            &[SourceInput {
+                profile_id: "p1",
+                label: "Airport",
+                mode: CompositionSourceMode::Full,
+                raw_yaml: raw,
+                dialer_proxy: None,
+            }],
+            &ComposeOptions::default().with_info_node_filter(InfoNodeFilter::new(true, &[])),
+        )
+        .unwrap();
+        let root = parse_yaml(&out.yaml);
+        assert_eq!(
+            string_seq(group_by_name(&root, "FalseInclude"), "proxies"),
+            vec!["DIRECT"]
+        );
+        assert_eq!(
+            string_seq(group_by_name(&root, "EmptyUse"), "proxies"),
+            vec!["DIRECT"]
+        );
+        let true_include = group_by_name(&root, "TrueInclude");
+        assert!(!true_include.contains_key(Value::from("proxies")));
+        assert_eq!(
+            true_include
+                .get(Value::from("include-all"))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn info_node_filter_respects_toggle_for_multi_source_selector_group() {
+        let primary = r#"
+proxies:
+  - { name: "HK 01", type: ss, server: 1.1.1.1, port: 443 }
+proxy-groups:
+  - name: "节点选择"
+    type: select
+    proxies: ["HK 01", "DIRECT"]
+rules:
+  - MATCH,节点选择
+"#;
+        let backup = r#"
+proxies:
+  - { name: "JP 01", type: ss, server: 2.2.2.2, port: 443 }
+  - { name: "剩余流量：100G", type: ss, server: 3.3.3.3, port: 443 }
+"#;
+        let inputs = [
+            SourceInput {
+                profile_id: "p-main",
+                label: "主力",
+                mode: CompositionSourceMode::Full,
+                raw_yaml: primary,
+                dialer_proxy: None,
+            },
+            SourceInput {
+                profile_id: "p-backup",
+                label: "备用",
+                mode: CompositionSourceMode::NodesOnly,
+                raw_yaml: backup,
+                dialer_proxy: None,
+            },
+        ];
+        let enabled = compose_sources(
+            &inputs,
+            &ComposeOptions::default().with_info_node_filter(InfoNodeFilter::new(true, &[])),
+        )
+        .unwrap();
+        let enabled_root = parse_yaml(&enabled.yaml);
+        assert_eq!(
+            string_seq(group_by_name(&enabled_root, "备用"), "proxies"),
+            vec!["JP 01"]
+        );
+
+        let disabled = compose_sources(&inputs, &ComposeOptions::default()).unwrap();
+        let disabled_root = parse_yaml(&disabled.yaml);
+        assert_eq!(
+            string_seq(group_by_name(&disabled_root, "备用"), "proxies"),
+            vec!["JP 01", "剩余流量：100G"]
+        );
+    }
+
+    #[test]
+    fn info_node_filter_terminal_match_falls_back_to_main_group() {
+        let raw = r#"
+proxies:
+  - { name: "HK 01", type: ss, server: 1.1.1.1, port: 443 }
+  - { name: "剩余流量：100G", type: ss, server: 3.3.3.3, port: 443 }
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies: ["HK 01", "剩余流量：100G"]
+rules:
+  - MATCH,剩余流量：100G
+"#;
+        let out = compose_sources(
+            &[SourceInput {
+                profile_id: "p1",
+                label: "Airport",
+                mode: CompositionSourceMode::Full,
+                raw_yaml: raw,
+                dialer_proxy: None,
+            }],
+            &ComposeOptions::default().with_info_node_filter(InfoNodeFilter::new(true, &[])),
+        )
+        .unwrap();
+        let root = parse_yaml(&out.yaml);
+        assert_eq!(string_seq(&root, "rules"), vec!["MATCH,PROXY"]);
+    }
+
+    #[test]
+    fn info_node_filter_escapes_provider_keyword_regex() {
+        let raw = r#"
+proxies: []
+proxy-providers:
+  main:
+    type: http
+    url: https://example.com/sub.yaml
+    path: providers/main.yaml
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    use: ["main"]
+rules:
+  - MATCH,PROXY
+"#;
+        let out = compose_sources(
+            &[SourceInput {
+                profile_id: "p1",
+                label: "Airport",
+                mode: CompositionSourceMode::Full,
+                raw_yaml: raw,
+                dialer_proxy: None,
+            }],
+            &ComposeOptions::default()
+                .with_info_node_filter(InfoNodeFilter::new(true, &["A.B+[x]".to_string()])),
+        )
+        .unwrap();
+        let root = parse_yaml(&out.yaml);
+        let exclude = root
+            .get(Value::from("proxy-providers"))
+            .and_then(Value::as_mapping)
+            .and_then(|m| m.get(Value::from("main")))
+            .and_then(Value::as_mapping)
+            .and_then(|m| m.get(Value::from("exclude-filter")))
+            .and_then(Value::as_str)
+            .unwrap();
+        assert!(exclude.contains(r"a\.b\+\[x\]"));
+        let re = Regex::new(exclude).unwrap();
+        assert!(re.is_match("A.B+[x] node"));
+        assert!(!re.is_match("A-B-x node"));
     }
 }

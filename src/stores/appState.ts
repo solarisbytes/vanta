@@ -110,6 +110,8 @@ export interface CoreSliceState {
   controllerPort: number;
   controllerAddr: string;
   bypassList: string;
+  filterInfoNodes: boolean;
+  infoNodeBlocklist: string[];
   autostart: boolean;
   silentStart: boolean;
   traySpeed: boolean;

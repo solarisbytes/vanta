@@ -214,8 +214,11 @@ pub async fn verify_rule_effect(
             note: None,
         }],
     };
-    let compiled =
-        policy::compile_validated(composed.as_ref().map(|output| &output.topology), &draft)?;
+    let compiled = policy::compile_validated_with_info_node_filter(
+        composed.as_ref().map(|output| &output.topology),
+        &draft,
+        settings.filter_info_nodes,
+    )?;
     let line = compiled
         .compiled_rules
         .first()

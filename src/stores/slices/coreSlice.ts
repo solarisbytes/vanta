@@ -83,6 +83,8 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
   controllerPort: 9097,
   controllerAddr: "127.0.0.1:9097",
   bypassList: "127.0.0.1, localhost, *.local, 192.168.0.0/16, 10.0.0.0/8",
+  filterInfoNodes: true,
+  infoNodeBlocklist: [],
   autostart: false,
   silentStart: false,
   traySpeed: false,

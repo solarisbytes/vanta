@@ -61,6 +61,18 @@
         "title": "托盘显示速率"
       }
     },
+    "subscription": {
+      "section": "订阅与节点",
+      "filterInfoNodes": {
+        "title": "过滤信息节点",
+        "description": "移除剩余流量、到期时间、官网等无服务器信息的条目，并从策略组引用中清理。"
+      },
+      "blocklist": {
+        "title": "自定义屏蔽词",
+        "count_one": "{{count}} 个词",
+        "count_other": "{{count}} 个词"
+      }
+    },
     "general": {
       "section": "常规与内核",
       "autostart": {
@@ -596,6 +608,21 @@
         "edit": "编辑第 {{index}} 条绕过规则",
         "remove": "删除第 {{index}} 条绕过规则",
         "hint": "支持通配符域名与 CIDR 网段，例如 127.0.0.1、*.local、192.168.0.0/16。"
+      },
+      "infoNodeBlocklist": {
+        "title": "信息节点屏蔽词",
+        "section": "屏蔽词",
+        "description": "节点名包含任意一个词即会被移除，不区分大小写，更改后立即生效。内置规则已覆盖剩余流量、到期时间等常见条目。",
+        "placeholder": "例如 倍率、测试、Traffic",
+        "inputAriaLabel": "输入屏蔽词",
+        "add": "添加",
+        "empty": "暂无自定义屏蔽词",
+        "removeAria": "移除屏蔽词 {{value}}",
+        "duplicate": "已存在相同屏蔽词",
+        "tooLong": "屏蔽词不能超过 64 个字符",
+        "maxEntries": "最多支持 64 个屏蔽词",
+        "saveFailed": "保存失败，请重试",
+        "invalid": "屏蔽词不能为空或包含控制字符"
       }
     },
     "backup": {

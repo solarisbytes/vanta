@@ -145,6 +145,8 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
                 : settings.activeProfileId
                   ? { sources: [{ profileId: settings.activeProfileId, mode: "full" }] }
                   : { sources: [] },
+            filterInfoNodes: settings.filterInfoNodes ?? true,
+            infoNodeBlocklist: settings.infoNodeBlocklist ?? [],
             autoTestOnStartup: settings.autoTestOnStartup ?? true,
             autoTestOnEnter: settings.autoTestOnEnter ?? true,
             autoTestIntervalMin: settings.autoTestIntervalMin ?? 60,

@@ -57,6 +57,12 @@ pub struct AppSettings {
     /// Multi-profile composition recipe; index 0 is highest priority.
     #[serde(default)]
     pub composition: ProfileComposition,
+    /// 过滤订阅中的信息节点（剩余流量、到期时间等无服务器信息的条目）
+    #[serde(default = "default_true")]
+    pub filter_info_nodes: bool,
+    /// 额外的节点名屏蔽词（不区分大小写的子串匹配）
+    #[serde(default)]
+    pub info_node_blocklist: Vec<String>,
     /// 启动内核后自动测速一次
     #[serde(default = "default_true")]
     pub auto_test_on_startup: bool,
@@ -225,6 +231,8 @@ pub const DEFAULT_TUN_STACK: &str = "mixed";
 pub const DEFAULT_DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
 pub const MAX_BYPASS_ENTRIES: usize = 64;
 pub const MAX_PINNED_TRAY_GROUPS: usize = 3;
+pub const MAX_INFO_NODE_BLOCKLIST: usize = 64;
+pub const MAX_INFO_NODE_KEYWORD_CHARS: usize = 64;
 
 fn default_tun_stack() -> String {
     DEFAULT_TUN_STACK.to_string()
@@ -381,6 +389,37 @@ fn sanitize_bypass_entries(entries: Vec<BypassEntry>) -> Vec<BypassEntry> {
     out
 }
 
+pub fn normalize_info_node_keyword(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_INFO_NODE_KEYWORD_CHARS
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(t!(
+            "core.models.app.invalidInfoNodeKeyword",
+            value = trimmed
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn sanitize_info_node_blocklist(entries: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for raw in entries {
+        let Ok(keyword) = normalize_info_node_keyword(&raw) else {
+            continue;
+        };
+        if seen.insert(keyword.to_lowercase()) {
+            out.push(keyword);
+            if out.len() >= MAX_INFO_NODE_BLOCKLIST {
+                break;
+            }
+        }
+    }
+    out
+}
+
 fn sanitize_pinned_tray_groups(groups: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -473,6 +512,8 @@ pub struct AppSettingsView {
     pub find_process_mode: String,
     pub active_profile_id: Option<String>,
     pub composition: ProfileComposition,
+    pub filter_info_nodes: bool,
+    pub info_node_blocklist: Vec<String>,
     pub auto_test_on_startup: bool,
     pub auto_test_on_enter: bool,
     pub auto_test_interval_min: u32,
@@ -519,6 +560,8 @@ impl From<&AppSettings> for AppSettingsView {
             find_process_mode: settings.find_process_mode.clone(),
             active_profile_id: settings.active_profile_id.clone(),
             composition: settings.composition.clone(),
+            filter_info_nodes: settings.filter_info_nodes,
+            info_node_blocklist: settings.info_node_blocklist.clone(),
             auto_test_on_startup: settings.auto_test_on_startup,
             auto_test_on_enter: settings.auto_test_on_enter,
             auto_test_interval_min: settings.auto_test_interval_min,
@@ -586,6 +629,8 @@ impl Default for AppSettings {
             find_process_mode: default_find_process_mode(),
             active_profile_id: None,
             composition: ProfileComposition::default(),
+            filter_info_nodes: true,
+            info_node_blocklist: Vec::new(),
             auto_test_on_startup: true,
             auto_test_on_enter: true,
             auto_test_interval_min: default_auto_test_interval(),
@@ -630,6 +675,8 @@ pub struct SettingsPatch {
     pub silent_start: Option<bool>,
     pub tray_speed: Option<bool>,
     pub find_process_mode: Option<String>,
+    pub filter_info_nodes: Option<bool>,
+    pub info_node_blocklist: Option<Vec<String>>,
     pub auto_test_on_startup: Option<bool>,
     pub auto_test_on_enter: Option<bool>,
     pub auto_test_interval_min: Option<u32>,
@@ -732,6 +779,17 @@ impl SettingsPatch {
                 normalize_and_validate_bypass_entry(entry)?;
             }
         }
+        if let Some(ref entries) = self.info_node_blocklist {
+            if entries.len() > MAX_INFO_NODE_BLOCKLIST {
+                return Err(t!(
+                    "core.models.app.infoNodeBlocklistMax",
+                    max = MAX_INFO_NODE_BLOCKLIST
+                ));
+            }
+            for entry in entries {
+                normalize_info_node_keyword(entry)?;
+            }
+        }
         if let Some(ref url) = self.delay_test_url {
             if !is_valid_delay_test_url(url) {
                 return Err(t!("core.models.app.invalidDelayTestUrl"));
@@ -769,6 +827,7 @@ impl AppSettings {
             self.tun_stack = default_tun_stack();
         }
         self.bypass_entries = sanitize_bypass_entries(self.bypass_entries);
+        self.info_node_blocklist = sanitize_info_node_blocklist(self.info_node_blocklist);
         if !is_valid_delay_test_url(&self.delay_test_url) {
             self.delay_test_url = default_delay_test_url();
         } else {
@@ -843,6 +902,12 @@ impl AppSettings {
         }
         if let Some(ref v) = patch.find_process_mode {
             self.find_process_mode = v.clone();
+        }
+        if let Some(v) = patch.filter_info_nodes {
+            self.filter_info_nodes = v;
+        }
+        if let Some(ref v) = patch.info_node_blocklist {
+            self.info_node_blocklist = sanitize_info_node_blocklist(v.clone());
         }
         if let Some(v) = patch.auto_test_on_startup {
             self.auto_test_on_startup = v;
@@ -1010,5 +1075,27 @@ mod tests {
         assert_eq!(src.profile_id, "p1");
         assert_eq!(src.mode, CompositionSourceMode::NodesOnly);
         assert_eq!(src.dialer_proxy, None);
+    }
+
+    #[test]
+    fn info_node_blocklist_sanitizes_and_validates_keywords() {
+        let settings = AppSettings {
+            info_node_blocklist: vec![
+                "  Traffic  ".into(),
+                "traffic".into(),
+                "".into(),
+                "bad\nkeyword".into(),
+            ],
+            ..AppSettings::default()
+        }
+        .sanitized();
+        assert_eq!(settings.info_node_blocklist, vec!["Traffic".to_string()]);
+        assert!(settings.filter_info_nodes);
+
+        let patch = SettingsPatch {
+            info_node_blocklist: Some(vec!["bad\nkeyword".into()]),
+            ..SettingsPatch::default()
+        };
+        assert!(patch.validate().is_err());
     }
 }

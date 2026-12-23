@@ -12,6 +12,7 @@ import { GeodataSection } from "@/components/settings/GeodataSection";
 import { LoggingSection } from "@/components/settings/LoggingSection";
 import { NetworkSection } from "@/components/settings/NetworkSection";
 import { SoftwareUpdateSection } from "@/components/settings/SoftwareUpdateSection";
+import { SubscriptionSection } from "@/components/settings/SubscriptionSection";
 import { SystemHealthSection } from "@/components/settings/SystemHealthSection";
 import { BackupSection } from "@/components/settings/BackupSection";
 import { focusSettingsControl } from "@/components/settings/SettingsSection";
@@ -91,6 +92,7 @@ export function SettingsPage() {
         <SystemHealthSection />
         <AppearanceSection />
         <NetworkSection />
+        <SubscriptionSection />
         <DnsProtectionSection />
         <EffectiveConfigSection />
         <AutomationSection />

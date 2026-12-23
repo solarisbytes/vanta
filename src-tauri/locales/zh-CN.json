@@ -163,6 +163,8 @@
         "invalidDelayTestUrl": "测速 URL 必须为有效的 https:// 地址",
         "pinnedTrayGroupsMax": "托盘固定策略组最多 {{max}} 个",
         "invalidPinnedTrayGroup": "托盘固定策略组名称不能为空",
+        "infoNodeBlocklistMax": "信息节点屏蔽词最多 {{max}} 个",
+        "invalidInfoNodeKeyword": "屏蔽词不能为空、超过 64 个字符或包含控制字符: {{value}}",
         "invalidGlobalShortcut": "无效的全局快捷键: {{value}}",
         "duplicateGlobalShortcut": "全局快捷键重复: {{value}}",
         "remoteRulesIntervalRange": "远程规则包更新间隔不能超过 8760 小时"

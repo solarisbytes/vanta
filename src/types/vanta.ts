@@ -73,6 +73,8 @@ export interface AppSettings {
   findProcessMode: FindProcessMode;
   activeProfileId?: string | null;
   composition?: ProfileComposition;
+  filterInfoNodes: boolean;
+  infoNodeBlocklist: string[];
   autoTestOnStartup: boolean;
   autoTestOnEnter: boolean;
   autoTestIntervalMin: number;

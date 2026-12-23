@@ -214,7 +214,11 @@ pub fn merge_config_yaml(
     settings: &AppSettings,
     overrides: &OverrideFileV2,
 ) -> Result<String, String> {
-    let compiled = policy::compile_validated(composed.map(|output| &output.topology), overrides)?;
+    let compiled = policy::compile_validated_with_info_node_filter(
+        composed.map(|output| &output.topology),
+        overrides,
+        settings.filter_info_nodes,
+    )?;
     merge_config_yaml_with_plan(composed, settings, &compiled)
 }
 
@@ -225,7 +229,11 @@ pub fn merge_config_yaml_with_sources(
     sources: &SourcesFile,
     paths: &AppPaths,
 ) -> Result<String, String> {
-    let compiled = policy::compile_validated(composed.map(|output| &output.topology), overrides)?;
+    let compiled = policy::compile_validated_with_info_node_filter(
+        composed.map(|output| &output.topology),
+        overrides,
+        settings.filter_info_nodes,
+    )?;
     merge_config_yaml_with_plan_and_sources(
         composed, settings, &compiled, overrides, sources, paths,
     )
@@ -239,7 +247,14 @@ pub fn merge_config_yaml_with_plan_and_sources(
     sources: &SourcesFile,
     paths: &AppPaths,
 ) -> Result<String, String> {
-    let remote = compile_remote_for_composed(composed, compiled, overrides, sources, paths);
+    let remote = compile_remote_for_composed(
+        composed,
+        compiled,
+        overrides,
+        sources,
+        paths,
+        settings.filter_info_nodes,
+    );
     merge_config_yaml_with_plan_and_remote(composed, settings, compiled, Some(&remote))
 }
 
@@ -249,6 +264,7 @@ pub fn compile_remote_for_composed(
     overrides: &OverrideFileV2,
     sources: &SourcesFile,
     paths: &AppPaths,
+    exclude_info_nodes: bool,
 ) -> RemoteCompileOutput {
     let source_yaml = composed
         .map(|output| output.yaml.as_str())
@@ -279,6 +295,7 @@ pub fn compile_remote_for_composed(
         &overrides.policies,
         &local_rule_lines,
         &existing_provider_names,
+        exclude_info_nodes,
     )
 }
 
@@ -976,7 +993,11 @@ pub fn build_rule_plan_from_composed(
     settings: &AppSettings,
     overrides: &OverrideFileV2,
 ) -> Result<Vec<PlannedRule>, String> {
-    let compiled = policy::compile_validated(composed.map(|output| &output.topology), overrides)?;
+    let compiled = policy::compile_validated_with_info_node_filter(
+        composed.map(|output| &output.topology),
+        overrides,
+        settings.filter_info_nodes,
+    )?;
     Ok(build_rule_plan_from_compiled(composed, settings, &compiled))
 }
 
@@ -987,8 +1008,19 @@ pub fn build_rule_plan_from_composed_with_sources(
     sources: &SourcesFile,
     paths: &AppPaths,
 ) -> Result<Vec<PlannedRule>, String> {
-    let compiled = policy::compile_validated(composed.map(|output| &output.topology), overrides)?;
-    let remote = compile_remote_for_composed(composed, &compiled, overrides, sources, paths);
+    let compiled = policy::compile_validated_with_info_node_filter(
+        composed.map(|output| &output.topology),
+        overrides,
+        settings.filter_info_nodes,
+    )?;
+    let remote = compile_remote_for_composed(
+        composed,
+        &compiled,
+        overrides,
+        sources,
+        paths,
+        settings.filter_info_nodes,
+    );
     Ok(build_rule_plan_from_compiled_inner(
         composed,
         settings,
@@ -2972,6 +3004,27 @@ rules:
         assert!(!group.contains_key(Value::from("filter")));
         assert!(!group.contains_key(Value::from("exclude-filter")));
 
+        let mut settings_off = settings.clone();
+        settings_off.filter_info_nodes = false;
+        let merged_off = merge_config_yaml(
+            raw_composed(Some(RAW_STATIC)).as_ref(),
+            &settings_off,
+            &OverrideFileV2 {
+                version: OVERRIDES_VERSION_V2,
+                policies: vec![policy.clone()],
+                rules: vec![],
+            },
+        )
+        .unwrap();
+        let parsed_off: Value = serde_yaml_ng::from_str(&merged_off).unwrap();
+        let group_off = parsed_off["proxy-groups"].as_sequence().unwrap()[0]
+            .as_mapping()
+            .unwrap();
+        assert_eq!(
+            string_sequence(&group_off[&Value::from("proxies")]),
+            vec!["HK 01", "剩余流量：100G"]
+        );
+
         // With proxy-providers, `use`, `filter`, and `exclude-filter` (with INFO_NODE_EXCLUDE_FILTER merged) are emitted.
         const RAW_WITH_PROVIDER: &str = r#"
 proxies:
@@ -3016,6 +3069,73 @@ rules:
         assert!(exclude_re.is_match("试验节点"));
         assert!(exclude_re.is_match("广告节点"));
         assert!(!exclude_re.is_match("HK 01"));
+
+        let merged_off = merge_config_yaml(
+            raw_composed(Some(RAW_WITH_PROVIDER)).as_ref(),
+            &settings_off,
+            &OverrideFileV2 {
+                version: OVERRIDES_VERSION_V2,
+                policies: vec![Policy {
+                    id: "pol-ai000001".into(),
+                    name: "AI 精选".into(),
+                    enabled: true,
+                    egress: Egress::Filter {
+                        include: vec!["HK".into()],
+                        exclude: vec!["试验".into()],
+                        custom_filter: None,
+                        custom_exclude: Some("^广告".into()),
+                    },
+                    scheduler: Scheduler::Select,
+                    merged_groups: vec![],
+                    matched_rules: vec![],
+                    placements: vec![],
+                }],
+                rules: vec![],
+            },
+        )
+        .unwrap();
+        let parsed_off: Value = serde_yaml_ng::from_str(&merged_off).unwrap();
+        let group_off = parsed_off["proxy-groups"].as_sequence().unwrap()[0]
+            .as_mapping()
+            .unwrap();
+        let exclude_off = group_off[&Value::from("exclude-filter")].as_str().unwrap();
+        let exclude_off_re = Regex::new(exclude_off).unwrap();
+        assert!(!exclude_off_re.is_match("剩余流量：100G"));
+        assert!(exclude_off_re.is_match("试验节点"));
+        assert!(exclude_off_re.is_match("广告节点"));
+
+        let merged_off_no_excludes = merge_config_yaml(
+            raw_composed(Some(RAW_WITH_PROVIDER)).as_ref(),
+            &settings_off,
+            &OverrideFileV2 {
+                version: OVERRIDES_VERSION_V2,
+                policies: vec![Policy {
+                    id: "pol-ai000001".into(),
+                    name: "AI 精选".into(),
+                    enabled: true,
+                    egress: Egress::Filter {
+                        include: vec!["HK".into()],
+                        exclude: vec![],
+                        custom_filter: None,
+                        custom_exclude: None,
+                    },
+                    scheduler: Scheduler::Select,
+                    merged_groups: vec![],
+                    matched_rules: vec![],
+                    placements: vec![],
+                }],
+                rules: vec![],
+            },
+        )
+        .unwrap();
+        let parsed_off_no_excludes: Value =
+            serde_yaml_ng::from_str(&merged_off_no_excludes).unwrap();
+        let group_off_no_excludes = parsed_off_no_excludes["proxy-groups"]
+            .as_sequence()
+            .unwrap()[0]
+            .as_mapping()
+            .unwrap();
+        assert!(!group_off_no_excludes.contains_key(Value::from("exclude-filter")));
     }
 
     #[test]

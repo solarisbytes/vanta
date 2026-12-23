@@ -10,6 +10,7 @@ use crate::core::models::{
 };
 use crate::core::paths::{discover_mihomo_binary, AppPaths};
 use crate::core::policy;
+use crate::core::policy::filter::InfoNodeFilter;
 use crate::core::profile_store::{self, OverridesDiskOutcome};
 use crate::core::startup_guard::{self, StartupGuard, STABLE_UPTIME_MS};
 use crate::core::storage::LoadOutcome;
@@ -266,6 +267,7 @@ struct ComposeCacheKey {
     profiles: Vec<(String, String, CompositionSourceMode, i64, u64, u64)>,
     policy_names: std::collections::BTreeMap<String, String>,
     probe_url: String,
+    info_node_filter: InfoNodeFilter,
 }
 
 fn enabled_policy_names(overrides: &OverrideFileV2) -> std::collections::BTreeMap<String, String> {
@@ -290,6 +292,7 @@ fn build_compose_cache_key(
     composition: &ProfileComposition,
     policy_names: &std::collections::BTreeMap<String, String>,
     probe_url: &str,
+    info_node_filter: &InfoNodeFilter,
 ) -> ComposeCacheKey {
     let all_profiles = profile_store::load_profiles(paths);
     let mut entries = Vec::with_capacity(composition.sources.len());
@@ -324,6 +327,7 @@ fn build_compose_cache_key(
         profiles: entries,
         policy_names: policy_names.clone(),
         probe_url: probe_url.to_string(),
+        info_node_filter: info_node_filter.clone(),
     }
 }
 
@@ -335,6 +339,7 @@ fn compose_sources_with_mode(
     strict_missing: bool,
     policy_names: &std::collections::BTreeMap<String, String>,
     probe_url: &str,
+    info_node_filter: &InfoNodeFilter,
 ) -> Result<Option<ComposeOutput>, String> {
     if composition.is_empty() {
         return Ok(None);
@@ -395,7 +400,8 @@ fn compose_sources_with_mode(
         &ComposeOptions::with_policy_names_and_probe_url(
             policy_names.clone(),
             probe_url.to_string(),
-        ),
+        )
+        .with_info_node_filter(info_node_filter.clone()),
     )
     .map(Some)
 }
@@ -568,6 +574,7 @@ impl CoreManager {
                         true,
                         &std::collections::BTreeMap::new(),
                         crate::core::models::effective_delay_test_url(&settings),
+                        &InfoNodeFilter::from_settings(&settings),
                     )
                     .and_then(|opt| {
                         opt.map(|out| out.topology)
@@ -974,17 +981,24 @@ impl CoreManager {
         *self.pending_v1_migration.lock().await = None;
     }
 
+    pub async fn current_info_node_filter(&self) -> InfoNodeFilter {
+        let settings = self.settings.lock().await;
+        InfoNodeFilter::from_settings(&settings)
+    }
+
     pub fn compose_for_with_overrides(
         &self,
         composition: &ProfileComposition,
         yaml_overrides: &std::collections::HashMap<String, String>,
         overrides: &OverrideFileV2,
+        info_node_filter: &InfoNodeFilter,
     ) -> Result<Option<ComposeOutput>, String> {
         self.compose_for_with_labels_and_overrides(
             composition,
             yaml_overrides,
             &std::collections::HashMap::new(),
             Some(overrides),
+            info_node_filter,
         )
     }
 
@@ -994,6 +1008,7 @@ impl CoreManager {
         yaml_overrides: &std::collections::HashMap<String, String>,
         label_overrides: &std::collections::HashMap<String, String>,
         overrides: Option<&OverrideFileV2>,
+        info_node_filter: &InfoNodeFilter,
     ) -> Result<Option<ComposeOutput>, String> {
         let policy_names = match overrides {
             Some(overrides) => enabled_policy_names(overrides),
@@ -1007,6 +1022,7 @@ impl CoreManager {
             false,
             &policy_names,
             crate::core::models::DEFAULT_DELAY_TEST_URL,
+            info_node_filter,
         )
     }
 
@@ -1039,8 +1055,14 @@ impl CoreManager {
             return Ok(None);
         }
         let probe_url = crate::core::models::effective_delay_test_url(settings);
-        let cache_key =
-            build_compose_cache_key(&self.paths, &settings.composition, policy_names, probe_url);
+        let info_node_filter = InfoNodeFilter::from_settings(settings);
+        let cache_key = build_compose_cache_key(
+            &self.paths,
+            &settings.composition,
+            policy_names,
+            probe_url,
+            &info_node_filter,
+        );
         if let Ok(guard) = self.compose_cache.lock() {
             if let Some((cached_key, cached_output)) = guard.as_ref() {
                 if *cached_key == cache_key {
@@ -1056,6 +1078,7 @@ impl CoreManager {
             strict_missing,
             policy_names,
             probe_url,
+            &info_node_filter,
         )?;
         if let Some(ref value) = output {
             if let Ok(mut guard) = self.compose_cache.lock() {
@@ -1351,6 +1374,7 @@ impl CoreManager {
                 &overrides.policies,
                 &source.bindings,
                 &intents,
+                settings.filter_info_nodes,
             )
             .map_err(|diag| {
                 crate::core::sources::diagnostics::message_for(&diag.code, &diag.params)
@@ -2313,6 +2337,7 @@ impl CoreManager {
         overrides: &OverrideFileV2,
     ) -> Result<(), String> {
         let sources = self.sources.lock().await.clone();
+        let exclude_info_nodes = self.settings.lock().await.filter_info_nodes;
         for source in sources.sources.iter().filter(|source| source.enabled) {
             let mut intents: Vec<String> = source
                 .sets
@@ -2330,6 +2355,7 @@ impl CoreManager {
                 &overrides.policies,
                 &source.bindings,
                 &intents,
+                exclude_info_nodes,
             )
             .map_err(|diag| {
                 crate::core::sources::diagnostics::message_for(&diag.code, &diag.params)
@@ -2370,6 +2396,7 @@ impl CoreManager {
             false,
             &policy_names,
             crate::core::models::effective_delay_test_url(&settings),
+            &InfoNodeFilter::from_settings(&settings),
         )?;
         let sources = self.sources.lock().await.clone();
         let synthesized = merge_config_yaml_with_sources(
