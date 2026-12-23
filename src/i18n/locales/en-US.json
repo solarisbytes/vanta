@@ -1557,6 +1557,9 @@
     "myRules": {
       "title": "My rules",
       "beforeProfile": "Applied before profile rules",
+      "templates": "Templates",
+      "appSplit": "App routing",
+      "misroute": "Misroute check",
       "add": "Add rule",
       "searchAriaLabel": "Search my rules",
       "searchPlaceholder": "Search my rules",
@@ -1586,7 +1589,20 @@
       "searchPlaceholder": "Search type, payload, or target",
       "filterAriaLabel": "Filter runtime rules by source",
       "filter": {
-        "all": "All sources"
+        "all": "All sources",
+        "matchedOnly": "Matched only"
+      },
+      "sortAriaLabel": "Sort runtime rules",
+      "sort": {
+        "order": "Evaluation order",
+        "hits": "Most hits"
+      },
+      "stats": {
+        "ariaLabel": "Rule hit statistics",
+        "totalHits": "Total hits",
+        "matchedRules": "Matched rules",
+        "matchFallback": "Fallback MATCH",
+        "checkMisroute": "Check misroutes"
       },
       "sources": {
         "custom": "My rules",
@@ -1758,6 +1774,110 @@
       "bindingsTitle": "Slot bindings",
       "saveBindings": "Save bindings",
       "savingBindings": "Saving…"
+    },
+    "templates": {
+      "title": "Rule templates",
+      "subtitle": "Added rules enter the pending draft and take effect after clicking Save and apply. Raw profiles are never modified.",
+      "closeLabel": "Close rule templates",
+      "directSection": "Direct & anti-misroute",
+      "directSectionDesc": "Route common domestic sites, banking, Apple CN CDNs, and LAN traffic directly to avoid slowdown or risk checks.",
+      "proxySection": "Scenario proxy",
+      "proxySectionDesc": "Route common services to a chosen proxy group.",
+      "proxyTargetLabel": "Proxy target",
+      "proxyTargetAria": "Choose target for scenario proxy templates",
+      "noProxyTarget": "No proxy group is available for scenario proxy templates. Direct templates can still be added.",
+      "add": "Add",
+      "allCovered": "All covered",
+      "newCount": "+{{count}} new",
+      "coveredCount": "{{count}} covered",
+      "draftNote": "Template rules are added to your draft; review and apply them in My rules.",
+      "items": {
+        "domestic-direct": {
+          "name": "Domestic websites direct",
+          "description": "Common Chinese shopping, media, and social domains (JD, Taobao, Bilibili, WeChat, Douyin, etc.)."
+        },
+        "cn-finance-direct": {
+          "name": "Chinese banking & payment direct",
+          "description": "Major Chinese banks and UnionPay domains to reduce proxy-triggered security checks."
+        },
+        "apple-cn-direct": {
+          "name": "Apple China CDN direct",
+          "description": "Direct routing for Apple App Store, iCloud, and software update CDNs."
+        },
+        "lan-direct": {
+          "name": "LAN & private networks direct",
+          "description": "Local suffixes (.local / .lan) and RFC1918/CGNAT ranges routed directly with no-resolve."
+        },
+        "ai-proxy": {
+          "name": "AI services proxy",
+          "description": "Route ChatGPT / OpenAI, Claude, Gemini, Perplexity, and Cursor through proxy."
+        },
+        "streaming-proxy": {
+          "name": "Streaming media proxy",
+          "description": "Route Netflix, Disney+, YouTube, Spotify, HBO, and Twitch through proxy."
+        }
+      }
+    },
+    "misroute": {
+      "title": "Misroute diagnostics",
+      "subtitle": "Detect domestic sites or LAN addresses routed through proxy",
+      "closeLabel": "Close misroute diagnostics",
+      "localOnlyNotice": "100% local analysis: based solely on observed active connections and matched rules. No HTTPS decryption or external lookups.",
+      "findingsTitle": "Suspected misroutes",
+      "coreStoppedTitle": "Core is not running",
+      "coreStoppedDesc": "Start the core to observe active connections and check for misroutes, or add common direct rules from templates now.",
+      "emptyTitle": "No suspected misroutes detected",
+      "emptyDesc": "No domestic domains or private network addresses were observed going through proxy in recent connections.",
+      "openTemplates": "Open rule templates",
+      "kinds": {
+        "domesticViaMatch": "Fallback proxy",
+        "privateViaProxy": "LAN via proxy",
+        "domesticViaProxy": "Domestic via proxy"
+      },
+      "connectionCount_one": "{{count}} connection",
+      "connectionCount_other": "{{count}} connections",
+      "sampleHost": "e.g. {{host}}",
+      "addDirect": "Add direct",
+      "alreadyCovered": "Direct added",
+      "shadowedByPolicy": "Controlled by policy \"{{policy}}\"",
+      "editPolicy": "Edit policy",
+      "diagnose": "Diagnose"
+    },
+    "appSplit": {
+      "title": "App split routing",
+      "subtitle": "Configure direct or proxy rules for specific apps; changes enter the pending draft",
+      "closeLabel": "Close app split routing",
+      "findProcessOffWarning": "Process detection (find-process-mode) is currently off. App rules will not match and running apps cannot be collected.",
+      "openProcessSettings": "Open settings",
+      "configuredTitle": "Configured app rules",
+      "configuredEmpty": "No app rules yet. Add one from active apps below or enter a process name manually.",
+      "targetAriaLabel": "Select target policy for app {{app}}",
+      "deleteRuleAria": "Delete rule for app {{app}}",
+      "runningTitle": "Active running apps",
+      "runningDesc": "Observed from active core connections; host application folders are never scanned.",
+      "refresh": "Refresh",
+      "coreStoppedHint": "Core is not running, so active apps are unavailable. You can still manage configured rules or add one manually below.",
+      "loadingApps": "Loading active apps…",
+      "loadAppsError": "Could not load active apps",
+      "noRunningApps": "No active apps with process info observed.",
+      "allRunningConfigured": "All observed active apps already have rules configured above.",
+      "connectionCount_one": "{{count}} connection",
+      "connectionCount_other": "{{count}} connections",
+      "quickDirect": "Direct",
+      "quickProxy": "Proxy",
+      "manualTitle": "Add app by name",
+      "manualDesc": "Enter a process name (no commas) to add a PROCESS-NAME rule, or update an existing independent rule in place.",
+      "manualNameLabel": "Process name",
+      "manualPlaceholder": "e.g. curl, Discord, Spotify.exe",
+      "manualTargetLabel": "Target policy",
+      "manualTargetAria": "Target policy for manual app rule",
+      "addButton": "Add",
+      "errors": {
+        "emptyName": "Enter a process name",
+        "missingTarget": "Select a target policy",
+        "invalidProcess": "Process name contains unsupported characters (commas or newlines)",
+        "policyOwnedDuplicate": "This process is already managed by a policy. Edit it inside that policy."
+      }
     }
   },
   "proxyModes": {

@@ -1,7 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { OverrideFileV2, PolicyWorkspace } from "@/types/vanta";
+import type { ConnectionItem, OverrideFileV2, PolicyWorkspace, RuleItem } from "@/types/vanta";
 import { useAppStore } from "@/stores/useAppStore";
 import { RulesPage } from "./Rules";
 
@@ -59,7 +59,11 @@ beforeEach(() => {
   useAppStore.setState({
     activePage: "rules",
     coreRunning: true,
+    mode: "rule",
     rules: [],
+    connections: [],
+    findProcessMode: "strict",
+    targetDiagnostics: { open: false, target: "", probeNode: null },
     groups: [{ name: "PROXY", type: "Selector", now: "DIRECT", all: ["DIRECT"] }],
     policySaved: initialOverrides,
     policyDraft: initialOverrides,
@@ -74,6 +78,11 @@ beforeEach(() => {
     selectedPolicyId: null,
     openPolicy: vi.fn((id?: string | null) => {
       useAppStore.setState({ activePage: "policies", selectedPolicyId: id ?? null });
+    }),
+    openTargetDiagnostics: vi.fn((target?: string, probeNode?: string | null) => {
+      useAppStore.setState({
+        targetDiagnostics: { open: true, target: target ?? "", probeNode: probeNode ?? null },
+      });
     }),
   });
 });
@@ -175,5 +184,141 @@ describe("RulesPage v2 integration", () => {
     if (myRulesTab) await user.click(myRulesTab);
 
     expect(screen.getByText(/MATCH\/FINAL 未放在最后/)).toBeTruthy();
+  });
+
+  it("opens rule templates drawer, adds rules to pending draft, and reveals the unsaved Apply bar", async () => {
+    const user = userEvent.setup();
+    render(<RulesPage />);
+
+    await user.click(screen.getByRole("button", { name: "场景模板" }));
+    const dialog = screen.getByRole("dialog", { name: "规则场景模板" });
+    const appleHeading = within(dialog).getByText("Apple 中国 CDN 直连");
+    const appleRow = appleHeading.closest("div.group") as HTMLElement;
+    await user.click(within(appleRow).getByRole("button", { name: "添加" }));
+
+    expect(screen.queryByRole("dialog", { name: "规则场景模板" })).toBeNull();
+    expect(screen.getByRole("button", { name: "保存并应用" })).toBeTruthy();
+    expect(
+      useAppStore
+        .getState()
+        .policyDraft.rules.some((rule) => rule.condition === "DOMAIN-SUFFIX,aaplimg.com")
+    ).toBe(true);
+  });
+
+  it("opens misroute drawer from MyRulesEditor and RuntimeRules, adds direct rule, and closes drawer before target diagnostics", async () => {
+    const user = userEvent.setup();
+    const misroutedConn: ConnectionItem = {
+      id: "conn-1",
+      host: "item.jd.com",
+      destinationIP: "1.2.3.4",
+      sourceIP: "127.0.0.1",
+      network: "tcp",
+      type: "HTTPS",
+      chains: ["PROXY", "US-01"],
+      rule: "MATCH",
+      rulePayload: "",
+      upload: 0,
+      download: 0,
+      uploadSpeed: 0,
+      downloadSpeed: 0,
+      startTime: Date.now(),
+    };
+    const runtimeRules: RuleItem[] = [
+      { id: 0, type: "MATCH", payload: "", proxy: "PROXY", extra: { hitCount: 3 } },
+    ];
+    useAppStore.setState({ connections: [misroutedConn], rules: runtimeRules });
+    render(<RulesPage />);
+
+    const misrouteTrigger = screen.getByRole("button", { name: /误伤诊断/ });
+    expect(within(misrouteTrigger).getByText("1")).toBeTruthy();
+    await user.click(misrouteTrigger);
+
+    const drawer = screen.getByRole("dialog", { name: "误伤诊断" });
+    expect(within(drawer).getByText("jd.com")).toBeTruthy();
+    await user.click(within(drawer).getByRole("button", { name: "添加直连" }));
+    expect(
+      useAppStore
+        .getState()
+        .policyDraft.rules.some(
+          (rule) =>
+            rule.condition === "DOMAIN-SUFFIX,jd.com" &&
+            rule.target.kind === "builtin" &&
+            rule.target.name === "DIRECT"
+        )
+    ).toBe(true);
+
+    await user.click(within(drawer).getByRole("button", { name: "诊断" }));
+    expect(screen.queryByRole("dialog", { name: "误伤诊断" })).toBeNull();
+    expect(useAppStore.getState().openTargetDiagnostics).toHaveBeenCalledWith("item.jd.com");
+
+    await user.click(screen.getByRole("radio", { name: "运行规则" }));
+    await user.click(await screen.findByRole("button", { name: "排查误伤" }));
+    expect(screen.getByRole("dialog", { name: "误伤诊断" })).toBeTruthy();
+  });
+
+  it("opens app split routing drawer and adds a manual process rule into draft", async () => {
+    const user = userEvent.setup();
+    render(<RulesPage />);
+
+    await user.click(screen.getByRole("button", { name: "按应用分流" }));
+    const drawer = screen.getByRole("dialog", { name: "按应用分流" });
+
+    await user.type(within(drawer).getByLabelText("进程名"), "Discord");
+    await user.click(within(drawer).getByRole("button", { name: "添加" }));
+
+    expect(
+      useAppStore
+        .getState()
+        .policyDraft.rules.some((rule) => rule.condition === "PROCESS-NAME,Discord")
+    ).toBe(true);
+    expect(screen.getByRole("button", { name: "保存并应用" })).toBeTruthy();
+  });
+
+  it("surfaces policy-shadowed misroutes with policy deep-link that closes the drawer", async () => {
+    const user = userEvent.setup();
+    const policyOwnedJd: OverrideFileV2 = {
+      ...initialOverrides,
+      rules: [
+        ...initialOverrides.rules,
+        {
+          id: "r-pol-jd",
+          condition: "DOMAIN-SUFFIX,jd.com",
+          target: { kind: "policy", id: "pol-ai" },
+          modifiers: [],
+          enabled: true,
+        },
+      ],
+    };
+    const shadowedConn: ConnectionItem = {
+      id: "conn-shadowed",
+      host: "item.jd.com",
+      destinationIP: "1.2.3.4",
+      sourceIP: "127.0.0.1",
+      network: "tcp",
+      type: "HTTPS",
+      chains: ["AI 专用", "US-01"],
+      rule: "DOMAIN-SUFFIX",
+      rulePayload: "jd.com",
+      upload: 0,
+      download: 0,
+      uploadSpeed: 0,
+      downloadSpeed: 0,
+      startTime: Date.now(),
+    };
+    useAppStore.setState({
+      policySaved: policyOwnedJd,
+      policyDraft: policyOwnedJd,
+      connections: [shadowedConn],
+    });
+    render(<RulesPage />);
+
+    await user.click(screen.getByRole("button", { name: /误伤诊断/ }));
+    const drawer = screen.getByRole("dialog", { name: "误伤诊断" });
+    expect(within(drawer).getByText("由策略「AI 专用」控制")).toBeTruthy();
+    expect(within(drawer).queryByRole("button", { name: "添加直连" })).toBeNull();
+
+    await user.click(within(drawer).getByRole("button", { name: "查看策略" }));
+    expect(screen.queryByRole("dialog", { name: "误伤诊断" })).toBeNull();
+    expect(useAppStore.getState().openPolicy).toHaveBeenCalledWith("pol-ai");
   });
 });

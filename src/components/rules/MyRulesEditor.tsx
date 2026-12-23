@@ -10,6 +10,7 @@ import {
   SearchInput,
   Switch,
   TextButton,
+  ToolbarGroup,
 } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { createRuleId, type PolicyDraftCommand } from "@/lib/policyDraft";
@@ -32,6 +33,10 @@ interface MyRulesEditorProps {
   profileRuleCount: number | null;
   profileRuleError: boolean;
   onOpenProfileRules: () => void;
+  onOpenTemplates?: () => void;
+  onOpenApps?: () => void;
+  onOpenMisroute?: () => void;
+  uncoveredMisrouteCount?: number;
 }
 
 export function MyRulesEditor({
@@ -45,6 +50,10 @@ export function MyRulesEditor({
   profileRuleCount,
   profileRuleError,
   onOpenProfileRules,
+  onOpenTemplates,
+  onOpenApps,
+  onOpenMisroute,
+  uncoveredMisrouteCount = 0,
 }: MyRulesEditorProps) {
   const { t } = useTranslation();
   const [addOpen, setAddOpen] = useState(false);
@@ -174,15 +183,35 @@ export function MyRulesEditor({
           </Badge>
           <span className="text-caption text-fg-muted">{t("rules.myRules.beforeProfile")}</span>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button size="md" variant="secondary" onClick={() => setTestOpen(true)}>
+        <ToolbarGroup>
+          {onOpenTemplates && (
+            <Button size="sm" variant="secondary" onClick={onOpenTemplates}>
+              {t("rules.myRules.templates")}
+            </Button>
+          )}
+          {onOpenApps && (
+            <Button size="sm" variant="secondary" onClick={onOpenApps}>
+              {t("rules.myRules.appSplit")}
+            </Button>
+          )}
+          {onOpenMisroute && (
+            <Button size="sm" variant="ghost" onClick={onOpenMisroute}>
+              {t("rules.myRules.misroute")}
+              {uncoveredMisrouteCount > 0 && (
+                <Badge variant="warning" mono>
+                  {uncoveredMisrouteCount}
+                </Badge>
+              )}
+            </Button>
+          )}
+          <Button size="sm" variant="secondary" onClick={() => setTestOpen(true)}>
             {t("rules.test.open")}
           </Button>
-          <Button size="md" variant="primary" onClick={() => setAddOpen(true)}>
+          <Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
             <Icon icon={Plus} />
             {t("rules.myRules.add")}
           </Button>
-        </div>
+        </ToolbarGroup>
       </RuleToolbar>
 
       {(draftRules.length >= 8 || query.trim().length > 0) && (

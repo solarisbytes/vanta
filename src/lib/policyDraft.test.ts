@@ -141,6 +141,39 @@ describe("applyDraftCommand", () => {
     draft = applyDraftCommand(draft, { type: "deleteRule", id: "r1" });
     expect(draft.rules.map((r) => r.id)).toEqual(["r2"]);
   });
+
+  it("handles addRules with prepend, append, normalization, and empty no-op", () => {
+    const existing = makeRule("r0", "DOMAIN-SUFFIX,existing.com");
+    const base = applyDraftCommand(EMPTY_OVERRIDES_V2, { type: "addRule", rule: existing });
+
+    const unchanged = applyDraftCommand(base, { type: "addRules", rules: [] });
+    expect(unchanged).toBe(base);
+
+    const r1 = makeRule("r1", "DOMAIN-SUFFIX,first.com", {
+      note: "  trimmed note  ",
+      modifiers: [" no-resolve ", "", "  "],
+    });
+    const r2 = makeRule("r2", "DOMAIN-SUFFIX,second.com", {
+      note: "   ",
+      enabled: false,
+    });
+
+    const prepended = applyDraftCommand(base, { type: "addRules", rules: [r1, r2] });
+    expect(prepended.rules.map((r) => r.id)).toEqual(["r1", "r2", "r0"]);
+    expect(prepended.rules[0].note).toBe("trimmed note");
+    expect(prepended.rules[0].modifiers).toEqual(["no-resolve"]);
+    expect(prepended.rules[1].note).toBeUndefined();
+    expect(prepended.rules[1].enabled).toBe(false);
+
+    const r3 = makeRule("r3", "DOMAIN-SUFFIX,third.com");
+    const r4 = makeRule("r4", "DOMAIN-SUFFIX,fourth.com");
+    const appended = applyDraftCommand(prepended, {
+      type: "addRules",
+      rules: [r3, r4],
+      prepend: false,
+    });
+    expect(appended.rules.map((r) => r.id)).toEqual(["r1", "r2", "r0", "r3", "r4"]);
+  });
 });
 
 describe("policyTemplates", () => {

@@ -235,6 +235,7 @@ export type PolicyDraftCommand =
   | { type: "reorderPolicies"; ids: string[] }
   | { type: "deletePolicy"; id: string }
   | { type: "addRule"; rule: Rule; prepend?: boolean }
+  | { type: "addRules"; rules: Rule[]; prepend?: boolean }
   | { type: "updateRule"; id: string; patch: Partial<Omit<Rule, "id">> }
   | { type: "toggleRule"; id: string; enabled: boolean }
   | { type: "deleteRule"; id: string }
@@ -330,6 +331,16 @@ export function applyDraftCommand(draft: OverrideFileV2, cmd: PolicyDraftCommand
         version: 2,
         policies: draft.policies,
         rules: prepend ? [normalized, ...draft.rules] : [...draft.rules, normalized],
+      };
+    }
+    case "addRules": {
+      if (cmd.rules.length === 0) return draft;
+      const normalized = cmd.rules.map(normalizeRule);
+      const prepend = cmd.prepend ?? true;
+      return {
+        version: 2,
+        policies: draft.policies,
+        rules: prepend ? [...normalized, ...draft.rules] : [...draft.rules, ...normalized],
       };
     }
     case "updateRule":

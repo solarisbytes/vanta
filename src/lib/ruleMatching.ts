@@ -86,25 +86,40 @@ export function isIPv4(value: string): boolean {
   return parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
 }
 
-export function isIPv6(value: string): boolean {
-  const withoutZone = value.split("%")[0];
-  if (!withoutZone || !withoutZone.includes(":")) return false;
-  if (!/^[0-9a-f:.]+$/i.test(withoutZone)) return false;
-  if (withoutZone.split("::").length > 2) return false;
-  const hasCompression = withoutZone.includes("::");
-  const groups = withoutZone.split(":");
-  const nonEmpty = groups.filter((g) => g.length > 0);
-  if (hasCompression) {
-    if (nonEmpty.length > 7) return false;
-  } else if (groups.length !== 8) {
-    return false;
-  }
-  return nonEmpty.every((group, idx) => {
-    if (group.includes(".")) {
-      return idx === nonEmpty.length - 1 && isIPv4(group);
+function countIPv6SideHextets(parts: readonly string[], allowTrailingIPv4: boolean): number | null {
+  let count = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) return null;
+    if (part.includes(".")) {
+      if (!allowTrailingIPv4 || i !== parts.length - 1 || !isIPv4(part)) return null;
+      count += 2;
+    } else {
+      if (!/^[0-9a-f]{1,4}$/i.test(part)) return null;
+      count += 1;
     }
-    return /^[0-9a-f]{1,4}$/i.test(group);
-  });
+  }
+  return count;
+}
+
+export function isIPv6(value: string): boolean {
+  const bare = value.split("%")[0];
+  if (!bare || !bare.includes(":")) return false;
+  if (!/^[0-9a-f:.]+$/i.test(bare)) return false;
+  if (bare.includes(":::")) return false;
+  if (bare.startsWith(":") && !bare.startsWith("::")) return false;
+  if (bare.endsWith(":") && !bare.endsWith("::")) return false;
+  const halves = bare.split("::");
+  if (halves.length > 2) return false;
+  const hasCompression = halves.length === 2;
+  const leftParts = halves[0] ? halves[0].split(":") : [];
+  const rightParts = hasCompression && halves[1] ? halves[1].split(":") : [];
+  const leftCount = countIPv6SideHextets(leftParts, !hasCompression);
+  if (leftCount === null) return false;
+  const rightCount = countIPv6SideHextets(rightParts, hasCompression);
+  if (rightCount === null) return false;
+  const totalHextets = leftCount + rightCount;
+  return hasCompression ? totalHextets <= 7 : totalHextets === 8;
 }
 
 function isIP(value: string): boolean {

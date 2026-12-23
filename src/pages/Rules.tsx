@@ -11,17 +11,22 @@ import {
   SegmentedControl,
   ToolbarGroup,
 } from "@/components/ui";
+import { AppSplitRoutingDrawer } from "@/components/rules/AppSplitRoutingDrawer";
+import { MisrouteDiagnosticsDrawer } from "@/components/rules/MisrouteDiagnosticsDrawer";
 import { MyRulesEditor } from "@/components/rules/MyRulesEditor";
-import { RuntimeRules } from "@/components/rules/RuntimeRules";
 import { ProfileRulesView } from "@/components/rules/ProfileRulesView";
 import { RemoteRulesSection } from "@/components/rules/RemoteRulesSection";
+import { RuleTemplatesDrawer } from "@/components/rules/RuleTemplatesDrawer";
+import { RuntimeRules } from "@/components/rules/RuntimeRules";
 import { useRulesData } from "@/components/rules/useRulesData";
+import { analyzeMisroutes } from "@/lib/misrouteHeuristics";
 import { effectiveProfileRuleCount } from "@/lib/ruleRuntime";
-import { canonicalEqual } from "@/lib/policyDraft";
+import { canonicalEqual, createRuleId } from "@/lib/policyDraft";
 import { validateDraftLocally } from "@/lib/policyModel";
 import { useAppStore } from "@/stores/useAppStore";
 
 type RuleTab = "mine" | "profile" | "remote" | "runtime";
+type ActiveRuleDrawer = "templates" | "misroute" | "apps" | null;
 
 export function RulesPage() {
   const { t } = useTranslation();
@@ -48,7 +53,10 @@ export function RulesPage() {
   const composition = useAppStore((state) => state.composition);
   const coreRunning = useAppStore((state) => state.coreRunning);
   const mode = useAppStore((state) => state.mode);
+  const connections = useAppStore((state) => state.connections);
+  const targetDiagnosticsOpen = useAppStore((state) => state.targetDiagnostics.open);
   const [tab, setTab] = useState<RuleTab>("mine");
+  const [activeDrawer, setActiveDrawer] = useState<ActiveRuleDrawer>(null);
 
   const { workspace, runtime, refreshWorkspace, refreshRuntime } = useRulesData();
   const profileRulesError = workspace.error ?? workspace.data?.profileRulesError ?? null;
@@ -77,6 +85,20 @@ export function RulesPage() {
   useEffect(() => {
     if (tab === "runtime") void refreshRuntime();
   }, [tab, refreshRuntime, activeProfileId, composition, latestProfileUpdatedAt]);
+
+  useEffect(() => {
+    if (targetDiagnosticsOpen) setActiveDrawer(null);
+  }, [targetDiagnosticsOpen]);
+
+  const misrouteFindings = useMemo(
+    () => analyzeMisroutes(connections, policyDraft.rules, policyDraft.policies),
+    [connections, policyDraft.rules, policyDraft.policies]
+  );
+
+  const uncoveredMisrouteCount = useMemo(
+    () => misrouteFindings.filter((finding) => !finding.alreadyCoveredInDraft).length,
+    [misrouteFindings]
+  );
 
   const isDirty = useMemo(
     () => !canonicalEqual(policyDraft, policySaved),
@@ -120,6 +142,10 @@ export function RulesPage() {
             profileRuleCount={profileRuleCount}
             profileRuleError={Boolean(expectedRulesError)}
             onOpenProfileRules={() => setTab("profile")}
+            onOpenTemplates={() => setActiveDrawer("templates")}
+            onOpenApps={() => setActiveDrawer("apps")}
+            onOpenMisroute={() => setActiveDrawer("misroute")}
+            uncoveredMisrouteCount={uncoveredMisrouteCount}
           />
         );
       case "profile":
@@ -142,6 +168,7 @@ export function RulesPage() {
             coreRunning={coreRunning}
             mode={mode}
             onRefresh={() => void refreshRuntime()}
+            onOpenMisroute={() => setActiveDrawer("misroute")}
           />
         );
     }
@@ -163,7 +190,14 @@ export function RulesPage() {
         description={pageDescription}
         actions={
           <ToolbarGroup>
-            <Button size="sm" variant="ghost" onClick={() => openTargetDiagnostics()}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setActiveDrawer(null);
+                openTargetDiagnostics();
+              }}
+            >
               {t("targetDiagnostics.openButton")}
             </Button>
             <SegmentedControl<RuleTab>
@@ -251,6 +285,59 @@ export function RulesPage() {
       )}
 
       {renderTabContent()}
+
+      <RuleTemplatesDrawer
+        open={activeDrawer === "templates"}
+        draftRules={policyDraft.rules}
+        topology={topology}
+        policies={policyDraft.policies}
+        onApplyRules={(rules) => {
+          dispatchPolicyDraft({ type: "addRules", rules, prepend: true });
+          setTab("mine");
+          setActiveDrawer(null);
+        }}
+        onClose={() => setActiveDrawer(null)}
+      />
+
+      <MisrouteDiagnosticsDrawer
+        open={activeDrawer === "misroute"}
+        findings={misrouteFindings}
+        policies={policyDraft.policies}
+        coreRunning={coreRunning}
+        onAddDirectRule={(finding) => {
+          dispatchPolicyDraft({
+            type: "addRule",
+            rule: {
+              id: createRuleId(),
+              condition: finding.suggestedCondition,
+              target: { kind: "builtin", name: "DIRECT" },
+              modifiers: finding.suggestedModifiers,
+              enabled: true,
+            },
+            prepend: true,
+          });
+        }}
+        onOpenPolicy={(id) => {
+          setActiveDrawer(null);
+          openPolicy(id);
+        }}
+        onDiagnoseHost={(host) => {
+          setActiveDrawer(null);
+          openTargetDiagnostics(host);
+        }}
+        onOpenTemplates={() => setActiveDrawer("templates")}
+        onClose={() => setActiveDrawer(null)}
+      />
+
+      <AppSplitRoutingDrawer
+        open={activeDrawer === "apps"}
+        draftRules={policyDraft.rules}
+        policies={policyDraft.policies}
+        topology={topology}
+        coreRunning={coreRunning}
+        onDispatch={dispatchPolicyDraft}
+        onClose={() => setActiveDrawer(null)}
+      />
     </PageContainer>
   );
 }

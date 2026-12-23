@@ -1557,6 +1557,9 @@
     "myRules": {
       "title": "我的规则",
       "beforeProfile": "排在配置规则之前",
+      "templates": "场景模板",
+      "appSplit": "按应用分流",
+      "misroute": "误伤诊断",
       "add": "添加规则",
       "searchAriaLabel": "搜索我的规则",
       "searchPlaceholder": "搜索我的规则",
@@ -1586,7 +1589,20 @@
       "searchPlaceholder": "搜索类型、内容或策略",
       "filterAriaLabel": "筛选运行时规则来源",
       "filter": {
-        "all": "全部来源"
+        "all": "全部来源",
+        "matchedOnly": "仅看有命中"
+      },
+      "sortAriaLabel": "运行时规则排序方式",
+      "sort": {
+        "order": "按匹配顺序",
+        "hits": "按命中次数"
+      },
+      "stats": {
+        "ariaLabel": "规则命中统计",
+        "totalHits": "总命中",
+        "matchedRules": "已命中规则",
+        "matchFallback": "兜底 MATCH",
+        "checkMisroute": "排查误伤"
       },
       "sources": {
         "custom": "我的规则",
@@ -1758,6 +1774,110 @@
       "bindingsTitle": "槽位绑定",
       "saveBindings": "保存绑定",
       "savingBindings": "保存中…"
+    },
+    "templates": {
+      "title": "规则场景模板",
+      "subtitle": "添加的规则会进入待保存草稿，点击「保存并应用」后生效，不会修改原始订阅。",
+      "closeLabel": "关闭规则场景模板",
+      "directSection": "国内直连与防误伤",
+      "directSectionDesc": "将常见国内站点、金融支付、Apple 中国 CDN 与局域网流量直连，避免走代理变慢或触发风控。",
+      "proxySection": "场景代理",
+      "proxySectionDesc": "按场景将常用服务固定路由到指定策略组。",
+      "proxyTargetLabel": "代理目标策略",
+      "proxyTargetAria": "选择场景代理模板的目标策略",
+      "noProxyTarget": "当前没有可用的代理策略组，无法添加代理模板；国内直连模板仍可正常添加。",
+      "add": "添加",
+      "allCovered": "全部已覆盖",
+      "newCount": "+{{count}} 条新增",
+      "coveredCount": "{{count}} 条已覆盖",
+      "draftNote": "模板规则仅加入草稿列表，请在「我的规则」中确认并应用。",
+      "items": {
+        "domestic-direct": {
+          "name": "国内常用网站直连",
+          "description": "电商、视频、社交与常用国内站点（京东、淘宝、B站、微信、抖音等）。"
+        },
+        "cn-finance-direct": {
+          "name": "国内银行与支付直连",
+          "description": "国有银行、招行与银联域名，减少走代理触发安全验证的概率。"
+        },
+        "apple-cn-direct": {
+          "name": "Apple 中国 CDN 直连",
+          "description": "App Store、iCloud 与系统更新内容分发域名直连加速。"
+        },
+        "lan-direct": {
+          "name": "局域网与私网直连",
+          "description": "本地域名（.local / .lan）与常见内网网段直连，并附带 no-resolve。"
+        },
+        "ai-proxy": {
+          "name": "AI 服务代理",
+          "description": "ChatGPT / OpenAI、Claude、Gemini、Perplexity 与 Cursor 域名走代理。"
+        },
+        "streaming-proxy": {
+          "name": "流媒体代理",
+          "description": "Netflix、Disney+、YouTube、Spotify、HBO 与 Twitch 域名走代理。"
+        }
+      }
+    },
+    "misroute": {
+      "title": "误伤诊断",
+      "subtitle": "排查国内站点或内网地址是否被误导流到代理",
+      "closeLabel": "关闭误伤诊断",
+      "localOnlyNotice": "100% 本地分析：仅基于当前内核观测到的活跃连接与命中规则判断，不解密 HTTPS，也不发起外部请求。",
+      "findingsTitle": "疑似误伤项",
+      "coreStoppedTitle": "内核未运行，暂无法观测连接",
+      "coreStoppedDesc": "启动内核并产生连接后，可在此排查国内站点或私网是否误走代理。你也可以先从规则模板添加常用直连规则。",
+      "emptyTitle": "未检测到疑似误伤",
+      "emptyDesc": "最近观测到的连接中没有发现国内域名或内网地址误走代理。",
+      "openTemplates": "打开规则模板",
+      "kinds": {
+        "domesticViaMatch": "兜底误代理",
+        "privateViaProxy": "私网走代理",
+        "domesticViaProxy": "国内走代理"
+      },
+      "connectionCount_one": "{{count}} 条连接",
+      "connectionCount_other": "{{count}} 条连接",
+      "sampleHost": "示例 {{host}}",
+      "addDirect": "添加直连",
+      "alreadyCovered": "已添加直连",
+      "shadowedByPolicy": "由策略「{{policy}}」控制",
+      "editPolicy": "查看策略",
+      "diagnose": "诊断"
+    },
+    "appSplit": {
+      "title": "按应用分流",
+      "subtitle": "为特定应用程序配置直连或代理规则，修改将进入待保存草稿",
+      "closeLabel": "关闭按应用分流",
+      "findProcessOffWarning": "进程识别（find-process-mode）当前已关闭，按应用分流规则不会生效，也无法采集活跃应用列表。",
+      "openProcessSettings": "前往开启",
+      "configuredTitle": "已配置的应用规则",
+      "configuredEmpty": "还没有按应用配置的规则，可从下方活跃应用一键添加或手动输入进程名。",
+      "targetAriaLabel": "为应用 {{app}} 选择目标策略",
+      "deleteRuleAria": "删除应用 {{app}} 的规则",
+      "runningTitle": "当前活跃应用",
+      "runningDesc": "来自内核当前观测到的活跃连接进程，不会扫描系统应用目录。",
+      "refresh": "刷新",
+      "coreStoppedHint": "内核未运行，无法读取当前活跃应用；你仍可管理上方已配置规则或在下方手动添加。",
+      "loadingApps": "正在读取活跃应用…",
+      "loadAppsError": "无法读取当前活跃应用",
+      "noRunningApps": "当前没有观测到携带进程信息的活跃应用。",
+      "allRunningConfigured": "当前观测到的活跃应用都已配置规则，可在上方直接调整目标策略。",
+      "connectionCount_one": "{{count}} 条连接",
+      "connectionCount_other": "{{count}} 条连接",
+      "quickDirect": "直连",
+      "quickProxy": "代理",
+      "manualTitle": "手动添加应用",
+      "manualDesc": "输入进程名（不含逗号），将生成 PROCESS-NAME 规则；若已有独立规则则会就地更新其目标。",
+      "manualNameLabel": "进程名",
+      "manualPlaceholder": "例如 curl、Discord、Spotify.exe",
+      "manualTargetLabel": "目标策略",
+      "manualTargetAria": "手动添加应用规则的目标策略",
+      "addButton": "添加",
+      "errors": {
+        "emptyName": "请输入进程名",
+        "missingTarget": "请选择目标策略",
+        "invalidProcess": "进程名包含不支持的字符（逗号或换行）",
+        "policyOwnedDuplicate": "该进程已由自定义策略管理，请前往对应策略修改。"
+      }
     }
   },
   "proxyModes": {
