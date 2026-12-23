@@ -164,7 +164,8 @@
         "pinnedTrayGroupsMax": "托盘固定策略组最多 {{max}} 个",
         "invalidPinnedTrayGroup": "托盘固定策略组名称不能为空",
         "invalidGlobalShortcut": "无效的全局快捷键: {{value}}",
-        "duplicateGlobalShortcut": "全局快捷键重复: {{value}}"
+        "duplicateGlobalShortcut": "全局快捷键重复: {{value}}",
+        "remoteRulesIntervalRange": "远程规则包更新间隔不能超过 8760 小时"
       }
     },
     "alerts": {
@@ -172,7 +173,10 @@
       "usageBody": "当前已使用 {{percent}}% 额度",
       "expiryTitle": "订阅即将到期 · {{name}}",
       "expirySoonBody": "距离到期不足 {{days}} 天",
-      "expiredBody": "该订阅已到期，请及时续费"
+      "expiredBody": "该订阅已到期，请及时续费",
+      "remoteStaleTitle": "远程规则包已过期：{{name}}",
+      "remoteErrorTitle": "远程规则包更新失败：{{name}}",
+      "remoteErrorBody": "请检查网络或规则包地址后重试"
     },
     "shortcuts": {
       "invalidShortcut": "快捷键格式无效: {{e}}",
@@ -602,7 +606,9 @@
     "readTrafficTrendTaskFailed": "读取流量走势任务异常: {{e}}",
     "remoteProfileNotEditable": "远程订阅不允许直接修改原 YAML，请使用覆写或另存为本地副本",
     "leakProtection": "防泄露保护",
-    "getNodeHealthReportTaskFailed": "读取节点健康报告任务异常: {{e}}"
+    "getNodeHealthReportTaskFailed": "读取节点健康报告任务异常: {{e}}",
+    "remoteSourceNotFound": "找不到远程规则包: {{id}}",
+    "remoteSourcesChanged": "远程规则包在操作期间已被修改，请重试"
   },
   "updater": {
     "core": {
@@ -787,5 +793,22 @@
   },
   "common": {
     "tunInterface": "TUN 虚拟网卡"
+  },
+  "remote": {
+    "diagnostics": {
+      "schemaUnsupported": "远程规则包格式不受支持: {{detail}}",
+      "limitExceeded": "远程规则包超出限制: {{detail}}",
+      "fetchFailed": "拉取远程规则包失败: {{detail}}",
+      "shaMismatch": "规则集 {{setId}} 的 sha256 与固定值不匹配",
+      "behaviorMismatch": "规则集 {{setId}} 内容与声明的 behavior/format 不匹配",
+      "unboundSlot": "以下意图槽位尚未绑定本地目标: {{slots}}",
+      "danglingTarget": "远程规则绑定的本地目标不可用: {{target}}",
+      "shadowed": "规则集 {{setId}} 被更早的本地规则遮蔽",
+      "stale": "远程规则包「{{name}}」使用旧快照（已过期）",
+      "snapshotMissing": "规则集 {{setId}} 的本地快照缺失或损坏",
+      "providerNameCollision": "远程规则提供者名称与现有配置冲突: {{name}}",
+      "unsupportedRuleType": "远程规则集包含不支持的规则类型: {{ruleType}}",
+      "unknown": "远程规则诊断 ({{code}})"
+    }
   }
 }

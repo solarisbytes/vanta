@@ -31,10 +31,12 @@ pub mod runtime_dns;
 pub mod scheduler;
 pub mod shortcuts;
 pub mod snapshot;
+pub mod sources;
 pub mod startup_guard;
 pub mod storage;
 pub mod traffic_stats;
 pub mod tray;
+pub mod version;
 pub mod window_state;
 
 /// Read an HTTP response body into memory while enforcing a hard byte limit.

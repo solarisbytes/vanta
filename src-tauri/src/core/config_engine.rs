@@ -5,8 +5,10 @@ use crate::core::models::{
     OverrideFileV2, PlacementPosition, PlannedRule, RuleSource, DEFAULT_CORE_LOG_LEVEL,
     DEFAULT_FIND_PROCESS_MODE, DEFAULT_TUN_STACK,
 };
+use crate::core::paths::AppPaths;
 use crate::core::policy::{self, CompiledPlacement, CompiledPolicyGroup, CompiledPolicyPlan};
 use crate::core::runtime_dns::{resolve_tun_dns_policy, TUN_DNS_POLICY_PROFILE};
+use crate::core::sources::{self, compile::RemoteCompileOutput, SourcesFile};
 use crate::t;
 use serde_yaml_ng::{Mapping, Value};
 use std::collections::{HashMap, HashSet};
@@ -216,10 +218,94 @@ pub fn merge_config_yaml(
     merge_config_yaml_with_plan(composed, settings, &compiled)
 }
 
+pub fn merge_config_yaml_with_sources(
+    composed: Option<&ComposeOutput>,
+    settings: &AppSettings,
+    overrides: &OverrideFileV2,
+    sources: &SourcesFile,
+    paths: &AppPaths,
+) -> Result<String, String> {
+    let compiled = policy::compile_validated(composed.map(|output| &output.topology), overrides)?;
+    merge_config_yaml_with_plan_and_sources(
+        composed, settings, &compiled, overrides, sources, paths,
+    )
+}
+
+pub fn merge_config_yaml_with_plan_and_sources(
+    composed: Option<&ComposeOutput>,
+    settings: &AppSettings,
+    compiled: &CompiledPolicyPlan,
+    overrides: &OverrideFileV2,
+    sources: &SourcesFile,
+    paths: &AppPaths,
+) -> Result<String, String> {
+    let remote = compile_remote_for_composed(composed, compiled, overrides, sources, paths);
+    merge_config_yaml_with_plan_and_remote(composed, settings, compiled, Some(&remote))
+}
+
+pub fn compile_remote_for_composed(
+    composed: Option<&ComposeOutput>,
+    compiled: &CompiledPolicyPlan,
+    overrides: &OverrideFileV2,
+    sources: &SourcesFile,
+    paths: &AppPaths,
+) -> RemoteCompileOutput {
+    let source_yaml = composed
+        .map(|output| output.yaml.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(DEFAULT_BASE_YAML);
+    let existing_provider_names: HashSet<String> = serde_yaml_ng::from_str::<Value>(source_yaml)
+        .ok()
+        .and_then(|root| {
+            root.get(Value::from("rule-providers"))
+                .and_then(Value::as_mapping)
+                .map(|map| {
+                    map.keys()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+        })
+        .unwrap_or_default();
+    let local_rule_lines: Vec<String> = compiled
+        .compiled_rules
+        .iter()
+        .map(|rule| rule.line.clone())
+        .collect();
+    sources::compile::compile_remote_sources(
+        paths,
+        sources,
+        composed.map(|output| &output.topology),
+        &overrides.policies,
+        &local_rule_lines,
+        &existing_provider_names,
+    )
+}
+
 pub fn merge_config_yaml_with_plan(
     composed: Option<&ComposeOutput>,
     settings: &AppSettings,
     compiled: &CompiledPolicyPlan,
+) -> Result<String, String> {
+    merge_config_yaml_with_plan_and_remote(composed, settings, compiled, None)
+}
+
+fn rule_line_is_terminal(line: &str) -> bool {
+    let rule_type = line
+        .trim()
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    rule_type == "MATCH" || rule_type == "FINAL"
+}
+
+fn merge_config_yaml_with_plan_and_remote(
+    composed: Option<&ComposeOutput>,
+    settings: &AppSettings,
+    compiled: &CompiledPolicyPlan,
+    remote: Option<&RemoteCompileOutput>,
 ) -> Result<String, String> {
     let source = composed
         .map(|output| output.yaml.as_str())
@@ -442,18 +528,55 @@ pub fn merge_config_yaml_with_plan(
         }
     }
 
-    let enabled_rules: Vec<Value> = compiled
-        .compiled_rules
-        .iter()
-        .map(|rule| Value::from(rule.line.as_str()))
-        .collect();
+    if let Some(remote) = remote {
+        if !remote.providers.is_empty() {
+            let mut provider_map = root_map
+                .get(Value::from("rule-providers"))
+                .and_then(Value::as_mapping)
+                .cloned()
+                .unwrap_or_default();
+            for (name, value) in &remote.providers {
+                if provider_map.contains_key(Value::from(name.as_str())) {
+                    return Err(sources::diagnostics::message_for(
+                        sources::diagnostics::REMOTE_PROVIDER_NAME_COLLISION,
+                        &std::collections::BTreeMap::from([("name".to_string(), name.clone())]),
+                    ));
+                }
+                provider_map.insert(Value::from(name.as_str()), value.clone());
+            }
+            set_key(root_map, "rule-providers", Value::Mapping(provider_map));
+        }
+    }
+
+    let mut non_terminal_rules: Vec<Value> = Vec::new();
+    let mut terminal_rules: Vec<Value> = Vec::new();
+    for rule in &compiled.compiled_rules {
+        if rule_line_is_terminal(&rule.line) {
+            terminal_rules.push(Value::from(rule.line.as_str()));
+        } else {
+            non_terminal_rules.push(Value::from(rule.line.as_str()));
+        }
+    }
+    let remote_rules: Vec<Value> = remote
+        .map(|output| {
+            output
+                .rules
+                .iter()
+                .map(|line| Value::from(line.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
     // Injected guard rules take precedence over both custom and profile rules.
     let guard_rules: Vec<Value> = injected_rule_lines(settings)
         .into_iter()
         .map(Value::from)
         .collect();
 
-    if !guard_rules.is_empty() || !enabled_rules.is_empty() {
+    if !guard_rules.is_empty()
+        || !non_terminal_rules.is_empty()
+        || !remote_rules.is_empty()
+        || !terminal_rules.is_empty()
+    {
         let existing_rules = root_map
             .get(Value::from("rules"))
             .and_then(|v| v.as_sequence())
@@ -461,12 +584,14 @@ pub fn merge_config_yaml_with_plan(
             .unwrap_or_default();
 
         let mut merged_rules = guard_rules;
-        merged_rules.extend(enabled_rules);
+        merged_rules.extend(non_terminal_rules);
+        merged_rules.extend(remote_rules);
+        merged_rules.extend(terminal_rules);
         merged_rules.extend(existing_rules);
         set_key(root_map, "rules", Value::Sequence(merged_rules));
     }
 
-    sanitize_runtime_map(root_map, settings.tun_enabled)?;
+    sanitize_runtime_map_with_options(root_map, settings.tun_enabled, false)?;
     serde_yaml_ng::to_string(&root)
         .map_err(|e| t!("config.composer.synthesizeRuntimeFailed", e = e))
 }
@@ -503,9 +628,10 @@ const FORBIDDEN_RUNTIME_KEYS: &[&str] = &[
     "asn",
 ];
 
-fn sanitize_runtime_map(
+fn sanitize_runtime_map_with_options(
     root_map: &mut Mapping,
     require_https_providers: bool,
+    restrict_file_providers: bool,
 ) -> Result<(), String> {
     for key in FORBIDDEN_RUNTIME_KEYS {
         root_map.remove(Value::from(*key));
@@ -518,8 +644,18 @@ fn sanitize_runtime_map(
             dns_map.remove(Value::from("listen"));
         }
     }
-    sanitize_provider_map(root_map, "proxy-providers", require_https_providers)?;
-    sanitize_provider_map(root_map, "rule-providers", require_https_providers)?;
+    sanitize_provider_map(
+        root_map,
+        "proxy-providers",
+        require_https_providers,
+        restrict_file_providers,
+    )?;
+    sanitize_provider_map(
+        root_map,
+        "rule-providers",
+        require_https_providers,
+        restrict_file_providers,
+    )?;
     Ok(())
 }
 
@@ -527,6 +663,7 @@ fn sanitize_provider_map(
     root_map: &mut Mapping,
     key: &str,
     require_https: bool,
+    restrict_file_providers: bool,
 ) -> Result<(), String> {
     let Some(value) = root_map.get_mut(Value::from(key)) else {
         return Ok(());
@@ -568,9 +705,46 @@ fn sanitize_provider_map(
             if !is_safe_relative_provider_path(path) {
                 return Err(t!("config.engine.unsafePath", key = key, path = path));
             }
+            let provider_type = provider_map
+                .get(Value::from("type"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if restrict_file_providers
+                && provider_type == "file"
+                && (key != "rule-providers" || !is_remote_snapshot_provider_path(path))
+            {
+                return Err(t!("config.engine.unsafePath", key = key, path = path));
+            }
         }
     }
     Ok(())
+}
+
+pub fn is_remote_snapshot_provider_path(path: &str) -> bool {
+    let mut segments = path.split('/');
+    let Some(root) = segments.next() else {
+        return false;
+    };
+    let Some(source_id) = segments.next() else {
+        return false;
+    };
+    let Some(set_id) = segments.next() else {
+        return false;
+    };
+    let Some(file) = segments.next() else {
+        return false;
+    };
+    if segments.next().is_some()
+        || root != "sources"
+        || !crate::core::sources::is_valid_source_id(source_id)
+        || !crate::core::sources::is_valid_identifier(set_id)
+    {
+        return false;
+    }
+    let Some((sha, ext)) = file.split_once('.') else {
+        return false;
+    };
+    crate::core::sources::is_valid_sha256_hex(sha) && matches!(ext, "yaml" | "txt" | "mrs")
 }
 
 pub fn is_safe_provider_name(name: &str) -> bool {
@@ -623,8 +797,8 @@ pub fn sanitize_runtime_yaml(raw: &str) -> Result<String, String> {
     let root_map = root
         .as_mapping_mut()
         .ok_or_else(|| t!("config.engine.runtimeYamlRootNotMapping"))?;
-    // The privileged service always requires HTTPS provider URLs.
-    sanitize_runtime_map(root_map, true)?;
+    // Root mode requires HTTPS providers and root-synced remote snapshot paths.
+    sanitize_runtime_map_with_options(root_map, true, true)?;
     validate_root_controller_settings(root_map)?;
     serde_yaml_ng::to_string(&root)
         .map_err(|e| t!("config.engine.serializeSanitizedRuntimeFailed", e = e))
@@ -691,6 +865,24 @@ pub fn build_rule_plan_from_compiled(
     settings: &AppSettings,
     compiled: &CompiledPolicyPlan,
 ) -> Vec<PlannedRule> {
+    build_rule_plan_from_compiled_inner(composed, settings, compiled, None)
+}
+
+pub fn build_rule_plan_from_compiled_with_remote(
+    composed: Option<&ComposeOutput>,
+    settings: &AppSettings,
+    compiled: &CompiledPolicyPlan,
+    remote: &RemoteCompileOutput,
+) -> Vec<PlannedRule> {
+    build_rule_plan_from_compiled_inner(composed, settings, compiled, Some(remote))
+}
+
+fn build_rule_plan_from_compiled_inner(
+    composed: Option<&ComposeOutput>,
+    settings: &AppSettings,
+    compiled: &CompiledPolicyPlan,
+    remote: Option<&RemoteCompileOutput>,
+) -> Vec<PlannedRule> {
     let mut planned = injected_rule_lines(settings)
         .into_iter()
         .enumerate()
@@ -703,14 +895,41 @@ pub fn build_rule_plan_from_compiled(
             rewritten_from: None,
         })
         .collect::<Vec<_>>();
-    planned.extend(compiled.compiled_rules.iter().map(|rule| PlannedRule {
-        id: format!("custom:{}", rule.id),
-        line: rule.line.clone(),
-        source: RuleSource::Custom,
-        source_profile_id: None,
-        source_profile_name: None,
-        rewritten_from: None,
-    }));
+    let mut custom_non_terminal = Vec::new();
+    let mut custom_terminal = Vec::new();
+    for rule in &compiled.compiled_rules {
+        let planned_rule = PlannedRule {
+            id: format!("custom:{}", rule.id),
+            line: rule.line.clone(),
+            source: RuleSource::Custom,
+            source_profile_id: None,
+            source_profile_name: None,
+            rewritten_from: None,
+        };
+        if rule_line_is_terminal(&rule.line) {
+            custom_terminal.push(planned_rule);
+        } else {
+            custom_non_terminal.push(planned_rule);
+        }
+    }
+    planned.extend(custom_non_terminal);
+    if let Some(remote) = remote {
+        planned.extend(
+            remote
+                .rules
+                .iter()
+                .enumerate()
+                .map(|(index, line)| PlannedRule {
+                    id: format!("remote:{index}"),
+                    line: line.clone(),
+                    source: RuleSource::Remote,
+                    source_profile_id: None,
+                    source_profile_name: None,
+                    rewritten_from: None,
+                }),
+        );
+    }
+    planned.extend(custom_terminal);
 
     let (origins, has_sources): (
         std::borrow::Cow<'_, [crate::core::composer::ComposedRuleOrigin]>,
@@ -759,6 +978,23 @@ pub fn build_rule_plan_from_composed(
 ) -> Result<Vec<PlannedRule>, String> {
     let compiled = policy::compile_validated(composed.map(|output| &output.topology), overrides)?;
     Ok(build_rule_plan_from_compiled(composed, settings, &compiled))
+}
+
+pub fn build_rule_plan_from_composed_with_sources(
+    composed: Option<&ComposeOutput>,
+    settings: &AppSettings,
+    overrides: &OverrideFileV2,
+    sources: &SourcesFile,
+    paths: &AppPaths,
+) -> Result<Vec<PlannedRule>, String> {
+    let compiled = policy::compile_validated(composed.map(|output| &output.topology), overrides)?;
+    let remote = compile_remote_for_composed(composed, &compiled, overrides, sources, paths);
+    Ok(build_rule_plan_from_compiled_inner(
+        composed,
+        settings,
+        &compiled,
+        Some(&remote),
+    ))
 }
 
 fn extract_default_rule_origins() -> Vec<crate::core::composer::ComposedRuleOrigin> {

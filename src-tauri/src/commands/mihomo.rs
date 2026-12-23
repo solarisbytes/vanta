@@ -135,6 +135,7 @@ pub async fn test_mihomo_node_delay(
         &[(node_name, sample)],
         &url,
         chrono::Utc::now().timestamp_millis(),
+        crate::core::models::NodeHealthSource::Manual,
     );
     Ok(delay)
 }
@@ -163,6 +164,7 @@ pub async fn test_mihomo_group_delay(
         &samples,
         &url,
         chrono::Utc::now().timestamp_millis(),
+        crate::core::models::NodeHealthSource::Group,
     );
     if settings.auto_failover_enabled {
         let _ = crate::core::node_health::maybe_failover_for_group(

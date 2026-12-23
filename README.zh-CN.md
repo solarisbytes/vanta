@@ -50,6 +50,7 @@ xattr -dr com.apple.quarantine /Applications/Vanta.app
 ## 构建与发布
 
 - `pnpm tauri:dev` / `pnpm tauri:build` —— 开发运行 / 构建发布包；`pnpm fetch:mihomo` 下载 Mihomo sidecar 到 `src-tauri/binaries/`。
+- 开发运行与本地构建的版本号带 `-dev` 后缀（如 `v0.7.0-dev`），官方发布保持纯 semver；可用 `VANTA_VERSION_SUFFIX=` 在本地构建无后缀版本。
 - 构建需要 updater 签名密钥：`.tauri/vanta-updater.key` 与 `.tauri/vanta-updater.password`，或环境变量 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；公钥位于 `src-tauri/tauri.conf.json`。
 - 推送 `v*` 标签会运行 `.github/workflows/release.yml`，发布 macOS `.dmg`（arm64/x64）、Linux `.deb`/`.rpm`/`.AppImage`、Windows `.msi`/NSIS `.exe`，以及 `latest.json`、`core-manifest.json`（含 `.sig`）与 `SHA256SUMS`。
 

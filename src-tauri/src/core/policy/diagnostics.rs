@@ -262,6 +262,9 @@ pub fn format_diagnostic_message(diag: &Diagnostic) -> String {
             from = param(diag, "from"),
             to = param(diag, "to")
         ),
+        other if crate::core::sources::diagnostics::is_remote_code(other) => {
+            crate::core::sources::diagnostics::message_for(other, &diag.params)
+        }
         other => t!("policy.diagnostics.diagnosticTitle", code = other),
     }
 }

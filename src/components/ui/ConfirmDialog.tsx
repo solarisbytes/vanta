@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { AlertTriangle } from "lucide-react";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
+import { InlineAlert } from "./InlineAlert";
 import { Modal } from "./Modal";
 
 export function ConfirmDialog({
@@ -11,6 +12,7 @@ export function ConfirmDialog({
   confirmText,
   cancelText,
   loading = false,
+  error,
   onConfirm,
   onCancel,
 }: {
@@ -20,6 +22,7 @@ export function ConfirmDialog({
   confirmText?: string;
   cancelText?: string;
   loading?: boolean;
+  error?: string | null;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 }) {
@@ -45,6 +48,11 @@ export function ConfirmDialog({
           )}
         </div>
       </div>
+      {error && (
+        <div className="px-5 pb-3">
+          <InlineAlert variant="error">{error}</InlineAlert>
+        </div>
+      )}
       <div className="flex justify-end gap-2 border-t border-line bg-subtle/40 px-5 py-3">
         <Button variant="secondary" disabled={loading} onClick={onCancel}>
           {cancelText ?? t("ui.cancel")}

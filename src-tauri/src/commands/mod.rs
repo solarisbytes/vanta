@@ -1,10 +1,11 @@
 pub mod backup;
 pub mod mihomo;
+pub mod remote;
 
 use crate::core::composer::{ComposeOutput, ComposedTopology};
 use crate::core::config_engine::{
-    build_rule_plan_from_compiled, build_rule_plan_from_composed, count_yaml_entities,
-    merge_config_yaml_with_plan,
+    build_rule_plan_from_compiled_with_remote, build_rule_plan_from_composed_with_sources,
+    compile_remote_for_composed, count_yaml_entities, merge_config_yaml_with_plan_and_sources,
 };
 use crate::core::logging::LogPolicy;
 use crate::core::manager::CoreManager;
@@ -13,7 +14,7 @@ use crate::core::models::{
     ApplyRuntimeError, CompiledPolicySummary, ComposeDiagnostics, CompositionSource,
     CompositionSourceMode, CoreUpdateStatus, GeodataStatus, GroupTargetRef, ImportPreview,
     LanAddress, LeakCheckReport, LeakProtectionStatus, LocalGeodataImportResult,
-    LocalizedDiagnostic, LogExport, LogRecord, NodeHealthReport, OverrideFileV2,
+    LocalizedDiagnostic, LogExport, LogRecord, NodeHealthReport, NodeHealthSeries, OverrideFileV2,
     OverridesUpdatedEvent, PendingDeepLink, PolicyWorkspace, ProfileComposition, ProfileFetchMode,
     ProfileMeta, Rule, RuleSource, RuleTestPair, RuleTestResult, RuleWorkspace, RuntimeStatus,
     SettingsPatch, SystemHealth, TrafficQuarters, TrafficStats, UiState, UiStatePatch,
@@ -21,6 +22,7 @@ use crate::core::models::{
 use crate::core::policy;
 use crate::core::profile_store;
 use crate::core::traffic_stats;
+use crate::core::version::app_version;
 use crate::platform::{autostart, service};
 use crate::t;
 use chrono::Utc;
@@ -44,7 +46,7 @@ pub async fn get_app_meta(core: State<'_, SharedCore>) -> Result<AppMeta, String
     let status = core.status().await;
     Ok(AppMeta {
         app_name: "Vanta".to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: app_version(),
         platform: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
         mihomo_bundled: status.binary_found,
@@ -323,8 +325,11 @@ pub async fn update_core(
 }
 
 #[tauri::command]
-pub async fn get_app_update_status(core: State<'_, SharedCore>) -> Result<AppUpdateStatus, String> {
-    Ok(core.app_update_status().await)
+pub async fn get_app_update_status(
+    app: AppHandle,
+    core: State<'_, SharedCore>,
+) -> Result<AppUpdateStatus, String> {
+    Ok(core.app_update_status(&app).await)
 }
 
 #[tauri::command]
@@ -429,6 +434,22 @@ pub async fn get_node_health_report(
 }
 
 #[tauri::command]
+pub async fn get_node_health_samples(
+    core: State<'_, SharedCore>,
+    node: String,
+    window_hours: Option<u32>,
+    limit: Option<u32>,
+) -> Result<NodeHealthSeries, String> {
+    let root = core.paths.root.clone();
+    let now = Utc::now().timestamp_millis();
+    tokio::task::spawn_blocking(move || {
+        crate::core::node_health::series(&root, &node, window_hours, limit, now)
+    })
+    .await
+    .map_err(|e| t!("commands.getNodeHealthReportTaskFailed", e = e))?
+}
+
+#[tauri::command]
 pub async fn get_settings(core: State<'_, SharedCore>) -> Result<AppSettingsView, String> {
     let mut settings = core.settings.lock().await.clone();
     settings.autostart = autostart::is_autostart_enabled();
@@ -444,8 +465,15 @@ pub async fn get_protection_overview(
 ) -> Result<ProtectionOverview, String> {
     let settings = core.settings.lock().await.clone();
     let overrides = core.overrides.lock().await.clone();
+    let sources = core.sources.lock().await.clone();
     let composed = compose_active_yaml(&core, &settings, &overrides)?;
-    let dns = crate::core::effective_config::preview(composed.as_ref(), &settings, &overrides)?;
+    let dns = crate::core::effective_config::preview_with_sources(
+        composed.as_ref(),
+        &settings,
+        &overrides,
+        &sources,
+        &core.paths,
+    )?;
     let protection = crate::core::leak_protection::status(&core).await;
     Ok(ProtectionOverview { dns, protection })
 }
@@ -510,8 +538,15 @@ pub async fn get_effective_config(
 ) -> Result<crate::core::effective_config::EffectiveConfigPreview, String> {
     let settings = core.settings.lock().await.clone();
     let overrides = core.overrides.lock().await.clone();
+    let sources = core.sources.lock().await.clone();
     let composed = compose_active_yaml(&core, &settings, &overrides)?;
-    crate::core::effective_config::preview_full(composed.as_ref(), &settings, &overrides)
+    crate::core::effective_config::preview_full_with_sources(
+        composed.as_ref(),
+        &settings,
+        &overrides,
+        &sources,
+        &core.paths,
+    )
 }
 
 #[tauri::command]
@@ -1216,6 +1251,14 @@ pub async fn rollback_profile_to_previous(
         {
             return Err(t!("core.manager.coreValidationUnavailable"));
         }
+        let candidate = core.compose_for_with_labels_and_overrides(
+            composition,
+            &yaml_overrides,
+            &std::collections::HashMap::new(),
+            Some(&overrides),
+        )?;
+        core.validate_remote_bindings_strict(candidate.as_ref().map(|c| &c.topology), &overrides)
+            .await?;
     } else {
         if !core.validate_candidate_yaml(&backup_yaml).await? {
             return Err(t!("core.manager.coreValidationUnavailable"));
@@ -1332,6 +1375,14 @@ pub async fn update_composition(
             return Err(t!("commands.profileNotFound"));
         }
     }
+    let overrides = core.overrides.lock().await.clone();
+    let candidate =
+        core.compose_for_with_overrides(&cleaned, &std::collections::HashMap::new(), &overrides)?;
+    core.validate_remote_bindings_strict(
+        candidate.as_ref().map(|output| &output.topology),
+        &overrides,
+    )
+    .await?;
 
     let previous_settings = {
         let mut settings_guard = core.settings.lock().await;
@@ -1375,6 +1426,24 @@ pub async fn activate_profile(
     if !profiles.iter().any(|p| p.id == id) {
         return Err(t!("commands.profileNotFound"));
     }
+    let overrides = core.overrides.lock().await.clone();
+    let candidate_composition = ProfileComposition {
+        sources: vec![CompositionSource {
+            profile_id: id.clone(),
+            mode: CompositionSourceMode::Full,
+            dialer_proxy: None,
+        }],
+    };
+    let candidate = core.compose_for_with_overrides(
+        &candidate_composition,
+        &std::collections::HashMap::new(),
+        &overrides,
+    )?;
+    core.validate_remote_bindings_strict(
+        candidate.as_ref().map(|output| &output.topology),
+        &overrides,
+    )
+    .await?;
     let previous_settings = {
         let mut settings_guard = core.settings.lock().await;
         let old = settings_guard.clone();
@@ -1450,6 +1519,21 @@ pub async fn save_profile_yaml(
 
     serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&yaml)
         .map_err(|e| t!("commands.yamlSyntaxError", e = e))?;
+
+    let composition = core.settings.lock().await.composition.clone();
+    if composition.contains(&id) {
+        let overrides = core.overrides.lock().await.clone();
+        let mut yaml_overrides = std::collections::HashMap::new();
+        yaml_overrides.insert(id.clone(), yaml.clone());
+        let candidate = core.compose_for_with_labels_and_overrides(
+            &composition,
+            &yaml_overrides,
+            &std::collections::HashMap::new(),
+            Some(&overrides),
+        )?;
+        core.validate_remote_bindings_strict(candidate.as_ref().map(|c| &c.topology), &overrides)
+            .await?;
+    }
 
     let backup = profile_store::read_profile_yaml(&core.paths, &id).ok();
     let previous_profiles = profiles.clone();
@@ -1544,6 +1628,8 @@ pub async fn delete_profile(
         let candidate =
             core.compose_for_with_overrides(&next, &std::collections::HashMap::new(), &overrides)?;
         policy::compile_validated(candidate.as_ref().map(|c| &c.topology), &overrides)?;
+        core.validate_remote_bindings_strict(candidate.as_ref().map(|c| &c.topology), &overrides)
+            .await?;
     }
 
     profile_store::delete_profile(&core.paths, &id)?;
@@ -1659,8 +1745,20 @@ pub async fn test_rule_match(
     if let Some(rules) = rules {
         overrides.rules = rules;
     }
+    let sources = core.sources.lock().await.clone();
     let composed = compose_active_yaml(&core, &settings, &overrides)?;
-    let planned = build_rule_plan_from_composed(composed.as_ref(), &settings, &overrides)?;
+    let mut planned = build_rule_plan_from_composed_with_sources(
+        composed.as_ref(),
+        &settings,
+        &overrides,
+        &sources,
+        &core.paths,
+    )?;
+    crate::core::sources::compile::expand_rule_plan_remote_rules(
+        &core.paths,
+        &sources,
+        &mut planned,
+    );
     Ok(crate::core::rule_test::evaluate(&planned, &input))
 }
 
@@ -1672,13 +1770,19 @@ fn evaluate_rule_preflight(
     own: &Rule,
     draft: Vec<Rule>,
     input: &str,
+    sources: &crate::core::sources::SourcesFile,
+    paths: &crate::core::paths::AppPaths,
 ) -> Result<RuleTestPair, String> {
     let plan_with = |rules: Vec<Rule>| {
         let overrides = OverrideFileV2 {
             rules,
             ..current.clone()
         };
-        build_rule_plan_from_composed(composed, settings, &overrides)
+        let mut planned = build_rule_plan_from_composed_with_sources(
+            composed, settings, &overrides, sources, paths,
+        )?;
+        crate::core::sources::compile::expand_rule_plan_remote_rules(paths, sources, &mut planned);
+        Ok::<_, String>(planned)
     };
     let own_plan = plan_with(vec![own.clone()])?;
     let full_plan = plan_with(draft)?;
@@ -1700,6 +1804,7 @@ pub async fn test_rule_match_preflight(
     }
     let settings = core.settings.lock().await.clone();
     let current = core.overrides.lock().await.clone();
+    let sources = core.sources.lock().await.clone();
     let composed = compose_active_yaml(&core, &settings, &current)?;
     let draft = rules.unwrap_or_else(|| current.rules.clone());
     evaluate_rule_preflight(
@@ -1709,6 +1814,8 @@ pub async fn test_rule_match_preflight(
         &own_rule,
         draft,
         &input,
+        &sources,
+        &core.paths,
     )
 }
 
@@ -1723,9 +1830,23 @@ pub async fn get_rule_workspace(core: State<'_, SharedCore>) -> Result<RuleWorks
         .iter()
         .filter_map(|source| profiles.iter().find(|p| p.id == source.profile_id))
         .collect();
+    let sources = core.sources.lock().await.clone();
     let composed = compose_active_yaml(&core, &settings, &overrides)?;
     let compiled = policy::compile(composed.as_ref().map(|output| &output.topology), &overrides);
-    let expected_rules = build_rule_plan_from_compiled(composed.as_ref(), &settings, &compiled);
+    let remote = compile_remote_for_composed(
+        composed.as_ref(),
+        &compiled,
+        &overrides,
+        &sources,
+        &core.paths,
+    );
+    let mut expected_rules =
+        build_rule_plan_from_compiled_with_remote(composed.as_ref(), &settings, &compiled, &remote);
+    crate::core::sources::compile::expand_rule_plan_remote_rules(
+        &core.paths,
+        &sources,
+        &mut expected_rules,
+    );
     let profile_rules = expected_rules
         .iter()
         .filter(|rule| rule.source == RuleSource::Profile)
@@ -1797,15 +1918,27 @@ pub async fn apply_overrides(
     };
 
     let settings = core.settings.lock().await.clone();
+    let sources = core.sources.lock().await.clone();
     let composed = core.compose_current_with_overrides(&settings, &draft, false)?;
     let plan = policy::compile(composed.as_ref().map(|output| &output.topology), &draft);
-    let localized = policy::diagnostics::localize_diagnostics(&plan.diagnostics);
+    let remote =
+        compile_remote_for_composed(composed.as_ref(), &plan, &draft, &sources, &core.paths);
+    let mut diagnostics = plan.diagnostics.clone();
+    diagnostics.extend(remote.diagnostics.clone());
+    let localized = policy::diagnostics::localize_diagnostics(&diagnostics);
 
-    if plan.has_errors() {
+    if plan.has_errors() || remote.has_errors() {
         return Ok(rejected_apply_result(localized, plan.policies, None));
     }
 
-    let synthesized = match merge_config_yaml_with_plan(composed.as_ref(), &settings, &plan) {
+    let synthesized = match merge_config_yaml_with_plan_and_sources(
+        composed.as_ref(),
+        &settings,
+        &plan,
+        &draft,
+        &sources,
+        &core.paths,
+    ) {
         Ok(yaml) => yaml,
         Err(err) => {
             return Ok(rejected_apply_result(
@@ -2198,6 +2331,10 @@ mod tests {
         };
         let settings = AppSettings::default();
         let composed = composed_from(raw);
+        let test_root =
+            std::env::temp_dir().join(format!("vanta-preflight-{}", uuid::Uuid::new_v4().simple()));
+        let paths = crate::core::paths::AppPaths::resolve(test_root.clone()).unwrap();
+        let sources = crate::core::sources::SourcesFile::default();
 
         // The candidate rule alone wins over the profile's MATCH fallback.
         let alone = evaluate_rule_preflight(
@@ -2207,6 +2344,8 @@ mod tests {
             &own,
             vec![own.clone()],
             "www.example.com",
+            &sources,
+            &paths,
         )
         .unwrap();
         assert_eq!(
@@ -2222,6 +2361,8 @@ mod tests {
             &own,
             vec![shadow, own.clone()],
             "www.example.com",
+            &sources,
+            &paths,
         )
         .unwrap();
         assert_eq!(
@@ -2231,6 +2372,7 @@ mod tests {
         let full = paired.full.matched.expect("shadowing rule should match");
         assert_eq!(full.rule_id, "custom:rule-shadow01");
         assert_eq!(full.source, RuleSource::Custom);
+        let _ = std::fs::remove_dir_all(test_root);
     }
 
     #[test]

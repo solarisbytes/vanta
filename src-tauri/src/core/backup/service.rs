@@ -9,6 +9,7 @@ use crate::core::backup::models::{
 use crate::core::backup::{store_from_config, BackupStore};
 use crate::core::manager::CoreManager;
 use crate::core::snapshot::{self, SnapshotPayload};
+use crate::core::version::app_version;
 use crate::t;
 use chrono::Utc;
 use std::collections::HashSet;
@@ -362,7 +363,7 @@ pub async fn backup_now(
     // every channel receives the exact same snapshot payload.
     let payload = {
         let _gate = core.state_lock.lock().await;
-        snapshot::export_snapshot(&core.paths, &config.device_id, env!("CARGO_PKG_VERSION"))?
+        snapshot::export_snapshot(&core.paths, &config.device_id, &app_version())?
     };
 
     let encoded_bytes = Zeroizing::new(snapshot::encode_snapshot(&payload)?);
@@ -678,8 +679,13 @@ fn plan_restore(
     };
 
     let will_restore_composition = restored_composition.is_some();
-    let has_any_change =
-        !applied_ids.is_empty() || will_apply_global_overrides || will_restore_composition;
+    let will_apply_remote_sources = (payload.remote_sources.is_some()
+        && (overwrite_existing || !paths.sources_file.exists()))
+        || !payload.remote_snapshot_files.is_empty();
+    let has_any_change = !applied_ids.is_empty()
+        || will_apply_global_overrides
+        || will_restore_composition
+        || will_apply_remote_sources;
 
     let effective_composition = restored_composition
         .clone()
@@ -688,7 +694,8 @@ fn plan_restore(
         .iter()
         .any(|id| effective_composition.contains(id))
         || will_apply_global_overrides
-        || will_restore_composition;
+        || will_restore_composition
+        || will_apply_remote_sources;
 
     let candidate_yamls = payload
         .profiles
@@ -726,6 +733,7 @@ async fn rollback_restore_state(
     safety_payload: &SnapshotPayload,
 ) -> Result<(), String> {
     snapshot::apply_full_snapshot(&core.paths, safety_payload)?;
+    *core.sources.lock().await = crate::core::sources::store::load_sources_for_runtime(&core.paths);
     let composition = match crate::core::profile_store::load_settings_outcome(&core.paths) {
         crate::core::storage::LoadOutcome::Ok(settings)
         | crate::core::storage::LoadOutcome::Recovered {
@@ -852,8 +860,7 @@ pub async fn restore_snapshot(
         validated_with_mihomo = true;
     }
 
-    let safety_payload =
-        snapshot::export_snapshot(&core.paths, &device_id, env!("CARGO_PKG_VERSION"))?;
+    let safety_payload = snapshot::export_snapshot_local(&core.paths, &device_id, &app_version())?;
     let safety_file = snapshot::write_local_safety_backup(&core.paths, &safety_payload)?;
     snapshot::write_restore_journal(&core.paths, &safety_file)?;
 
@@ -872,6 +879,8 @@ pub async fn restore_snapshot(
         }
     };
 
+    *core.sources.lock().await = crate::core::sources::store::load_sources_for_runtime(&core.paths);
+    core.invalidate_compose_cache();
     let mut next_overrides = None;
     if plan.active_changes {
         if let Some(ref restored_comp) = plan.restored_composition {
@@ -1288,6 +1297,8 @@ mod tests {
             profiles: vec![],
             global_overrides: Some(snapshot::SnapshotOverrides::V2(old_overrides.clone())),
             composition: Some(old_composition.clone()),
+            remote_sources: None,
+            remote_snapshot_files: Vec::new(),
         };
 
         // Current disk + in-memory state after a partially applied restore.

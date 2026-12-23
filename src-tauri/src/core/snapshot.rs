@@ -6,6 +6,7 @@ use crate::core::models::{
 use crate::core::paths::AppPaths;
 use crate::core::profile_store;
 use crate::core::storage::{atomic_write_text, JsonFile, LoadOutcome};
+use crate::core::version::app_version;
 use crate::t;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -19,7 +20,7 @@ pub const LEGACY_SNAPSHOT_FORMAT: &str = "clash-mihomo-backup";
 const SNAPSHOT_FILE_PREFIX: &str = "vanta-backup_";
 /// Pre-rename file name prefix still accepted when listing older backups.
 const LEGACY_SNAPSHOT_FILE_PREFIX: &str = "clash-backup_";
-pub const SNAPSHOT_VERSION: u32 = 3;
+pub const SNAPSHOT_VERSION: u32 = 4;
 pub const MIN_SUPPORTED_SNAPSHOT_VERSION: u32 = 2;
 
 /// Overrides embedded inside a backup snapshot: v3 writes `V2`, while legacy v2
@@ -109,6 +110,18 @@ pub struct SnapshotPayload {
     pub global_overrides: Option<SnapshotOverrides>,
     #[serde(default)]
     pub composition: Option<ProfileComposition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_sources: Option<crate::core::sources::SourcesBackup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_snapshot_files: Vec<RemoteSnapshotFile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSnapshotFile {
+    pub path: String,
+    pub sha256: String,
+    pub bytes_base64: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +213,8 @@ pub fn export_snapshot(
         }
         LoadOutcome::Missing | LoadOutcome::Corrupt { .. } => None,
     };
+    let remote_sources = crate::core::sources::store::load_sources_raw(paths)
+        .map(|file| crate::core::sources::export_backup(&file));
     let payload = SnapshotPayload {
         format: SNAPSHOT_FORMAT.to_string(),
         version: SNAPSHOT_VERSION,
@@ -209,7 +224,21 @@ pub fn export_snapshot(
         profiles: items,
         global_overrides,
         composition,
+        remote_sources,
+        remote_snapshot_files: Vec::new(),
     };
+    validate_snapshot(&payload)?;
+    Ok(payload)
+}
+
+/// Local backup variant that also embeds referenced remote rule snapshots.
+pub fn export_snapshot_local(
+    paths: &AppPaths,
+    device_id: &str,
+    app_version: &str,
+) -> Result<SnapshotPayload, String> {
+    let mut payload = export_snapshot(paths, device_id, app_version)?;
+    attach_remote_snapshots(paths, &mut payload)?;
     validate_snapshot(&payload)?;
     Ok(payload)
 }
@@ -336,7 +365,139 @@ pub fn validate_snapshot(payload: &SnapshotPayload) -> Result<(), String> {
             }
         }
     }
+    if let Some(ref backup) = payload.remote_sources {
+        if backup.sources.len() > crate::core::sources::MAX_SOURCES {
+            return Err(t!(
+                "core.snapshot.backupInvalidContent",
+                e = "too many remote sources"
+            ));
+        }
+        for source in &backup.sources {
+            if !crate::core::sources::is_valid_source_id(&source.id) {
+                return Err(t!(
+                    "core.snapshot.backupInvalidContent",
+                    e = format!("invalid remote source id {}", source.id)
+                ));
+            }
+            crate::core::profile_store::validate_remote_url(&source.manifest_url).map_err(|e| {
+                t!(
+                    "core.snapshot.backupInvalidContent",
+                    e = format!("invalid remote source URL: {e}")
+                )
+            })?;
+        }
+        if let Some(full) = backup.full_sources.as_deref() {
+            if full.version != crate::core::sources::SOURCES_VERSION
+                || full.sources.len() > crate::core::sources::MAX_SOURCES
+            {
+                return Err(t!(
+                    "core.snapshot.backupInvalidContent",
+                    e = "invalid full remote sources"
+                ));
+            }
+            let file_map: std::collections::HashMap<&str, &str> = payload
+                .remote_snapshot_files
+                .iter()
+                .map(|file| (file.path.as_str(), file.sha256.as_str()))
+                .collect();
+            for source in &full.sources {
+                if !crate::core::sources::is_valid_source_id(&source.id) {
+                    return Err(t!(
+                        "core.snapshot.backupInvalidContent",
+                        e = "invalid full remote source id"
+                    ));
+                }
+                crate::core::profile_store::validate_remote_url(&source.manifest_url).map_err(
+                    |e| {
+                        t!(
+                            "core.snapshot.backupInvalidContent",
+                            e = format!("invalid full remote source URL: {e}")
+                        )
+                    },
+                )?;
+                for set in &source.sets {
+                    crate::core::profile_store::validate_remote_url(&set.url).map_err(|e| {
+                        t!(
+                            "core.snapshot.backupInvalidContent",
+                            e = format!("invalid full remote set URL: {e}")
+                        )
+                    })?;
+                    for meta in [set.snapshot.as_ref(), set.previous.as_ref()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        let expected = crate::core::sources::snapshot_rel_path(
+                            &source.id,
+                            &set.id,
+                            &meta.sha256,
+                            set.format,
+                        );
+                        if meta.path != expected
+                            || file_map.get(meta.path.as_str()).copied()
+                                != Some(meta.sha256.as_str())
+                        {
+                            return Err(t!(
+                                "core.snapshot.backupInvalidContent",
+                                e = "remote snapshot missing from local backup"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut total_snapshot_bytes = 0usize;
+    for file in &payload.remote_snapshot_files {
+        if !file.path.starts_with("sources/") || !is_safe_relative_snapshot_path(&file.path) {
+            return Err(t!(
+                "core.snapshot.backupInvalidContent",
+                e = format!("unsafe remote snapshot path {}", file.path)
+            ));
+        }
+        if !crate::core::sources::is_valid_sha256_hex(&file.sha256) {
+            return Err(t!(
+                "core.snapshot.backupInvalidContent",
+                e = "invalid snapshot sha256"
+            ));
+        }
+        use base64::Engine as _;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(file.bytes_base64.as_bytes())
+            .map_err(|e| t!("core.snapshot.backupInvalidContent", e = e.to_string()))?;
+        if crate::core::sources::sha256_hex(&decoded) != file.sha256 {
+            return Err(t!(
+                "core.snapshot.backupInvalidContent",
+                e = "snapshot sha mismatch"
+            ));
+        }
+        total_snapshot_bytes = total_snapshot_bytes.saturating_add(decoded.len());
+        if total_snapshot_bytes > 256 * 1024 * 1024 {
+            return Err(t!("core.snapshot.backupContentTooLarge"));
+        }
+    }
     Ok(())
+}
+
+fn is_safe_relative_snapshot_path(path: &str) -> bool {
+    let mut parts = path.split('/');
+    let (Some("sources"), Some(source_id), Some(set_id), Some(file), None) = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    ) else {
+        return false;
+    };
+    if !crate::core::sources::is_valid_source_id(source_id)
+        || !crate::core::sources::is_valid_identifier(set_id)
+    {
+        return false;
+    }
+    let Some((sha, ext)) = file.split_once('.') else {
+        return false;
+    };
+    crate::core::sources::is_valid_sha256_hex(sha) && matches!(ext, "yaml" | "txt" | "mrs")
 }
 
 pub fn encode_snapshot(payload: &SnapshotPayload) -> Result<Vec<u8>, String> {
@@ -512,7 +673,70 @@ pub fn apply_restore_merge_with_overrides(
             profile_store::save_global_overrides(paths, global_overrides)?;
         }
     }
+    apply_remote_sources_snapshot(paths, payload, overwrite)?;
     Ok(ApplyOutcome { applied, skipped })
+}
+
+fn atomic_write_bytes(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let parent = path.parent().ok_or_else(|| {
+        t!(
+            "core.snapshot.backupInvalidContent",
+            e = "invalid snapshot path"
+        )
+    })?;
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let tmp = parent.join(format!(".snapshot.{}", uuid::Uuid::new_v4().simple()));
+    let result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if let Err(err) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
+}
+
+pub fn apply_remote_sources_snapshot(
+    paths: &AppPaths,
+    payload: &SnapshotPayload,
+    overwrite: bool,
+) -> Result<(), String> {
+    if !(overwrite || !paths.sources_file.exists()) {
+        return Ok(());
+    }
+    for file in &payload.remote_snapshot_files {
+        if !file.path.starts_with("sources/") || !is_safe_relative_snapshot_path(&file.path) {
+            return Err(t!(
+                "core.snapshot.backupInvalidContent",
+                e = "unsafe snapshot path"
+            ));
+        }
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(file.bytes_base64.as_bytes())
+            .map_err(|e| t!("core.snapshot.backupInvalidContent", e = e.to_string()))?;
+        if crate::core::sources::sha256_hex(&bytes) != file.sha256 {
+            return Err(t!(
+                "core.snapshot.backupInvalidContent",
+                e = "snapshot sha mismatch"
+            ));
+        }
+        let dest = paths.root.join(&file.path);
+        atomic_write_bytes(&dest, &bytes)?;
+    }
+    if let Some(ref backup) = payload.remote_sources {
+        let file = crate::core::sources::import_backup(backup);
+        crate::core::sources::store::save_sources(paths, &file)?;
+    }
+    Ok(())
 }
 
 /// Replace local profile state with a previously captured safety snapshot.
@@ -541,6 +765,7 @@ pub fn apply_full_snapshot(paths: &AppPaths, payload: &SnapshotPayload) -> Resul
     profile_store::save_profiles(paths, &profiles)?;
     write_global_overrides_or_remove(paths, payload.global_overrides.as_ref())?;
     restore_composition_from_payload(paths, payload)?;
+    apply_remote_sources_snapshot(paths, payload, true)?;
     Ok(())
 }
 
@@ -646,17 +871,63 @@ fn is_safe_local_backup_name(name: &str) -> bool {
     is_safe_backup_file_name(name, "local-backup_")
 }
 
+fn attach_remote_snapshots(paths: &AppPaths, payload: &mut SnapshotPayload) -> Result<(), String> {
+    if !payload.remote_snapshot_files.is_empty() {
+        return Ok(());
+    }
+    let Some(file) = crate::core::sources::store::load_sources_raw(paths) else {
+        return Ok(());
+    };
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    for source in &file.sources {
+        for set in &source.sets {
+            for meta in [set.snapshot.as_ref(), set.previous.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                if !seen.insert(meta.path.clone()) {
+                    continue;
+                }
+                let abs = paths.root.join(&meta.path);
+                let Ok(bytes) = fs::read(&abs) else {
+                    continue;
+                };
+                if crate::core::sources::sha256_hex(&bytes) != meta.sha256 {
+                    continue;
+                }
+                use base64::Engine as _;
+                files.push(RemoteSnapshotFile {
+                    path: meta.path.clone(),
+                    sha256: meta.sha256.clone(),
+                    bytes_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+                });
+            }
+        }
+    }
+    if !files.is_empty() {
+        payload.remote_sources = Some(crate::core::sources::SourcesBackup {
+            sources: crate::core::sources::export_backup(&file).sources,
+            full_sources: Some(Box::new(file)),
+        });
+    }
+    payload.remote_snapshot_files = files;
+    Ok(())
+}
+
 pub fn write_local_safety_backup(
     paths: &AppPaths,
     payload: &SnapshotPayload,
 ) -> Result<String, String> {
-    validate_snapshot(payload)?;
+    let mut payload = payload.clone();
+    attach_remote_snapshots(paths, &mut payload)?;
+    validate_snapshot(&payload)?;
     fs::create_dir_all(&paths.local_backup_dir)
         .map_err(|e| t!("core.snapshot.createSafetyCopyDirFailed", e = e))?;
     let timestamp = Utc::now().format("%Y%m%dT%H%M%SZ");
     let revision = Uuid::new_v4().simple().to_string();
     let file_name = format!("local-backup_{}_{}.json", timestamp, &revision[..8]);
-    let json = serde_json::to_string_pretty(payload)
+    let json = serde_json::to_string_pretty(&payload)
         .map_err(|e| t!("core.snapshot.serializeSafetyCopyFailed", e = e))?;
     atomic_write_text(&paths.local_backup_dir.join(&file_name), &json, true)?;
     prune_local_backups(paths, LOCAL_SAFETY_BACKUP_KEEP, is_safe_local_backup_name);
@@ -685,7 +956,9 @@ pub fn write_pre_upgrade_backup(
     reason: &str,
     payload: &SnapshotPayload,
 ) -> Result<String, String> {
-    validate_snapshot(payload)?;
+    let mut payload = payload.clone();
+    attach_remote_snapshots(paths, &mut payload)?;
+    validate_snapshot(&payload)?;
     fs::create_dir_all(&paths.local_backup_dir)
         .map_err(|e| t!("core.snapshot.createLocalBackupDirFailed", e = e))?;
     let settings = fs::read_to_string(&paths.settings_file)
@@ -694,7 +967,7 @@ pub fn write_pre_upgrade_backup(
     let backup = PreUpgradeBackup {
         created_at: Utc::now().timestamp_millis(),
         reason: reason.to_string(),
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        app_version: app_version(),
         settings,
         snapshot: payload.clone(),
     };
@@ -801,6 +1074,8 @@ mod tests {
             }],
             global_overrides: None,
             composition: None,
+            remote_sources: None,
+            remote_snapshot_files: Vec::new(),
         }
     }
 
@@ -1217,6 +1492,8 @@ mod tests {
             profiles: vec![old_profile.clone()],
             global_overrides: Some(SnapshotOverrides::V1(legacy_v1_overrides())),
             composition: Some(old_composition.clone()),
+            remote_sources: None,
+            remote_snapshot_files: Vec::new(),
         };
         profile_store::write_profile_yaml(&paths, "prof-old", &old_profile.yaml).unwrap();
         profile_store::save_profiles(&paths, &[snapshot_profile_to_meta(&old_profile)]).unwrap();

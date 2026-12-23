@@ -82,6 +82,8 @@ export interface AppSettings {
   geodataUpdateIntervalHours: number;
   coreAutoUpdate: boolean;
   coreUpdateIntervalHours: number;
+  remoteRulesAutoUpdate: boolean;
+  remoteRulesUpdateIntervalHours: number;
   appAutoCheck: boolean;
   appAutoCheckIntervalHours: number;
   logRetentionDays: number;
@@ -118,6 +120,81 @@ export interface ProfileAlertEvent {
   kind: "usage" | "expiry";
   title: string;
   body: string;
+}
+
+export interface RemoteSourceAlertEvent {
+  sourceId: string;
+  sourceName: string;
+  category: string;
+  title: string;
+  body: string;
+}
+
+export type RemoteRuleBehavior = "domain" | "ipcidr" | "classical";
+export type RemoteRuleFormat = "yaml" | "text" | "mrs";
+export type RemoteSourceStatus = "idle" | "ok" | "stale" | "error";
+
+export interface RemoteSlot {
+  id: string;
+  name?: string | null;
+}
+
+export interface RemoteSourceError {
+  code: string;
+  message: string;
+  at: number;
+}
+
+export interface RemoteSetView {
+  id: string;
+  name?: string | null;
+  behavior: RemoteRuleBehavior;
+  format: RemoteRuleFormat;
+  intent: string;
+  enabled: boolean;
+  intervalHours?: number | null;
+  entryCount?: number | null;
+  snapshotSha256?: string | null;
+  previousSha256?: string | null;
+  snapshotBytes?: number | null;
+  fetchedAt?: number | null;
+  url: string;
+}
+
+export interface RemoteSourceView {
+  id: string;
+  name: string;
+  manifestUrl: string;
+  enabled: boolean;
+  priority: number;
+  bindings: Record<string, TargetRef>;
+  slots: RemoteSlot[];
+  status: RemoteSourceStatus;
+  lastError?: RemoteSourceError | null;
+  lastCheckedAt?: number | null;
+  lastSuccessAt?: number | null;
+  sets: RemoteSetView[];
+  diagnostics: LocalizedDiagnostic[];
+}
+
+export interface RemoteSetPreview {
+  id: string;
+  name?: string | null;
+  behavior: RemoteRuleBehavior;
+  format: RemoteRuleFormat;
+  intent: string;
+  intervalHours?: number | null;
+  pinnedSha256?: string | null;
+  url: string;
+}
+
+export interface RemotePackPreview {
+  name: string;
+  version?: string | null;
+  updatedAt?: string | null;
+  slots: RemoteSlot[];
+  sets: RemoteSetPreview[];
+  diagnostics: LocalizedDiagnostic[];
 }
 
 /** Payload of the `background-error` event emitted by scheduler/background tasks. */
@@ -244,6 +321,7 @@ export interface EffectiveTunConfig {
 
 export interface EffectiveRuleSummary {
   custom: number;
+  remote: number;
   profile: number;
   implicit: number;
   /** Leak-protection guard rules injected ahead of custom rules. */
@@ -347,22 +425,55 @@ export interface SystemHealth {
   issues: Issue[];
 }
 
-export interface NodeHealthSummary {
-  node: string;
+export type NodeHealthSource = "scheduled" | "group" | "manual";
+
+export interface NodeHealthGroupShare {
   group: string;
   sampleCount: number;
+  /** 0..1 */
+  successRate: number;
+}
+
+export interface NodeHealthNode {
+  node: string;
+  sampleCount: number;
+  /** 0..1 */
   successRate: number;
   lastDelayMs: number | null;
   p95DelayMs: number | null;
   jitterMs: number | null;
+  /** Epoch ms. */
   lastOkAt: number | null;
   consecutiveFailures: number;
+  groups: NodeHealthGroupShare[];
 }
 
 export interface NodeHealthReport {
   generatedAt: number;
   windowHours: number;
-  nodes: NodeHealthSummary[];
+  /** Already sorted worst-first by the backend. */
+  nodes: NodeHealthNode[];
+}
+
+export interface NodeHealthSample {
+  /** Epoch ms. */
+  ts: number;
+  delayMs: number | null;
+  ok: boolean;
+  source: NodeHealthSource;
+  /** A manual node test uses the literal group "manual". */
+  group: string;
+}
+
+export interface NodeHealthSeries {
+  node: string;
+  windowHours: number;
+  /** Samples in the window before downsampling. */
+  total: number;
+  /** Ascending ts, server-downsampled to <= limit. */
+  samples: NodeHealthSample[];
+  /** Most recent first, capped at 20. */
+  failures: NodeHealthSample[];
 }
 
 export type LeakCheckStatus = "pass" | "warn" | "fail" | "info";
@@ -579,7 +690,7 @@ export interface OverridesUpdatedEvent {
   source: string;
 }
 
-export type RuleSource = "custom" | "profile" | "implicit" | "guard";
+export type RuleSource = "custom" | "remote" | "profile" | "implicit" | "guard";
 
 export interface PlannedRule {
   id: string;

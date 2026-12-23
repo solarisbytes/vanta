@@ -11,6 +11,7 @@
 use crate::core::models::ProfileMeta;
 use crate::core::paths::AppPaths;
 use crate::core::profile_store;
+use crate::core::sources::{store::load_sources_raw, SourceStatus, SourcesFile};
 use crate::core::storage::{JsonFile, LoadOutcome};
 use crate::t;
 use chrono::Utc;
@@ -49,6 +50,16 @@ pub struct ProfileAlertEvent {
     pub body: String,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSourceAlertEvent {
+    pub source_id: String,
+    pub source_name: String,
+    pub category: String,
+    pub title: String,
+    pub body: String,
+}
+
 fn load_state(paths: &AppPaths) -> AlertStateFile {
     match JsonFile::standard(&paths.alert_state_file).load::<AlertStateFile>() {
         LoadOutcome::Ok(value) | LoadOutcome::Recovered { value, .. } => value,
@@ -62,6 +73,9 @@ fn save_state(paths: &AppPaths, state: &AlertStateFile) -> Result<(), String> {
 
 fn prune_state(state: &mut AlertStateFile, active_ids: &HashSet<&str>) {
     state.sent.retain(|key, _| {
+        if key.starts_with("remote:") {
+            return true;
+        }
         key.split_once(':')
             .is_some_and(|(profile_id, _)| active_ids.contains(profile_id))
     });
@@ -104,6 +118,7 @@ impl AlertSaveErrorGate {
 /// fails, restore the previous dedup state and suppress this tick's alerts;
 /// otherwise every scheduler tick would re-deliver the same notification
 /// while the file is unwritable. The caller surfaces one deduplicated error.
+#[cfg(test)]
 fn commit_alert_state(
     paths: &AppPaths,
     before: &AlertStateFile,
@@ -233,8 +248,116 @@ pub fn evaluate_profile_alerts(
     alerts
 }
 
+pub fn evaluate_remote_source_alerts(
+    sources: &SourcesFile,
+    state: &mut AlertStateFile,
+    now_ms: i64,
+) -> Vec<RemoteSourceAlertEvent> {
+    let active_ids: HashSet<&str> = sources.sources.iter().map(|s| s.id.as_str()).collect();
+    state.sent.retain(|key, _| {
+        let Some(rest) = key.strip_prefix("remote:") else {
+            return true;
+        };
+        rest.split_once(':')
+            .is_some_and(|(source_id, _)| active_ids.contains(source_id))
+    });
+    let mut alerts = Vec::new();
+    for source in &sources.sources {
+        let prefix = format!("remote:{}:", source.id);
+        if !source.enabled {
+            state
+                .sent
+                .retain(|existing, _| !existing.starts_with(&prefix));
+            continue;
+        }
+        let category = match source.status {
+            SourceStatus::Error => source
+                .last_error
+                .as_ref()
+                .map(|err| err.code.clone())
+                .unwrap_or_else(|| "error".to_string()),
+            SourceStatus::Stale => "stale".to_string(),
+            _ => {
+                state
+                    .sent
+                    .retain(|existing, _| !existing.starts_with(&prefix));
+                continue;
+            }
+        };
+        let key = format!("{prefix}{category}");
+        state
+            .sent
+            .retain(|existing, _| !existing.starts_with(&prefix) || existing == &key);
+        if !state.sent.contains_key(&key) {
+            state.sent.insert(key, now_ms);
+            let message = source
+                .last_error
+                .as_ref()
+                .map(|err| err.message.clone())
+                .unwrap_or_default();
+            let title = if category == "stale" {
+                t!("core.alerts.remoteStaleTitle", name = source.name)
+            } else {
+                t!("core.alerts.remoteErrorTitle", name = source.name)
+            };
+            let body = if message.is_empty() {
+                t!("core.alerts.remoteErrorBody")
+            } else {
+                message
+            };
+            alerts.push(RemoteSourceAlertEvent {
+                source_id: source.id.clone(),
+                source_name: source.name.clone(),
+                category,
+                title,
+                body,
+            });
+        }
+    }
+    let cap = MAX_ALERT_ENTRIES.max(active_ids.len().saturating_mul(2));
+    if state.sent.len() > cap {
+        let mut entries: Vec<(String, i64)> = state.sent.drain().collect();
+        entries.sort_by_key(|(_, ts)| std::cmp::Reverse(*ts));
+        entries.truncate(cap);
+        state.sent = entries.into_iter().collect();
+    }
+    alerts
+}
+
 fn should_attempt_os_notification(any_window_focused: bool) -> bool {
     !any_window_focused
+}
+
+fn deliver_remote_alert(app: &AppHandle, alert: &RemoteSourceAlertEvent) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.emit("remote-source-alert", alert);
+    let any_window_focused = app
+        .webview_windows()
+        .values()
+        .any(|window| window.is_focused().unwrap_or(false));
+    if !should_attempt_os_notification(any_window_focused) {
+        return;
+    }
+    let notification = app.notification();
+    let permission = match notification.permission_state() {
+        Ok(permission) => permission,
+        Err(_) => return,
+    };
+    let granted = match permission {
+        PermissionState::Granted => true,
+        PermissionState::Prompt | PermissionState::PromptWithRationale => matches!(
+            notification.request_permission(),
+            Ok(PermissionState::Granted)
+        ),
+        PermissionState::Denied => false,
+    };
+    if granted {
+        let _ = notification
+            .builder()
+            .title(&alert.title)
+            .body(&alert.body)
+            .show();
+    }
 }
 
 fn deliver_profile_alert(app: &AppHandle, alert: &ProfileAlertEvent) {
@@ -276,18 +399,25 @@ fn deliver_profile_alert(app: &AppHandle, alert: &ProfileAlertEvent) {
 
 pub fn check_and_notify_profile_alerts(app: &AppHandle, paths: &AppPaths) {
     let profiles = profile_store::load_profiles(paths);
-    let (alerts, save_error) = {
+    let sources = load_sources_raw(paths).unwrap_or_default();
+    let (alerts, remote_alerts, save_error) = {
         let _guard = ALERT_STATE_LOCK
             .lock()
             .unwrap_or_else(|err| err.into_inner());
         let state = load_state(paths);
         let before = state.clone();
         let mut evaluated = state;
-        let alerts =
-            evaluate_profile_alerts(&profiles, &mut evaluated, Utc::now().timestamp_millis());
-        let (state, alerts, error) = commit_alert_state(paths, &before, evaluated, alerts);
-        let _ = state;
-        (alerts, error)
+        let now = Utc::now().timestamp_millis();
+        let mut alerts = evaluate_profile_alerts(&profiles, &mut evaluated, now);
+        let remote_alerts = evaluate_remote_source_alerts(&sources, &mut evaluated, now);
+        if evaluated.sent == before.sent {
+            (alerts, remote_alerts, None)
+        } else if let Err(error) = save_state(paths, &evaluated) {
+            alerts.clear();
+            (alerts, Vec::new(), Some(error))
+        } else {
+            (alerts, remote_alerts, None)
+        }
     };
 
     let should_surface = {
@@ -307,6 +437,9 @@ pub fn check_and_notify_profile_alerts(app: &AppHandle, paths: &AppPaths) {
     }
     for alert in &alerts {
         deliver_profile_alert(app, alert);
+    }
+    for alert in &remote_alerts {
+        deliver_remote_alert(app, alert);
     }
 }
 

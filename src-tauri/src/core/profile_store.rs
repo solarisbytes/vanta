@@ -699,7 +699,7 @@ fn is_non_public_ipv6(ip: Ipv6Addr) -> bool {
         || (segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0)
 }
 
-fn is_non_public_ip(ip: IpAddr) -> bool {
+pub(crate) fn is_non_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_non_public_ipv4(v4),
         IpAddr::V6(v6) => is_non_public_ipv6(v6),
@@ -846,7 +846,7 @@ fn format_error_chain(err: &dyn std::error::Error) -> String {
     message
 }
 
-fn format_reqwest_error(err: reqwest::Error) -> String {
+pub(crate) fn format_reqwest_error(err: reqwest::Error) -> String {
     let err = err.without_url();
     format_error_chain(&err)
 }

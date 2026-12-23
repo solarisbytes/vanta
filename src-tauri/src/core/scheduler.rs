@@ -49,6 +49,7 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
         // Skip the immediate first tick so startup is not crowded with background requests.
         ticker.tick().await;
         let mut failed_at: HashMap<String, i64> = HashMap::new();
+        let mut remote_failed_at: HashMap<String, i64> = HashMap::new();
         let mut geodata_failed_at: Option<i64> = None;
         let mut core_failed_at: Option<i64> = None;
         let mut app_update_failed_at: Option<i64> = None;
@@ -270,6 +271,51 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
             // Evaluate quota/expiry alerts every tick, independent of whether any
             // profile was refreshed this tick (expiry is time-based).
             crate::core::alerts::check_and_notify_profile_alerts(&app, &core.paths);
+
+            if settings.remote_rules_auto_update && settings.remote_rules_update_interval_hours > 0
+            {
+                let sources = core.sources.lock().await.clone();
+                for source in sources.sources.iter().filter(|source| source.enabled) {
+                    let effective_interval = source
+                        .sets
+                        .iter()
+                        .filter(|set| set.enabled)
+                        .map(|set| {
+                            set.interval_hours
+                                .unwrap_or(settings.remote_rules_update_interval_hours)
+                        })
+                        .min()
+                        .unwrap_or(settings.remote_rules_update_interval_hours);
+                    if !crate::core::sources::interval_due(
+                        source.last_success_at,
+                        effective_interval,
+                        now,
+                    ) {
+                        continue;
+                    }
+                    if !backoff_elapsed(remote_failed_at.get(&source.id).copied(), now) {
+                        continue;
+                    }
+                    match crate::commands::remote::update_remote_source_inner(
+                        &app, &core, &source.id, None,
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            remote_failed_at.remove(&source.id);
+                        }
+                        Err(err) => {
+                            remote_failed_at.insert(source.id.clone(), now);
+                            eprintln!("[vanta] 自动更新远程规则包「{}」失败: {err}", source.name);
+                            emit_background_error(
+                                &app,
+                                "remote-rules",
+                                format!("{}: {err}", source.name),
+                            );
+                        }
+                    }
+                }
+            }
 
             if !settings.auto_update_profiles || settings.profile_update_interval_hours == 0 {
                 continue;

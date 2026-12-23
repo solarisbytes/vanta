@@ -488,6 +488,12 @@
       "autoFailoverEnabled": {
         "title": "Auto failover on repeated node failures",
         "description": "Applies to plain Selector groups using local health samples with cooldown and hysteresis; native url-test/fallback groups are scheduled by the core."
+      },
+      "remoteRulesAutoUpdate": {
+        "title": "Auto-update remote rule packs"
+      },
+      "remoteRulesUpdateInterval": {
+        "title": "Remote rule pack update interval"
       }
     },
     "geodata": {
@@ -871,17 +877,6 @@
           "title": "System proxy state differs from desired",
           "description": "State: {{state}}"
         }
-      },
-      "nodeHealth": {
-        "section": "Node health history",
-        "refresh": "Refresh",
-        "empty": "No local health samples yet",
-        "node": "Node",
-        "successRate": "Success rate",
-        "p95": "P95 delay",
-        "jitter": "Jitter",
-        "samples": "Samples",
-        "failures": "Consecutive failures"
       }
     }
   },
@@ -1251,6 +1246,55 @@
       "description": "No rules or other groups reference them, so they are not used for routing. Add a rule pointing to one in “My Rules”.",
       "current": "Current: {{current}}",
       "badge": "Unconnected"
+    },
+    "nodeHealth": {
+      "button": "Node health",
+      "title": "Node health",
+      "subtitle": "Success rate, latency and failures per node in the selected window",
+      "closeLabel": "Close node health",
+      "refresh": "Refresh node health data",
+      "windowAriaLabel": "Health window",
+      "window": {
+        "hour": "1 hour",
+        "day": "24 hours",
+        "week": "7 days"
+      },
+      "empty": "No local health samples yet",
+      "loadFailed": "Failed to load node health data: {{message}}",
+      "overview": {
+        "title": "Node overview",
+        "caption": "{{samples}} samples · {{groups}} groups",
+        "openAria": "View health history for {{name}}"
+      },
+      "failingBadge": "{{count}} consecutive failures",
+      "detail": {
+        "back": "Back to node overview",
+        "successRate": "Success rate",
+        "p95": "P95 delay",
+        "jitter": "Jitter",
+        "jitterValue": "±{{value}} ms",
+        "consecutiveFailures": "Consecutive failures",
+        "lastSuccess": "Last success",
+        "sampleCount": "Samples",
+        "timeline": "Latency timeline",
+        "timelineAria": "{{count}} samples, {{rate}} success rate",
+        "downsampled": "Showing {{shown}} / {{total}} samples",
+        "noSamples": "No samples in this window",
+        "failures": "Recent failures",
+        "noFailures": "No failed samples in this window",
+        "groups": "Group breakdown",
+        "noGroups": "No group data yet"
+      },
+      "groupSamples": "{{count}} samples",
+      "group": {
+        "manual": "Manual tests"
+      },
+      "source": {
+        "scheduled": "Scheduled",
+        "group": "Group test",
+        "manual": "Manual test"
+      },
+      "openNodeAria": "View health history for {{name}}"
     }
   },
   "connections": {
@@ -1373,6 +1417,7 @@
         "ariaLabel": "Rule views",
         "mine": "My rules",
         "profile": "Profile rules",
+        "remote": "Rule packs",
         "runtime": "Runtime rules"
       },
       "unsavedNotice": "You have unsaved changes. The runtime is still using the saved rules.",
@@ -1517,7 +1562,8 @@
         "profile": "Profile",
         "implicit": "Default",
         "guard": "Leak protection",
-        "unknown": "Unassigned"
+        "unknown": "Unassigned",
+        "remote": "Remote"
       },
       "refreshAriaLabel": "Refresh runtime rules",
       "refreshTitle": "Refresh",
@@ -1629,6 +1675,59 @@
       "customGroups": "Custom policy groups",
       "unresolved": "Unresolved",
       "unresolvedHint": "Target cannot be resolved; pick another one"
+    },
+    "remote": {
+      "section": "Remote rule packs",
+      "summary": "{{count}} rule packs",
+      "loading": "Loading…",
+      "retry": "Retry",
+      "add": "Add rule pack",
+      "emptyTitle": "No remote rule packs",
+      "emptyHint": "Add an HTTPS manifest URL to subscribe to a remote rule pack",
+      "urlLabel": "Rule pack manifest URL",
+      "preview": "Preview",
+      "previewing": "Fetching…",
+      "setCount": "{{count}} rule sets",
+      "previewSets": "Rule sets",
+      "bindings": {
+        "select": "Select a local target",
+        "unbound": "Unbound",
+        "disabled": "Disabled",
+        "unresolved": "Unresolved target",
+        "profileDefault": "{{profile}} default",
+        "profileGroup": "{{profile}} · {{group}}",
+        "mainGroup": "Main group"
+      },
+      "priority": "Priority",
+      "priorityFor": "Priority for {{name}}",
+      "unknownCount": "Unknown",
+      "status": {
+        "idle": "Idle",
+        "ok": "OK",
+        "stale": "Stale",
+        "error": "Error"
+      },
+      "enableSource": "Enable rule pack {{name}}",
+      "enableSet": "Enable rule set {{setId}} ({{source}})",
+      "refresh": "Refresh {{name}}",
+      "delete": "Delete {{name}}",
+      "deleteTitle": "Delete remote rule pack?",
+      "deleteDescription": "This removes the rule pack, local snapshots and bindings. This cannot be undone.",
+      "deleteConfirm": "Delete",
+      "bindingFor": "Choose local target for slot {{slot}}",
+      "confirmAdd": "Add",
+      "adding": "Adding…",
+      "toasts": {
+        "added": "Remote rule pack added",
+        "bindingsSaved": "Slot bindings saved"
+      },
+      "errors": {
+        "desktopOnly": "Remote rule packs are only available in the desktop app"
+      },
+      "editBindings": "Edit slot bindings for {{name}}",
+      "bindingsTitle": "Slot bindings",
+      "saveBindings": "Save bindings",
+      "savingBindings": "Saving…"
     }
   },
   "proxyModes": {

@@ -37,12 +37,14 @@ const SOURCE_LABEL_KEY: Record<
   | "rules.runtime.sources.profile"
   | "rules.runtime.sources.implicit"
   | "rules.runtime.sources.guard"
+  | "rules.runtime.sources.remote"
   | "rules.runtime.sources.unknown"
 > = {
   custom: "rules.runtime.sources.custom",
   profile: "rules.runtime.sources.profile",
   implicit: "rules.runtime.sources.implicit",
   guard: "rules.runtime.sources.guard",
+  remote: "rules.runtime.sources.remote",
   unknown: "rules.runtime.sources.unknown",
 };
 

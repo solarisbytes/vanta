@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowRight,
   Check,
   ChevronDown,
@@ -32,8 +33,11 @@ export interface GroupCardProps {
   labelFor?: (name: string) => string;
   /** Composer-synthesized buckets that are rendered inline instead of as cards. */
   hiddenGroupNames?: ReadonlySet<string>;
+  /** Node names that have local health samples. */
+  healthNodeNames?: ReadonlySet<string>;
   onToggleExpand: () => void;
   onJumpToGroup?: (groupName: string) => void;
+  onOpenNodeHealth?: (node: string) => void;
   sectionRef?: (node: HTMLElement | null) => void;
 }
 
@@ -47,8 +51,10 @@ interface GroupMemberRowProps {
   subgroupLeaf: string | null;
   node: ProxyNode;
   canJumpToSubgroup: boolean;
+  healthNodeNames?: ReadonlySet<string>;
   onSelect: () => void;
   onJumpToGroup?: (groupName: string) => void;
+  onOpenNodeHealth?: (node: string) => void;
   onTestNode: () => void;
 }
 
@@ -77,8 +83,10 @@ function GroupMemberRow({
   subgroupLeaf,
   node,
   canJumpToSubgroup,
+  healthNodeNames,
   onSelect,
   onJumpToGroup,
+  onOpenNodeHealth,
   onTestNode,
 }: GroupMemberRowProps) {
   const { t } = useTranslation();
@@ -151,6 +159,18 @@ function GroupMemberRow({
         <>
           <Num className="hidden shrink-0 text-caption text-fg-muted sm:inline">{node.type}</Num>
           {node.udp && <span className="shrink-0 text-caption text-fg-muted">UDP</span>}
+          {onOpenNodeHealth && healthNodeNames?.has(memberName) && (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={t("proxies.nodeHealth.openNodeAria", { name: memberName })}
+              title={t("proxies.nodeHealth.openNodeAria", { name: memberName })}
+              className="shrink-0 text-fg-muted"
+              onClick={() => onOpenNodeHealth(memberName)}
+            >
+              <Icon icon={Activity} />
+            </Button>
+          )}
           <TextButton
             aria-label={t("proxies.member.testNodeAria", { name: memberName })}
             onClick={onTestNode}
@@ -182,8 +202,10 @@ export function GroupCard({
   canJumpToSubgroup = true,
   labelFor = (name: string) => name,
   hiddenGroupNames,
+  healthNodeNames,
   onToggleExpand,
   onJumpToGroup,
+  onOpenNodeHealth,
   sectionRef,
 }: GroupCardProps) {
   const { t } = useTranslation();
@@ -351,8 +373,10 @@ export function GroupCard({
                 canJumpToSubgroup={
                   canJumpToSubgroup && !(hiddenGroupNames?.has(memberName) ?? false)
                 }
+                healthNodeNames={healthNodeNames}
                 onSelect={() => selectProxy(group.name, memberName)}
                 onJumpToGroup={onJumpToGroup}
+                onOpenNodeHealth={onOpenNodeHealth}
                 onTestNode={() => testNodeDelay(memberName)}
               />
             );

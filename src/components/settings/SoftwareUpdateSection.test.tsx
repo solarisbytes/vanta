@@ -49,6 +49,28 @@ describe("SoftwareUpdateSection", () => {
     expect(screen.getByText("5.0 MB")).toBeTruthy();
   });
 
+  it("shows the dev suffix for debug and local builds", () => {
+    useAppStore.setState({
+      appUpdateInstalling: false,
+      appUpdateProgress: null,
+      appUpdateStatus: {
+        currentVersion: "0.7.0-dev",
+        latestVersion: "0.7.0-dev",
+        updateAvailable: false,
+        autoCheck: true,
+        updateIntervalHours: 24,
+        lastCheckedAt: 0,
+        releaseNotes: null,
+        releaseDate: null,
+        restartRequired: false,
+        source: "test",
+      },
+    });
+    render(<SoftwareUpdateSection />);
+
+    expect(screen.getByText("v0.7.0-dev")).toBeTruthy();
+  });
+
   it("shows the release notes for an available update", () => {
     useAppStore.setState({ appUpdateInstalling: false, appUpdateProgress: null });
     render(<SoftwareUpdateSection />);

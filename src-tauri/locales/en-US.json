@@ -164,7 +164,8 @@
         "pinnedTrayGroupsMax": "At most {{max}} pinned tray groups are allowed",
         "invalidPinnedTrayGroup": "Pinned tray group name cannot be empty",
         "invalidGlobalShortcut": "Invalid global shortcut: {{value}}",
-        "duplicateGlobalShortcut": "Duplicate global shortcut: {{value}}"
+        "duplicateGlobalShortcut": "Duplicate global shortcut: {{value}}",
+        "remoteRulesIntervalRange": "Remote rule pack update interval cannot exceed 8760 hours"
       }
     },
     "alerts": {
@@ -172,7 +173,10 @@
       "usageBody": "{{percent}}% of quota used",
       "expiryTitle": "Profile expiring soon · {{name}}",
       "expirySoonBody": "Expires within {{days}} day(s)",
-      "expiredBody": "This profile has expired"
+      "expiredBody": "This profile has expired",
+      "remoteStaleTitle": "Remote rule pack stale: {{name}}",
+      "remoteErrorTitle": "Remote rule pack update failed: {{name}}",
+      "remoteErrorBody": "Check the network or rule pack URL and retry"
     },
     "shortcuts": {
       "invalidShortcut": "Invalid shortcut format: {{e}}",
@@ -602,7 +606,9 @@
     "readTrafficTrendTaskFailed": "Traffic trend read task failed: {{e}}",
     "remoteProfileNotEditable": "Remote profiles cannot be edited directly; use overrides or save a local copy",
     "leakProtection": "Leak protection",
-    "getNodeHealthReportTaskFailed": "Node health report task failed: {{e}}"
+    "getNodeHealthReportTaskFailed": "Node health report task failed: {{e}}",
+    "remoteSourceNotFound": "Remote rule pack not found: {{id}}",
+    "remoteSourcesChanged": "Remote rule packs changed during the operation; retry"
   },
   "updater": {
     "core": {
@@ -787,5 +793,22 @@
   },
   "common": {
     "tunInterface": "TUN Virtual Interface"
+  },
+  "remote": {
+    "diagnostics": {
+      "schemaUnsupported": "Unsupported remote rule pack format: {{detail}}",
+      "limitExceeded": "Remote rule pack exceeds limits: {{detail}}",
+      "fetchFailed": "Failed to fetch remote rule pack: {{detail}}",
+      "shaMismatch": "Rule set {{setId}} sha256 does not match the pinned value",
+      "behaviorMismatch": "Rule set {{setId}} content does not match declared behavior/format",
+      "unboundSlot": "Unbound intent slots: {{slots}}",
+      "danglingTarget": "Remote rule binding target is unavailable: {{target}}",
+      "shadowed": "Rule set {{setId}} is shadowed by an earlier local rule",
+      "stale": "Remote rule pack \"{{name}}\" is using a stale snapshot",
+      "snapshotMissing": "Local snapshot for rule set {{setId}} is missing or corrupt",
+      "providerNameCollision": "Remote rule provider name collides with existing config: {{name}}",
+      "unsupportedRuleType": "Remote rule set contains unsupported rule type: {{ruleType}}",
+      "unknown": "Remote rule diagnostic ({{code}})"
+    }
   }
 }

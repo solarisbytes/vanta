@@ -1,5 +1,5 @@
 use crate::core::composer::{self, ComposeOptions, ComposeOutput, ComposedTopology, SourceInput};
-use crate::core::config_engine::merge_config_yaml;
+use crate::core::config_engine::merge_config_yaml_with_sources;
 use crate::core::core_updater;
 use crate::core::geodata;
 use crate::core::logging::{level_for_mihomo_line, LogPolicy, LogStore};
@@ -13,6 +13,7 @@ use crate::core::policy;
 use crate::core::profile_store::{self, OverridesDiskOutcome};
 use crate::core::startup_guard::{self, StartupGuard, STABLE_UPTIME_MS};
 use crate::core::storage::LoadOutcome;
+use crate::core::version::{app_version, is_newer_app_version};
 use crate::platform::service;
 use crate::platform::system_proxy::{owner_state_path, SystemProxyManager};
 use crate::t;
@@ -430,6 +431,8 @@ pub struct CoreManager {
     pub settings: Mutex<AppSettings>,
     pub ui_state: Mutex<UiState>,
     pub overrides: Mutex<OverrideFileV2>,
+    pub sources: Mutex<crate::core::sources::SourcesFile>,
+    pub sources_read_only: AtomicBool,
     pub overrides_revision: AtomicU64,
     pub migration_report: Mutex<Option<Vec<Diagnostic>>>,
     pending_v1_migration: Mutex<Option<(LegacyOverrideConfigV1, String)>>,
@@ -630,7 +633,7 @@ impl CoreManager {
             "app",
             &format!(
                 "vanta {} started on {} ({})",
-                env!("CARGO_PKG_VERSION"),
+                app_version(),
                 std::env::consts::OS,
                 std::env::consts::ARCH
             ),
@@ -642,6 +645,33 @@ impl CoreManager {
         let http_client = reqwest::Client::builder()
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let (sources, sources_read_only) =
+            match crate::core::sources::store::load_sources_outcome(&paths) {
+                crate::core::sources::store::SourcesLoadOutcome::Ok(file) => (
+                    crate::core::sources::store::sanitize_loaded_sources(&paths, file),
+                    false,
+                ),
+                crate::core::sources::store::SourcesLoadOutcome::Recovered { value, err } => {
+                    eprintln!("[vanta] sources.json recovered from .bak: {err}");
+                    (
+                        crate::core::sources::store::sanitize_loaded_sources(&paths, value),
+                        false,
+                    )
+                }
+                crate::core::sources::store::SourcesLoadOutcome::Missing => {
+                    (crate::core::sources::SourcesFile::default(), false)
+                }
+                crate::core::sources::store::SourcesLoadOutcome::Corrupt { err } => {
+                    eprintln!("[vanta] sources.json corrupt, ignoring: {err}");
+                    (crate::core::sources::SourcesFile::default(), false)
+                }
+                crate::core::sources::store::SourcesLoadOutcome::UnsupportedVersion(version) => {
+                    eprintln!(
+                    "[vanta] unsupported sources.json version {version}; leaving file untouched"
+                );
+                    (crate::core::sources::SourcesFile::default(), true)
+                }
+            };
 
         Self {
             paths,
@@ -650,6 +680,8 @@ impl CoreManager {
             settings: Mutex::new(settings),
             ui_state: Mutex::new(ui_state),
             overrides: Mutex::new(overrides),
+            sources: Mutex::new(sources),
+            sources_read_only: AtomicBool::new(sources_read_only),
             overrides_revision: AtomicU64::new(0),
             migration_report: Mutex::new(migration_report),
             pending_v1_migration: Mutex::new(pending_v1_migration),
@@ -1253,13 +1285,203 @@ impl CoreManager {
         settings: &AppSettings,
     ) -> Result<String, String> {
         let overrides = self.overrides.lock().await.clone();
+        let sources = self.sources.lock().await.clone();
         let composed = self.compose_current_with_overrides(settings, &overrides, false)?;
-        merge_config_yaml(composed.as_ref(), settings, &overrides)
+        merge_config_yaml_with_sources(
+            composed.as_ref(),
+            settings,
+            &overrides,
+            &sources,
+            &self.paths,
+        )
     }
 
     async fn synthesize_active_config(&self) -> Result<String, String> {
         let settings = self.settings.lock().await.clone();
         self.synthesize_active_config_with(&settings).await
+    }
+
+    /// Commit a remote-sources change (snapshots + sources.json + runtime reload)
+    /// under the same lock order as `apply_overrides`, rolling back all state on failure.
+    pub async fn apply_sources_file_transaction(
+        &self,
+        app: &AppHandle,
+        expected_previous: &crate::core::sources::SourcesFile,
+        new_sources: crate::core::sources::SourcesFile,
+        staged_files: Vec<(PathBuf, String)>,
+        deleted: Vec<(String, PathBuf)>,
+        cleanup_source_ids: Vec<String>,
+    ) -> Result<(), String> {
+        if self.sources_read_only.load(Ordering::Acquire) {
+            return Err("sources.json uses an unsupported newer version".to_string());
+        }
+        let _apply = self.settings_apply_lock.lock().await;
+        let _state = self.state_lock.lock().await;
+        let prev_sources = self.sources.lock().await.clone();
+        if &prev_sources != expected_previous {
+            return Err(t!("commands.remoteSourcesChanged"));
+        }
+        if new_sources.sources.len() > crate::core::sources::MAX_SOURCES {
+            return Err("too many remote sources".to_string());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for source in &new_sources.sources {
+            if !crate::core::sources::is_valid_source_id(&source.id) || !ids.insert(&source.id) {
+                return Err("invalid or duplicate remote source id".to_string());
+            }
+        }
+        let settings = self.settings.lock().await.clone();
+        let overrides = self.overrides.lock().await.clone();
+        let composed = self.compose_current_with_overrides(&settings, &overrides, false)?;
+        let topology = composed.as_ref().map(|output| &output.topology);
+        for source in new_sources.sources.iter().filter(|source| source.enabled) {
+            let mut intents: Vec<String> = source
+                .sets
+                .iter()
+                .filter(|set| set.enabled)
+                .map(|set| set.intent.clone())
+                .collect();
+            intents.sort();
+            intents.dedup();
+            if intents.is_empty() {
+                continue;
+            }
+            crate::core::sources::compile::validate_bindings_for_slots(
+                topology,
+                &overrides.policies,
+                &source.bindings,
+                &intents,
+            )
+            .map_err(|diag| {
+                crate::core::sources::diagnostics::message_for(&diag.code, &diag.params)
+            })?;
+        }
+        let prev_sources_bytes = fs::read(&self.paths.sources_file).ok();
+        let prev_runtime = fs::read(&self.paths.runtime_yaml).ok();
+
+        crate::core::sources::store::ensure_source_paths(&self.paths)?;
+        if let Err(err) =
+            crate::core::sources::store::commit_staged_files(&self.paths, &staged_files)
+        {
+            self.cleanup_new_snapshot_files(&prev_sources, &new_sources);
+            for (source_id, trash) in deleted {
+                let _ = crate::core::sources::store::restore_staged_delete(
+                    &self.paths,
+                    &source_id,
+                    &trash,
+                );
+            }
+            return Err(err);
+        }
+        if let Err(err) = crate::core::sources::store::save_sources(&self.paths, &new_sources) {
+            self.cleanup_new_snapshot_files(&prev_sources, &new_sources);
+            for (source_id, trash) in deleted {
+                let _ = crate::core::sources::store::restore_staged_delete(
+                    &self.paths,
+                    &source_id,
+                    &trash,
+                );
+            }
+            return Err(err);
+        }
+        {
+            let mut guard = self.sources.lock().await;
+            *guard = new_sources.clone();
+        }
+        self.invalidate_compose_cache();
+        match self.reload_or_start(app).await {
+            Ok(_) => {
+                for source_id in cleanup_source_ids {
+                    if let Some(source) = new_sources.sources.iter().find(|s| s.id == source_id) {
+                        crate::core::sources::store::cleanup_source_old_snapshots(
+                            &self.paths,
+                            source,
+                        );
+                    }
+                }
+                for (_, trash) in deleted {
+                    let _ = fs::remove_dir_all(trash);
+                }
+                crate::core::sources::store::purge_trash(&self.paths);
+                crate::core::sources::store::purge_staging(&self.paths);
+                Ok(())
+            }
+            Err(err) => {
+                {
+                    let mut guard = self.sources.lock().await;
+                    *guard = prev_sources.clone();
+                }
+                let mut combined = err;
+                let restore_sources = match prev_sources_bytes {
+                    Some(raw) => crate::core::storage::atomic_write_text(
+                        &self.paths.sources_file,
+                        &String::from_utf8_lossy(&raw),
+                        true,
+                    ),
+                    None => match fs::remove_file(&self.paths.sources_file) {
+                        Ok(()) => Ok(()),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        Err(error) => Err(error.to_string()),
+                    },
+                };
+                if let Err(restore_err) = restore_sources {
+                    combined = format!("{combined}; {restore_err}");
+                }
+                if let Some(previous) = prev_runtime {
+                    if let Ok(previous) = String::from_utf8(previous) {
+                        let _ = write_private_config(&self.paths.runtime_yaml, &previous);
+                    }
+                }
+                for (source_id, trash) in deleted {
+                    if let Err(restore_err) = crate::core::sources::store::restore_staged_delete(
+                        &self.paths,
+                        &source_id,
+                        &trash,
+                    ) {
+                        combined = format!("{combined}; {restore_err}");
+                    }
+                }
+                self.cleanup_new_snapshot_files(&prev_sources, &new_sources);
+                if let Err(recover_err) = self.reload_or_start(app).await {
+                    *self.last_error.lock().await = Some(recover_err.clone());
+                    combined = format!(
+                        "{combined}; {}",
+                        t!("core.manager.reloadFailedAfterUpdate", err = recover_err)
+                    );
+                }
+                Err(combined)
+            }
+        }
+    }
+
+    fn cleanup_new_snapshot_files(
+        &self,
+        previous: &crate::core::sources::SourcesFile,
+        next: &crate::core::sources::SourcesFile,
+    ) {
+        let mut keep = std::collections::HashSet::new();
+        for source in &previous.sources {
+            for set in &source.sets {
+                for meta in [set.snapshot.as_ref(), set.previous.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    keep.insert(meta.path.clone());
+                }
+            }
+        }
+        for source in &next.sources {
+            for set in &source.sets {
+                for meta in [set.snapshot.as_ref(), set.previous.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !keep.contains(&meta.path) {
+                        let _ = fs::remove_file(self.paths.root.join(&meta.path));
+                    }
+                }
+            }
+        }
     }
 
     pub async fn geodata_update_due(&self, now_ms: i64) -> bool {
@@ -1534,15 +1756,15 @@ impl CoreManager {
         }
     }
 
-    pub async fn app_update_status(&self) -> AppUpdateStatus {
+    pub async fn app_update_status(&self, app: &AppHandle) -> AppUpdateStatus {
         let settings = self.settings.lock().await.clone();
         let state = crate::core::app_updater::load_state(&self.paths.root);
-        let current_version = env!("CARGO_PKG_VERSION").to_string();
+        let current_version = app_version();
+        let installed_version = &app.package_info().version;
         let update_available = state
             .latest_version
             .as_deref()
-            .map(|latest| core_updater::is_newer_version(latest, &current_version))
-            .unwrap_or(false);
+            .is_some_and(|latest| is_newer_app_version(latest, installed_version));
         let restart_required = self.app_update_ready_version.lock().await.is_some();
 
         AppUpdateStatus {
@@ -1564,12 +1786,13 @@ impl CoreManager {
         app: &AppHandle,
     ) -> Result<(AppUpdateStatus, Option<tauri_plugin_updater::Update>), String> {
         let update = crate::core::app_updater::check_for_update(app).await?;
+        let installed_version = app.package_info().version.to_string();
         crate::core::app_updater::persist_check(
             &self.paths.root,
-            env!("CARGO_PKG_VERSION"),
+            &installed_version,
             update.as_ref(),
         )?;
-        let status = self.app_update_status().await;
+        let status = self.app_update_status(app).await;
         Ok((status, update))
     }
 
@@ -1585,11 +1808,7 @@ impl CoreManager {
     async fn write_pre_upgrade_backup(&self, reason: &str) {
         let device_id = { self.backup.lock().await.device_id.clone() };
         let _state = self.state_lock.lock().await;
-        match crate::core::snapshot::export_snapshot(
-            &self.paths,
-            &device_id,
-            env!("CARGO_PKG_VERSION"),
-        ) {
+        match crate::core::snapshot::export_snapshot(&self.paths, &device_id, &app_version()) {
             Ok(payload) => {
                 match crate::core::snapshot::write_pre_upgrade_backup(&self.paths, reason, &payload)
                 {
@@ -1609,7 +1828,7 @@ impl CoreManager {
         let _guard = self.app_update_lock.lock().await;
         let (_, update) = self.check_app_update_locked(app).await?;
         let Some(update) = update else {
-            return Ok(self.app_update_status().await);
+            return Ok(self.app_update_status(app).await);
         };
 
         let version = update.version.clone();
@@ -1653,7 +1872,7 @@ impl CoreManager {
             .map_err(|e| crate::core::app_updater::error_message(&e))?;
 
         *self.app_update_ready_version.lock().await = Some(version);
-        Ok(self.app_update_status().await)
+        Ok(self.app_update_status(app).await)
     }
 
     /// The binary that actually runs for the current settings: TUN mode executes the
@@ -2088,6 +2307,37 @@ impl CoreManager {
     }
 
     /// Validate a hypothetical multi-profile composition without touching runtime.yaml or live state.
+    pub async fn validate_remote_bindings_strict(
+        &self,
+        topology: Option<&ComposedTopology>,
+        overrides: &OverrideFileV2,
+    ) -> Result<(), String> {
+        let sources = self.sources.lock().await.clone();
+        for source in sources.sources.iter().filter(|source| source.enabled) {
+            let mut intents: Vec<String> = source
+                .sets
+                .iter()
+                .filter(|set| set.enabled)
+                .map(|set| set.intent.clone())
+                .collect();
+            intents.sort();
+            intents.dedup();
+            if intents.is_empty() {
+                continue;
+            }
+            crate::core::sources::compile::validate_bindings_for_slots(
+                topology,
+                &overrides.policies,
+                &source.bindings,
+                &intents,
+            )
+            .map_err(|diag| {
+                crate::core::sources::diagnostics::message_for(&diag.code, &diag.params)
+            })?;
+        }
+        Ok(())
+    }
+
     pub async fn validate_candidate_composition(
         &self,
         composition: &crate::core::models::ProfileComposition,
@@ -2121,7 +2371,14 @@ impl CoreManager {
             &policy_names,
             crate::core::models::effective_delay_test_url(&settings),
         )?;
-        let synthesized = merge_config_yaml(composed.as_ref(), &settings, overrides)?;
+        let sources = self.sources.lock().await.clone();
+        let synthesized = merge_config_yaml_with_sources(
+            composed.as_ref(),
+            &settings,
+            overrides,
+            &sources,
+            &self.paths,
+        )?;
         let temp_path = self.paths.root.join(format!(
             "candidate.{}.validate.yaml",
             uuid::Uuid::new_v4().simple()

@@ -133,6 +133,17 @@ describe("RulesPage v2 integration", () => {
     ]);
   });
 
+  it("switches to the rule packs view from the rules segment control", async () => {
+    const user = userEvent.setup();
+    render(<RulesPage />);
+
+    await user.click(screen.getByRole("radio", { name: "规则包" }));
+
+    expect(await screen.findByText("暂无远程规则包")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "添加规则包" })).toBeTruthy();
+    expect(screen.queryByText("DOMAIN-SUFFIX,openai.com")).toBeNull();
+  });
+
   it("shows match-not-last warning when MATCH precedes another rule", async () => {
     const user = userEvent.setup();
     const withMatchFirst: OverrideFileV2 = {

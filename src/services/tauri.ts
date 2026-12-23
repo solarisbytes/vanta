@@ -18,10 +18,14 @@ import type {
   LeakProtectionStatus,
   SystemHealth,
   NodeHealthReport,
+  NodeHealthSeries,
   LocalGeodataImportResult,
   NetworkDiagnosticsReport,
   PendingDeepLink,
   ProfileAlertEvent,
+  RemotePackPreview,
+  RemoteSourceAlertEvent,
+  RemoteSourceView,
   ProfileDiffSummary,
   ProtectionOverview,
   LogExport,
@@ -114,6 +118,15 @@ export async function getNodeHealthReport(windowHours?: number): Promise<NodeHea
   return invokeCmd<NodeHealthReport>("get_node_health_report", { windowHours });
 }
 
+export async function getNodeHealthSamples(
+  node: string,
+  windowHours?: number,
+  limit?: number
+): Promise<NodeHealthSeries | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<NodeHealthSeries>("get_node_health_samples", { node, windowHours, limit });
+}
+
 /** Re-check system proxy/core state after sleep/wake or resume. */
 export async function reconcileRuntime(): Promise<RuntimeStatus | null> {
   if (!isTauriRuntime()) return null;
@@ -147,6 +160,99 @@ export async function restartCore(): Promise<RuntimeStatus | null> {
 export async function getSettings(): Promise<AppSettings | null> {
   if (!isTauriRuntime()) return null;
   return invokeCmd<AppSettings>("get_settings");
+}
+
+export async function listRemoteSources(): Promise<RemoteSourceView[]> {
+  if (!isTauriRuntime()) return [];
+  return invokeCmd<RemoteSourceView[]>("list_remote_sources");
+}
+
+export async function previewRemotePack(url: string): Promise<RemotePackPreview | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<RemotePackPreview>("preview_remote_pack", { url });
+}
+
+export async function previewRemoteSourceUpdate(id: string): Promise<RemotePackPreview | null> {
+  if (!isTauriRuntime()) return null;
+  return invokeCmd<RemotePackPreview>("preview_remote_source_update", { id });
+}
+
+export async function addRemoteSource(
+  url: string,
+  bindings: Record<string, TargetRef>,
+  name?: string | null,
+  priority?: number | null
+): Promise<RemoteSourceView> {
+  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  return invokeCmd<RemoteSourceView>("add_remote_source", {
+    url,
+    name: name ?? null,
+    bindings,
+    priority: priority ?? null,
+  });
+}
+
+export async function updateRemoteSource(
+  id: string,
+  bindings?: Record<string, TargetRef> | null
+): Promise<RemoteSourceView> {
+  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  return invokeCmd<RemoteSourceView>("update_remote_source", {
+    id,
+    bindings: bindings ?? null,
+  });
+}
+
+export async function setRemoteSourceBindings(
+  id: string,
+  bindings: Record<string, TargetRef>
+): Promise<RemoteSourceView> {
+  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  return invokeCmd<RemoteSourceView>("set_remote_source_bindings", { id, bindings });
+}
+
+export async function setRemoteSourceEnabled(
+  id: string,
+  enabled: boolean
+): Promise<RemoteSourceView> {
+  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  return invokeCmd<RemoteSourceView>("set_remote_source_enabled", { id, enabled });
+}
+
+export async function setRemoteSetEnabled(
+  id: string,
+  setId: string,
+  enabled: boolean
+): Promise<RemoteSourceView> {
+  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  return invokeCmd<RemoteSourceView>("set_remote_set_enabled", { id, setId, enabled });
+}
+
+export async function setRemoteSourcePriority(
+  id: string,
+  priority: number
+): Promise<RemoteSourceView> {
+  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  return invokeCmd<RemoteSourceView>("set_remote_source_priority", { id, priority });
+}
+
+export async function removeRemoteSource(id: string): Promise<void> {
+  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  await invokeCmd<void>("remove_remote_source", { id });
+}
+
+export async function onRemoteSourcesChanged(
+  handler: (sources: RemoteSourceView[]) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listenEvent("remote-sources-changed", handler);
+}
+
+export async function onRemoteSourceAlert(
+  handler: (alert: RemoteSourceAlertEvent) => void
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listenEvent("remote-source-alert", handler);
 }
 
 export async function getProtectionOverview(): Promise<ProtectionOverview | null> {

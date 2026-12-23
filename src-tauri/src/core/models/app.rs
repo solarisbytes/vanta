@@ -87,6 +87,12 @@ pub struct AppSettings {
     /// 内核更新检查间隔（小时，0 = 关闭）
     #[serde(default = "default_daily_interval")]
     pub core_update_interval_hours: u32,
+    /// 后台自动更新远程规则包
+    #[serde(default = "default_true")]
+    pub remote_rules_auto_update: bool,
+    /// 远程规则包更新间隔（小时，0 = 关闭）
+    #[serde(default = "default_daily_interval")]
+    pub remote_rules_update_interval_hours: u32,
     /// 后台自动检查桌面应用更新
     #[serde(default = "default_true")]
     pub app_auto_check: bool,
@@ -476,6 +482,8 @@ pub struct AppSettingsView {
     pub geodata_update_interval_hours: u32,
     pub core_auto_update: bool,
     pub core_update_interval_hours: u32,
+    pub remote_rules_auto_update: bool,
+    pub remote_rules_update_interval_hours: u32,
     pub app_auto_check: bool,
     pub app_auto_check_interval_hours: u32,
     pub log_retention_days: u32,
@@ -520,6 +528,8 @@ impl From<&AppSettings> for AppSettingsView {
             geodata_update_interval_hours: settings.geodata_update_interval_hours,
             core_auto_update: settings.core_auto_update,
             core_update_interval_hours: settings.core_update_interval_hours,
+            remote_rules_auto_update: settings.remote_rules_auto_update,
+            remote_rules_update_interval_hours: settings.remote_rules_update_interval_hours,
             app_auto_check: settings.app_auto_check,
             app_auto_check_interval_hours: settings.app_auto_check_interval_hours,
             log_retention_days: settings.log_retention_days,
@@ -585,6 +595,8 @@ impl Default for AppSettings {
             geodata_update_interval_hours: default_daily_interval(),
             core_auto_update: true,
             core_update_interval_hours: default_daily_interval(),
+            remote_rules_auto_update: true,
+            remote_rules_update_interval_hours: default_daily_interval(),
             app_auto_check: true,
             app_auto_check_interval_hours: default_daily_interval(),
             log_retention_days: default_log_retention_days(),
@@ -627,6 +639,8 @@ pub struct SettingsPatch {
     pub geodata_update_interval_hours: Option<u32>,
     pub core_auto_update: Option<bool>,
     pub core_update_interval_hours: Option<u32>,
+    pub remote_rules_auto_update: Option<bool>,
+    pub remote_rules_update_interval_hours: Option<u32>,
     pub app_auto_check: Option<bool>,
     pub app_auto_check_interval_hours: Option<u32>,
     pub log_retention_days: Option<u32>,
@@ -663,6 +677,11 @@ impl SettingsPatch {
         if let Some(value) = self.log_retention_days {
             if !(1..=365).contains(&value) {
                 return Err(t!("core.models.app.logRetentionRange"));
+            }
+        }
+        if let Some(value) = self.remote_rules_update_interval_hours {
+            if value > crate::core::sources::MAX_INTERVAL_HOURS {
+                return Err(t!("core.models.app.remoteRulesIntervalRange"));
             }
         }
         if let Some(ref level) = self.core_log_level {
@@ -757,6 +776,9 @@ impl AppSettings {
         }
         self.pinned_tray_groups = sanitize_pinned_tray_groups(self.pinned_tray_groups);
         self.global_shortcuts = sanitize_global_shortcuts(self.global_shortcuts);
+        if self.remote_rules_update_interval_hours > crate::core::sources::MAX_INTERVAL_HOURS {
+            self.remote_rules_update_interval_hours = default_daily_interval();
+        }
         if self.controller_secret.trim().is_empty() {
             self.controller_secret = Uuid::new_v4().simple().to_string();
         }
@@ -848,6 +870,12 @@ impl AppSettings {
         }
         if let Some(v) = patch.core_update_interval_hours {
             self.core_update_interval_hours = v;
+        }
+        if let Some(v) = patch.remote_rules_auto_update {
+            self.remote_rules_auto_update = v;
+        }
+        if let Some(v) = patch.remote_rules_update_interval_hours {
+            self.remote_rules_update_interval_hours = v;
         }
         if let Some(v) = patch.app_auto_check {
             self.app_auto_check = v;

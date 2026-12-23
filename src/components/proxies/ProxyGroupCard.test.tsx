@@ -1,5 +1,17 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { getNodeHealthReport, getNodeHealthSamples } = vi.hoisted(() => ({
+  getNodeHealthReport: vi.fn(),
+  getNodeHealthSamples: vi.fn(),
+}));
+
+vi.mock("@/services/tauri", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/tauri")>();
+  return { ...actual, getNodeHealthReport, getNodeHealthSamples };
+});
+
+import type { NodeHealthNode } from "@/types/vanta";
 import { ProxiesPage } from "@/pages/Proxies";
 import { useAppStore } from "@/stores/useAppStore";
 import { GroupCard, type FilteredProxyGroup } from "./GroupCard";
@@ -43,6 +55,8 @@ beforeEach(() => {
     },
     policySaved: { version: 2, policies: [], rules: [] },
   });
+  getNodeHealthReport.mockResolvedValue(null);
+  getNodeHealthSamples.mockResolvedValue(null);
 });
 
 describe("GroupCard flat interaction", () => {
@@ -174,5 +188,102 @@ describe("GroupCard P0-2 pin and P0-4 unfix controls", () => {
       />
     );
     expect(screen.getByRole("button", { name: "固定到托盘菜单" })).toBeTruthy();
+  });
+});
+
+describe("ProxiesPage node health entry points", () => {
+  const NOW = Date.now();
+
+  function healthNode(node: string, consecutiveFailures: number): NodeHealthNode {
+    return {
+      node,
+      sampleCount: 12,
+      successRate: consecutiveFailures > 0 ? 0.5 : 1,
+      lastDelayMs: consecutiveFailures > 0 ? 0 : 90,
+      p95DelayMs: 120,
+      jitterMs: 8,
+      lastOkAt: NOW - 5_000,
+      consecutiveFailures,
+      groups: [{ group: "AUTO", sampleCount: 12, successRate: 1 }],
+    };
+  }
+
+  beforeEach(() => {
+    useAppStore.setState({
+      coreRunning: true,
+      mode: "rule",
+      activeProfileId: "p1",
+      autoTestOnEnter: false,
+      groups: [
+        { name: "PROXY", type: "Selector", now: "US-01", all: ["US-01", "HK-01", "AUTO"] },
+        { name: "AUTO", type: "URLTest", now: "US-01", all: ["US-01", "HK-01"] },
+      ],
+      rules: [{ id: 1, type: "Match", payload: "", proxy: "PROXY" }],
+      nodes: {
+        "US-01": { name: "US-01", type: "Shadowsocks", udp: true, delay: 80 },
+        "HK-01": { name: "HK-01", type: "Shadowsocks", udp: true, delay: 40 },
+      },
+      policySaved: { version: 2, policies: [], rules: [] },
+    });
+    getNodeHealthSamples.mockResolvedValue({
+      node: "US-01",
+      windowHours: 24,
+      total: 0,
+      samples: [],
+      failures: [],
+    });
+  });
+
+  it("badges the header button with the number of nodes currently failing", async () => {
+    getNodeHealthReport.mockResolvedValue({
+      generatedAt: NOW,
+      windowHours: 24,
+      nodes: [healthNode("US-01", 0), healthNode("HK-01", 2)],
+    });
+    render(<ProxiesPage />);
+
+    const button = screen.getByRole("button", { name: /节点健康/ });
+    await waitFor(() => expect(within(button).getByText("1")).toBeTruthy());
+  });
+
+  it("omits the badge when no node is failing", async () => {
+    getNodeHealthReport.mockResolvedValue({
+      generatedAt: NOW,
+      windowHours: 24,
+      nodes: [healthNode("US-01", 0), healthNode("HK-01", 0)],
+    });
+    render(<ProxiesPage />);
+
+    const button = screen.getByRole("button", { name: /节点健康/ });
+    await waitFor(() => expect(getNodeHealthReport).toHaveBeenCalled());
+    expect(within(button).queryByText("0")).toBeNull();
+  });
+
+  it("opens the drawer on the node detail from a sampled leaf row", async () => {
+    getNodeHealthReport.mockResolvedValue({
+      generatedAt: NOW,
+      windowHours: 24,
+      nodes: [healthNode("US-01", 0)],
+    });
+    render(<ProxiesPage />);
+
+    const openButton = await screen.findByRole("button", { name: "查看 US-01 的健康历史" });
+    fireEvent.click(openButton);
+
+    await waitFor(() => expect(getNodeHealthSamples).toHaveBeenCalledWith("US-01", 24));
+    expect(await screen.findByText("延迟时间线")).toBeTruthy();
+  });
+
+  it("renders no health button for rows without samples and for subgroup rows", async () => {
+    getNodeHealthReport.mockResolvedValue({
+      generatedAt: NOW,
+      windowHours: 24,
+      nodes: [healthNode("US-01", 0), healthNode("AUTO", 0)],
+    });
+    render(<ProxiesPage />);
+
+    expect(await screen.findByRole("button", { name: "查看 US-01 的健康历史" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "查看 HK-01 的健康历史" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "查看 AUTO 的健康历史" })).toBeNull();
   });
 });

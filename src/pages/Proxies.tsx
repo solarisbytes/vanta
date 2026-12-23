@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownUp, EyeOff, RefreshCw, Activity } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { DiagnosticsDrawer } from "@/components/proxies/DiagnosticsDrawer";
+import { NodeHealthDrawer } from "@/components/proxies/NodeHealthDrawer";
 import {
   GroupCard,
   isAutoGroupType,
@@ -32,12 +33,16 @@ import {
 } from "@/lib/proxyGroupGraph";
 import { formatBytes, formatExpireDate, formatRelativeTime } from "@/lib/format";
 import { PROXY_MODE_OPTIONS } from "@/lib/proxyModes";
+import { getNodeHealthReport } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
 import type { ProxyGroup } from "@/types/vanta";
 
 type SortMode = "default" | "delay" | "name";
 
 const UNTESTED_DELAY_RANK = 99999;
+
+const HEALTH_REPORT_WINDOW_HOURS = 24;
+const HEALTH_REPORT_INTERVAL_MS = 5 * 60 * 1000;
 
 const NEXT_SORT_MODE: Record<SortMode, SortMode> = {
   default: "delay",
@@ -153,6 +158,12 @@ export function ProxiesPage() {
   const [sortMode, setSortMode] = useState<SortMode>("default");
   const [hideTimeout, setHideTimeout] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [healthNode, setHealthNode] = useState<string | null>(null);
+  const [healthNodeNames, setHealthNodeNames] = useState<ReadonlySet<string>>(() => new Set());
+  const [unhealthyNodeCount, setUnhealthyNodeCount] = useState(0);
+  const [healthReportTick, setHealthReportTick] = useState(0);
+  const healthOpenRef = useRef(false);
   const openTargetDiagnostics = useAppStore((s) => s.openTargetDiagnostics);
   const [busyProviders, setBusyProviders] = useState<Set<string>>(() => new Set());
   const setProviderBusy = (name: string, busy: boolean) =>
@@ -176,6 +187,32 @@ export function ProxiesPage() {
     if (!autoTestOnEnter || !coreRunning) return;
     void runAutoDelayTest("enter");
   }, [autoTestOnEnter, coreRunning, runAutoDelayTest]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadHealthReport = async () => {
+      const report = await getNodeHealthReport(HEALTH_REPORT_WINDOW_HOURS).catch(() => null);
+      if (cancelled || !report) return;
+      setHealthNodeNames(new Set(report.nodes.map((node) => node.node)));
+      setUnhealthyNodeCount(report.nodes.filter((node) => node.consecutiveFailures > 0).length);
+    };
+    void loadHealthReport();
+    const timer = window.setInterval(() => void loadHealthReport(), HEALTH_REPORT_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [coreRunning, healthReportTick]);
+
+  useEffect(() => {
+    if (healthOpenRef.current && !healthOpen) setHealthReportTick((tick) => tick + 1);
+    healthOpenRef.current = healthOpen;
+  }, [healthOpen]);
+
+  const openNodeHealth = useCallback((node: string | null) => {
+    setHealthNode(node);
+    setHealthOpen(true);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -387,6 +424,14 @@ export function ProxiesPage() {
                 </Badge>
               )}
             </Button>
+            <Button size="sm" variant="ghost" onClick={() => openNodeHealth(null)}>
+              {t("proxies.nodeHealth.button")}
+              {unhealthyNodeCount > 0 && (
+                <Badge variant="danger" mono className="ml-0.5">
+                  {unhealthyNodeCount}
+                </Badge>
+              )}
+            </Button>
             <Button size="sm" variant="ghost" onClick={() => openPolicy()}>
               {t("proxies.customGroups")}
               {customGroupCount > 0 && (
@@ -461,8 +506,10 @@ export function ProxiesPage() {
                   canJumpToSubgroup={mode === "rule"}
                   labelFor={labelFor}
                   hiddenGroupNames={hiddenGroupNames}
+                  healthNodeNames={healthNodeNames}
                   onToggleExpand={() => handleToggleExpand(card)}
                   onJumpToGroup={handleJumpToGroup}
+                  onOpenNodeHealth={openNodeHealth}
                   sectionRef={setCardRef(card.name)}
                 />
               ))}
@@ -483,8 +530,10 @@ export function ProxiesPage() {
                     canJumpToSubgroup={mode === "rule"}
                     labelFor={labelFor}
                     hiddenGroupNames={hiddenGroupNames}
+                    healthNodeNames={healthNodeNames}
                     onToggleExpand={() => handleToggleExpand(card)}
                     onJumpToGroup={handleJumpToGroup}
+                    onOpenNodeHealth={openNodeHealth}
                     sectionRef={setCardRef(card.name)}
                   />
                 ))}
@@ -570,6 +619,12 @@ export function ProxiesPage() {
         ruleCountByGroup={graph.ruleCountByGroup}
         autoGroups={autoGroups}
         onJumpToGroup={mode === "rule" ? handleJumpToGroup : undefined}
+      />
+
+      <NodeHealthDrawer
+        open={healthOpen}
+        onClose={() => setHealthOpen(false)}
+        initialNode={healthNode}
       />
     </PageContainer>
   );

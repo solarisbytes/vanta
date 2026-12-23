@@ -67,5 +67,21 @@ if [ -z "${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}" ] && [ -f "${PASSWORD_FILE}" ]
   export TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 fi
 
+# Local bundles default to a `-dev` suffix so they are distinguishable from
+# official releases in the UI and bundle metadata; set VANTA_VERSION_SUFFIX= to
+# build an unsuffixed release locally.
+VANTA_VERSION_SUFFIX="${VANTA_VERSION_SUFFIX--dev}"
+export VANTA_VERSION_SUFFIX
+
+CONFIG_ARGS=()
+if [ -n "${VANTA_VERSION_SUFFIX}" ]; then
+  BASE_VERSION="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+  CONFIG_ARGS=(--config "{\"version\":\"${BASE_VERSION}${VANTA_VERSION_SUFFIX}\"}")
+fi
+
 bash ./scripts/fetch-mihomo.sh
-pnpm tauri build "$@"
+if [ "${#CONFIG_ARGS[@]}" -gt 0 ]; then
+  pnpm tauri build "${CONFIG_ARGS[@]}" "$@"
+else
+  pnpm tauri build "$@"
+fi

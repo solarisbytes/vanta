@@ -96,6 +96,8 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
   geodataUpdateIntervalHours: 24,
   coreAutoUpdate: true,
   coreUpdateIntervalHours: 24,
+  remoteRulesAutoUpdate: true,
+  remoteRulesUpdateIntervalHours: 24,
   appAutoCheck: true,
   appAutoCheckIntervalHours: 24,
   logRetentionDays: 7,

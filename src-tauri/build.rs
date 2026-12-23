@@ -25,6 +25,19 @@ fn sha256_hex(path: &Path) -> Option<String> {
 }
 
 fn main() {
+    // Debug and local builds carry a `-dev` suffix so they are distinguishable from
+    // official release builds. `VANTA_VERSION_SUFFIX` can override the default.
+    println!("cargo:rerun-if-env-changed=VANTA_VERSION_SUFFIX");
+    let default_suffix = if std::env::var("PROFILE").as_deref() == Ok("debug") {
+        "-dev"
+    } else {
+        ""
+    };
+    let version_suffix = std::env::var("VANTA_VERSION_SUFFIX")
+        .map(|value| value.trim().to_string())
+        .unwrap_or_else(|_| default_suffix.to_string());
+    println!("cargo:rustc-env=VANTA_VERSION_SUFFIX={version_suffix}");
+
     // Forward the optional built-in Google Drive OAuth client to rustc as
     // compile-time `env!` values (empty when unset). Routing them through
     // `cargo:rustc-env` makes Cargo rebuild the crate when they change, which

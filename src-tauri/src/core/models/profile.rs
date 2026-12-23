@@ -222,6 +222,7 @@ pub struct InspectedSource {
 #[serde(rename_all = "camelCase")]
 pub enum RuleSource {
     Custom,
+    Remote,
     Profile,
     Implicit,
     /// Leak-protection guard rules injected ahead of custom and profile rules.

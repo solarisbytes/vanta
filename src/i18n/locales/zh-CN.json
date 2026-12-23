@@ -488,6 +488,12 @@
       "autoFailoverEnabled": {
         "title": "节点连续失败时自动故障切换",
         "description": "仅对普通 Selector 组生效，按本地健康采样结果切换，带冷却与防抖；原生 url-test/fallback 组由内核自行调度。"
+      },
+      "remoteRulesAutoUpdate": {
+        "title": "自动更新远程规则包"
+      },
+      "remoteRulesUpdateInterval": {
+        "title": "远程规则包更新间隔"
       }
     },
     "geodata": {
@@ -871,17 +877,6 @@
           "title": "系统代理状态与期望不一致",
           "description": "状态：{{state}}"
         }
-      },
-      "nodeHealth": {
-        "section": "节点健康历史",
-        "refresh": "刷新",
-        "empty": "暂无本地健康采样",
-        "node": "节点",
-        "successRate": "成功率",
-        "p95": "P95 延迟",
-        "jitter": "抖动",
-        "samples": "样本",
-        "failures": "连续失败"
       }
     }
   },
@@ -1251,6 +1246,55 @@
       "description": "没有被规则或其他策略组引用，因此不参与分流。可在「我的规则」中添加指向它的规则。",
       "current": "当前：{{current}}",
       "badge": "未接入"
+    },
+    "nodeHealth": {
+      "button": "节点健康",
+      "title": "节点健康",
+      "subtitle": "查看节点在选定时间范围内的成功率、延迟与失败记录",
+      "closeLabel": "关闭节点健康",
+      "refresh": "刷新节点健康数据",
+      "windowAriaLabel": "健康统计时间范围",
+      "window": {
+        "hour": "1 小时",
+        "day": "24 小时",
+        "week": "7 天"
+      },
+      "empty": "暂无本地健康采样",
+      "loadFailed": "读取节点健康数据失败：{{message}}",
+      "overview": {
+        "title": "节点概览",
+        "caption": "{{samples}} 个采样 · {{groups}} 个分组",
+        "openAria": "查看 {{name}} 的健康历史"
+      },
+      "failingBadge": "连续失败 {{count}}",
+      "detail": {
+        "back": "返回节点概览",
+        "successRate": "成功率",
+        "p95": "P95 延迟",
+        "jitter": "抖动",
+        "jitterValue": "±{{value}} ms",
+        "consecutiveFailures": "连续失败",
+        "lastSuccess": "最近成功",
+        "sampleCount": "采样数",
+        "timeline": "延迟时间线",
+        "timelineAria": "{{count}} 个采样，成功率 {{rate}}",
+        "downsampled": "显示 {{shown}} / {{total}} 个采样",
+        "noSamples": "该时间范围内没有采样",
+        "failures": "最近失败",
+        "noFailures": "该时间范围内没有失败采样",
+        "groups": "分组分布",
+        "noGroups": "暂无分组数据"
+      },
+      "groupSamples": "{{count}} 个采样",
+      "group": {
+        "manual": "手动测速"
+      },
+      "source": {
+        "scheduled": "定时采样",
+        "group": "分组测速",
+        "manual": "手动测速"
+      },
+      "openNodeAria": "查看 {{name}} 的健康历史"
     }
   },
   "connections": {
@@ -1371,6 +1415,7 @@
         "ariaLabel": "规则视图",
         "mine": "我的规则",
         "profile": "订阅规则",
+        "remote": "规则包",
         "runtime": "运行规则"
       },
       "unsavedNotice": "有未保存的更改。运行时仍使用已保存的规则。",
@@ -1515,7 +1560,8 @@
         "profile": "订阅",
         "implicit": "默认",
         "guard": "防泄露保护",
-        "unknown": "未归属"
+        "unknown": "未归属",
+        "remote": "远程规则"
       },
       "refreshAriaLabel": "刷新运行时规则",
       "refreshTitle": "刷新",
@@ -1627,6 +1673,59 @@
       "customGroups": "自定义策略组",
       "unresolved": "未解析",
       "unresolvedHint": "目标无法解析，请重新选择"
+    },
+    "remote": {
+      "section": "远程规则包",
+      "summary": "共 {{count}} 个规则包",
+      "loading": "加载中…",
+      "retry": "重试",
+      "add": "添加规则包",
+      "emptyTitle": "暂无远程规则包",
+      "emptyHint": "添加一个 HTTPS 清单地址即可订阅远程规则包",
+      "urlLabel": "规则包清单地址",
+      "preview": "预览",
+      "previewing": "获取中…",
+      "setCount": "共 {{count}} 个规则集",
+      "previewSets": "规则集",
+      "bindings": {
+        "select": "请选择本地目标",
+        "unbound": "未绑定",
+        "disabled": "已禁用",
+        "unresolved": "未解析目标",
+        "profileDefault": "订阅 {{profile}} 默认出口",
+        "profileGroup": "订阅 {{profile}} · {{group}}",
+        "mainGroup": "主策略组"
+      },
+      "priority": "优先级",
+      "priorityFor": "{{name}}的优先级",
+      "unknownCount": "未知",
+      "status": {
+        "idle": "空闲",
+        "ok": "正常",
+        "stale": "已过期",
+        "error": "错误"
+      },
+      "enableSource": "启用规则包 {{name}}",
+      "enableSet": "启用规则集 {{setId}}（{{source}}）",
+      "refresh": "刷新 {{name}}",
+      "delete": "删除 {{name}}",
+      "deleteTitle": "删除远程规则包？",
+      "deleteDescription": "将删除该规则包、本地快照和规则绑定，无法撤销。",
+      "deleteConfirm": "删除",
+      "bindingFor": "为槽位 {{slot}} 选择本地目标",
+      "confirmAdd": "添加",
+      "adding": "添加中…",
+      "toasts": {
+        "added": "已添加远程规则包",
+        "bindingsSaved": "已保存槽位绑定"
+      },
+      "errors": {
+        "desktopOnly": "远程规则包仅在桌面应用中可用"
+      },
+      "editBindings": "编辑 {{name}} 的槽位绑定",
+      "bindingsTitle": "槽位绑定",
+      "saveBindings": "保存绑定",
+      "savingBindings": "保存中…"
     }
   },
   "proxyModes": {

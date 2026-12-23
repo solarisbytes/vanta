@@ -1,5 +1,13 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { getNodeHealthReport } = vi.hoisted(() => ({ getNodeHealthReport: vi.fn() }));
+
+vi.mock("@/services/tauri", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/tauri")>();
+  return { ...actual, getNodeHealthReport };
+});
+
 import { SettingsPage } from "@/pages/Settings";
 import { useAppStore } from "@/stores/useAppStore";
 
@@ -9,6 +17,7 @@ const originalScrollIntoView = Element.prototype.scrollIntoView;
 beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   useAppStore.setState({ settingsSectionFocus: null });
+  getNodeHealthReport.mockReset();
 });
 
 afterEach(() => {
@@ -90,5 +99,12 @@ describe("SettingsPage", () => {
     const select = screen.getByRole("combobox", { name: "进程识别模式" });
     expect(document.activeElement).toBe(select);
     expect(useAppStore.getState().settingsSectionFocus).toBeNull();
+  });
+
+  it("does not read node health data", async () => {
+    render(<SettingsPage />);
+
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "搜索设置项" })).toBeTruthy());
+    expect(getNodeHealthReport).not.toHaveBeenCalled();
   });
 });

@@ -7,3 +7,6 @@ src-tauri/binaries
 src-tauri/resources/geodata
 src-tauri/gen
 src-tauri/Cargo.lock
+
+# Vendored pi subagent extension
+.pi/extensions

@@ -6,9 +6,14 @@
 //! returns proxy definitions.
 
 use crate::core::composer::ComposeOutput;
-use crate::core::config_engine::{build_rule_plan_from_composed, merge_config_yaml};
+use crate::core::config_engine::{
+    build_rule_plan_from_composed, build_rule_plan_from_composed_with_sources, merge_config_yaml,
+    merge_config_yaml_with_sources,
+};
 use crate::core::models::{AppSettings, BypassEntry, OverrideFileV2, RuleSource};
+use crate::core::paths::AppPaths;
 use crate::core::runtime_dns::{resolve_tun_dns_policy, RuntimeDnsConfig, TUN_DNS_POLICY_PROFILE};
+use crate::core::sources::SourcesFile;
 use crate::t;
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
@@ -39,12 +44,37 @@ pub struct EffectiveDnsConfig {
     pub dns_yaml: String,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn preview(
     composed: Option<&ComposeOutput>,
     settings: &AppSettings,
     overrides: &OverrideFileV2,
 ) -> Result<EffectiveDnsConfig, String> {
-    let runtime = merge_config_yaml(composed, settings, overrides)?;
+    preview_inner(composed, settings, overrides, None)
+}
+
+pub fn preview_with_sources(
+    composed: Option<&ComposeOutput>,
+    settings: &AppSettings,
+    overrides: &OverrideFileV2,
+    sources: &SourcesFile,
+    paths: &AppPaths,
+) -> Result<EffectiveDnsConfig, String> {
+    preview_inner(composed, settings, overrides, Some((sources, paths)))
+}
+
+fn preview_inner(
+    composed: Option<&ComposeOutput>,
+    settings: &AppSettings,
+    overrides: &OverrideFileV2,
+    remote: Option<(&SourcesFile, &AppPaths)>,
+) -> Result<EffectiveDnsConfig, String> {
+    let runtime = match remote {
+        Some((sources, paths)) => {
+            merge_config_yaml_with_sources(composed, settings, overrides, sources, paths)?
+        }
+        None => merge_config_yaml(composed, settings, overrides)?,
+    };
     let root: Value = serde_yaml_ng::from_str(&runtime)
         .map_err(|e| t!("config.effective.parseEffectiveConfigFailed", e = e))?;
     let runtime_dns = RuntimeDnsConfig::from_root(&root);
@@ -153,6 +183,7 @@ pub struct EffectiveTunConfig {
 #[serde(rename_all = "camelCase")]
 pub struct EffectiveRuleSummary {
     pub custom: usize,
+    pub remote: usize,
     pub profile: usize,
     pub implicit: usize,
     /// App-injected guard rules (split-DNS direct routes and leak protection)
@@ -385,12 +416,37 @@ pub(crate) fn redact_profile_yaml(raw: &str) -> Result<String, String> {
 
 /// Full read-only view of the synthesized configuration, with a per-field diff
 /// against the raw profile and credential redaction.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn preview_full(
     composed: Option<&ComposeOutput>,
     settings: &AppSettings,
     overrides: &OverrideFileV2,
 ) -> Result<EffectiveConfigPreview, String> {
-    let runtime = merge_config_yaml(composed, settings, overrides)?;
+    preview_full_inner(composed, settings, overrides, None)
+}
+
+pub fn preview_full_with_sources(
+    composed: Option<&ComposeOutput>,
+    settings: &AppSettings,
+    overrides: &OverrideFileV2,
+    sources: &SourcesFile,
+    paths: &AppPaths,
+) -> Result<EffectiveConfigPreview, String> {
+    preview_full_inner(composed, settings, overrides, Some((sources, paths)))
+}
+
+fn preview_full_inner(
+    composed: Option<&ComposeOutput>,
+    settings: &AppSettings,
+    overrides: &OverrideFileV2,
+    remote: Option<(&SourcesFile, &AppPaths)>,
+) -> Result<EffectiveConfigPreview, String> {
+    let runtime = match remote {
+        Some((sources, paths)) => {
+            merge_config_yaml_with_sources(composed, settings, overrides, sources, paths)?
+        }
+        None => merge_config_yaml(composed, settings, overrides)?,
+    };
     let runtime_root: Value = serde_yaml_ng::from_str(&runtime)
         .map_err(|e| t!("config.effective.parseEffectiveConfigFailed", e = e))?;
     let profile_root: Option<Value> = composed
@@ -630,8 +686,13 @@ pub fn preview_full(
             .unwrap_or_default(),
     };
 
-    let dns = preview(composed, settings, overrides)?;
-    let planned = build_rule_plan_from_composed(composed, settings, overrides)?;
+    let dns = preview_inner(composed, settings, overrides, remote)?;
+    let planned = match remote {
+        Some((sources, paths)) => build_rule_plan_from_composed_with_sources(
+            composed, settings, overrides, sources, paths,
+        )?,
+        None => build_rule_plan_from_composed(composed, settings, overrides)?,
+    };
     let rules = EffectiveRuleSummary {
         custom: planned
             .iter()
@@ -648,6 +709,10 @@ pub fn preview_full(
         guard: planned
             .iter()
             .filter(|rule| rule.source == RuleSource::Guard)
+            .count(),
+        remote: planned
+            .iter()
+            .filter(|rule| rule.source == RuleSource::Remote)
             .count(),
         total: planned.len(),
     };

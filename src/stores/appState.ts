@@ -123,6 +123,8 @@ export interface CoreSliceState {
   geodataUpdateIntervalHours: number;
   coreAutoUpdate: boolean;
   coreUpdateIntervalHours: number;
+  remoteRulesAutoUpdate: boolean;
+  remoteRulesUpdateIntervalHours: number;
   appAutoCheck: boolean;
   appAutoCheckIntervalHours: number;
   logRetentionDays: number;

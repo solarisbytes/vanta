@@ -50,6 +50,7 @@ Alternatively open **System Settings → Privacy & Security** and click **Open A
 ## Build & Release
 
 - `pnpm tauri:dev` / `pnpm tauri:build` — dev run / release bundle; `pnpm fetch:mihomo` prepares the Mihomo sidecar in `src-tauri/binaries/`.
+- Dev runs and locally built bundles report a `-dev` version suffix (e.g. `v0.7.0-dev`); official release builds stay plain semver. Set `VANTA_VERSION_SUFFIX=` to build an unsuffixed local release.
 - Builds need the updater signing key: `.tauri/vanta-updater.key` and `.tauri/vanta-updater.password`, or `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. The public key lives in `src-tauri/tauri.conf.json`.
 - Pushing a `v*` tag runs `.github/workflows/release.yml` and publishes macOS `.dmg` (arm64/x64), Linux `.deb`/`.rpm`/`.AppImage`, Windows `.msi`/NSIS `.exe`, plus `latest.json`, `core-manifest.json` (+ `.sig`) and `SHA256SUMS`.
 

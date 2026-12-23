@@ -22,6 +22,8 @@ export function AutomationSection() {
   const profileUpdateIntervalHours = useAppStore((s) => s.profileUpdateIntervalHours);
   const coreAutoUpdate = useAppStore((s) => s.coreAutoUpdate);
   const coreUpdateIntervalHours = useAppStore((s) => s.coreUpdateIntervalHours);
+  const remoteRulesAutoUpdate = useAppStore((s) => s.remoteRulesAutoUpdate);
+  const remoteRulesUpdateIntervalHours = useAppStore((s) => s.remoteRulesUpdateIntervalHours);
   const coreUpdating = useAppStore((s) => s.coreUpdating);
   const updateCore = useAppStore((s) => s.updateCore);
   const updateSettings = useAppStore((s) => s.updateSettings);
@@ -103,6 +105,22 @@ export function AutomationSection() {
           value={coreUpdateIntervalHours}
           options={INTERVAL_OPTIONS_STANDARD}
           onChange={(value) => void updateSettings({ coreUpdateIntervalHours: value })}
+        />
+      </SettingsRow>
+
+      <SettingsSwitchRow
+        title={t("settings.automation.remoteRulesAutoUpdate.title")}
+        checked={remoteRulesAutoUpdate}
+        onCheckedChange={(v) => void updateSettings({ remoteRulesAutoUpdate: v })}
+      />
+
+      <SettingsRow title={t("settings.automation.remoteRulesUpdateInterval.title")}>
+        <IntervalSelect
+          ariaLabel={t("settings.automation.remoteRulesUpdateInterval.title")}
+          disabled={!remoteRulesAutoUpdate}
+          value={remoteRulesUpdateIntervalHours}
+          options={INTERVAL_OPTIONS_STANDARD}
+          onChange={(value) => void updateSettings({ remoteRulesUpdateIntervalHours: value })}
         />
       </SettingsRow>
 

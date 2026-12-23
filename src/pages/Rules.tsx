@@ -14,12 +14,13 @@ import {
 import { MyRulesEditor } from "@/components/rules/MyRulesEditor";
 import { RuntimeRules } from "@/components/rules/RuntimeRules";
 import { ProfileRulesView } from "@/components/rules/ProfileRulesView";
+import { RemoteRulesSection } from "@/components/rules/RemoteRulesSection";
 import { useRulesData } from "@/components/rules/useRulesData";
 import { canonicalEqual } from "@/lib/policyDraft";
 import { validateDraftLocally } from "@/lib/policyModel";
 import { useAppStore } from "@/stores/useAppStore";
 
-type RuleTab = "mine" | "profile" | "runtime";
+type RuleTab = "mine" | "profile" | "remote" | "runtime";
 
 export function RulesPage() {
   const { t } = useTranslation();
@@ -119,6 +120,8 @@ export function RulesPage() {
             onRetry={() => void refreshWorkspace()}
           />
         );
+      case "remote":
+        return <RemoteRulesSection />;
       case "runtime":
         return (
           <RuntimeRules
@@ -157,6 +160,7 @@ export function RulesPage() {
               options={[
                 { id: "mine", label: t("rules.page.tabs.mine") },
                 { id: "profile", label: t("rules.page.tabs.profile") },
+                { id: "remote", label: t("rules.page.tabs.remote") },
                 { id: "runtime", label: t("rules.page.tabs.runtime") },
               ]}
               onChange={setTab}

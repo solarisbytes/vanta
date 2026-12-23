@@ -729,6 +729,7 @@ mod unix_daemon {
             String::from_utf8(raw_bytes).map_err(|_| t!("service.daemon.runtimeConfigNotUtf8"))?;
         let sanitized = vanta_lib::sanitize_runtime_yaml(&contents)?;
         let data_dir = ensure_root_data_dir()?;
+        sync_remote_snapshots(config_path, &data_dir, &sanitized)?;
         write_root_owned_reader(
             &data_dir,
             "runtime.yaml",
@@ -736,6 +737,170 @@ mod unix_daemon {
             MAX_CONFIG_BYTES,
         )?;
         Ok(PathBuf::from(ROOT_CONFIG_PATH))
+    }
+
+    fn write_root_owned_snapshot(
+        data_dir: &Path,
+        rel_path: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let target = data_dir.join(rel_path);
+        let Some(parent) = target.parent() else {
+            return Err(t!(
+                "service.daemon.invalidPath",
+                path = rel_path,
+                e = "no parent"
+            ));
+        };
+        fs::create_dir_all(parent).map_err(|e| {
+            t!(
+                "service.daemon.createServiceDirFailed",
+                INSTALL_DIR = parent.display(),
+                e = e
+            )
+        })?;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("snapshot");
+        let staging_path = parent.join(format!(".{name}.tmp.{}", uuid::Uuid::new_v4().simple()));
+        let write_res = (|| -> Result<(), String> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&staging_path)
+                .map_err(|e| t!("service.daemon.createServiceFileFailed", name = name, e = e))?;
+            file.write_all(bytes)
+                .map_err(|e| t!("service.daemon.writeServiceFileFailed", name = name, e = e))?;
+            file.sync_all()
+                .map_err(|e| t!("service.daemon.flushServiceFileFailed", name = name, e = e))?;
+            drop(file);
+            if target.exists() {
+                fs::remove_file(&target).map_err(|e| {
+                    t!(
+                        "service.daemon.replaceServiceFileFailed",
+                        name = name,
+                        e = e
+                    )
+                })?;
+            }
+            fs::rename(&staging_path, &target).map_err(|e| {
+                t!(
+                    "service.daemon.replaceServiceFileFailed",
+                    name = name,
+                    e = e
+                )
+            })?;
+            Ok(())
+        })();
+        if let Err(err) = write_res {
+            let _ = fs::remove_file(&staging_path);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn sync_remote_snapshots(
+        config_path: &Path,
+        data_dir: &Path,
+        sanitized: &str,
+    ) -> Result<(), String> {
+        let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(sanitized)
+            .map_err(|e| t!("service.daemon.readRuntimeConfigFailed", e = e))?;
+        let mut keep: std::collections::HashSet<String> = std::collections::HashSet::new();
+        if let Some(providers) = root
+            .get("rule-providers")
+            .and_then(|value| value.as_mapping())
+        {
+            let source_base = config_path.parent().ok_or_else(|| {
+                t!(
+                    "service.daemon.invalidPath",
+                    path = config_path.display().to_string(),
+                    e = "no parent"
+                )
+            })?;
+            for provider in providers.values() {
+                let Some(map) = provider.as_mapping() else {
+                    continue;
+                };
+                let provider_type = map
+                    .get(serde_yaml_ng::Value::from("type"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if provider_type != "file" {
+                    continue;
+                }
+                let Some(rel_path) = map
+                    .get(serde_yaml_ng::Value::from("path"))
+                    .and_then(|v| v.as_str())
+                else {
+                    continue;
+                };
+                if !vanta_lib::is_remote_snapshot_provider_path(rel_path) {
+                    return Err(t!(
+                        "service.daemon.invalidPath",
+                        path = rel_path,
+                        e = "unsafe snapshot path"
+                    ));
+                }
+                let expected_sha = rel_path
+                    .rsplit('/')
+                    .next()
+                    .and_then(|file| file.split_once('.'))
+                    .map(|(sha, _)| sha.to_string())
+                    .unwrap_or_default();
+                let source = source_base.join(rel_path);
+                let canonical_source = fs::canonicalize(&source)
+                    .map_err(|e| e.to_string())
+                    .map_err(|e| t!("service.daemon.readRuntimeConfigFailed", e = e))?;
+                let canonical_root = fs::canonicalize(source_base.join("sources"))
+                    .map_err(|e| e.to_string())
+                    .map_err(|e| t!("service.daemon.readRuntimeConfigFailed", e = e))?;
+                if !canonical_source.starts_with(&canonical_root) {
+                    return Err(t!(
+                        "service.daemon.invalidPath",
+                        path = rel_path,
+                        e = "snapshot escapes sources directory"
+                    ));
+                }
+                let bytes = read_bounded_no_follow(&source, 16 * 1024 * 1024)
+                    .map_err(|e| t!("service.daemon.readRuntimeConfigFailed", e = e))?;
+                if vanta_lib::sha256_hex(&bytes) != expected_sha {
+                    return Err(t!("service.daemon.integrityCheckFailed", label = rel_path));
+                }
+                write_root_owned_snapshot(data_dir, rel_path, &bytes)?;
+                keep.insert(rel_path.to_string());
+            }
+        }
+        fn prune_old(
+            dir: &Path,
+            data_dir: &Path,
+            keep: &std::collections::HashSet<String>,
+            depth: usize,
+        ) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if depth > 0 {
+                        prune_old(&path, data_dir, keep, depth - 1);
+                    }
+                    let _ = fs::remove_dir(&path);
+                } else if let Ok(rel) = path.strip_prefix(data_dir) {
+                    let rel = rel.to_string_lossy().replace('\\', "/");
+                    if !keep.contains(&rel) {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+            }
+        }
+        let sources_dir = data_dir.join("sources");
+        prune_old(&sources_dir, data_dir, &keep, 2);
+        Ok(())
     }
 
     /// Validate a client-supplied config path against the policy: it must
@@ -1088,6 +1253,37 @@ mod unix_daemon {
             assert!(GEODATA_FILES.contains(&"geoip.metadb"));
             assert!(GEODATA_FILES.contains(&"geosite.dat"));
             assert!(GEODATA_FILES.contains(&"ASN.mmdb"));
+        }
+
+        #[test]
+        fn sync_remote_snapshots_verifies_sha_and_prunes_old_files() {
+            let root = temp_dir("snapshot-sync");
+            let user_data = root.join("app");
+            let root_data = root.join("root");
+            let sha = vanta_lib::sha256_hex(b"payload:\n  - DOMAIN,a.example\n");
+            let rel = format!("sources/src-aaaaaaaaaaaa/demo/{sha}.yaml");
+            let source = user_data.join(&rel);
+            fs::create_dir_all(source.parent().unwrap()).unwrap();
+            fs::write(&source, b"payload:\n  - DOMAIN,a.example\n").unwrap();
+            let config_path = user_data.join("runtime.yaml");
+            fs::write(&config_path, "rules: []\n").unwrap();
+            let sanitized = format!(
+                "rule-providers:\n  vanta-remote-src-aaaaaaaaaaaa__demo:\n    type: file\n    behavior: classical\n    format: yaml\n    path: {rel}\n"
+            );
+            let old = root_data.join("sources/src-bbbbbbbbbbbb/old/old.yaml");
+            fs::create_dir_all(old.parent().unwrap()).unwrap();
+            fs::write(&old, b"old").unwrap();
+
+            sync_remote_snapshots(&config_path, &root_data, &sanitized).unwrap();
+            assert_eq!(
+                fs::read(root_data.join(&rel)).unwrap(),
+                b"payload:\n  - DOMAIN,a.example\n"
+            );
+            assert!(!old.exists());
+
+            fs::write(&source, b"tampered").unwrap();
+            assert!(sync_remote_snapshots(&config_path, &root_data, &sanitized).is_err());
+            let _ = fs::remove_dir_all(root);
         }
 
         #[test]

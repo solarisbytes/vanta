@@ -1,10 +1,11 @@
 mod commands;
 mod core;
 mod platform;
-pub use core::config_engine::sanitize_runtime_yaml;
+pub use core::config_engine::{is_remote_snapshot_provider_path, sanitize_runtime_yaml};
 pub use core::geodata::GEODATA_FILES;
 pub use core::i18n;
 pub use core::logging;
+pub use core::sources::{is_valid_source_id, sha256_hex};
 
 use crate::core::manager::{CoreManager, ShutdownGate};
 use crate::core::paths::AppPaths;
@@ -190,6 +191,7 @@ pub fn run() {
             commands::clear_safe_mode,
             commands::report_frontend_error,
             commands::get_node_health_report,
+            commands::get_node_health_samples,
             commands::open_leak_test_page,
             commands::get_leak_protection_status,
             commands::set_leak_protection,
@@ -273,6 +275,16 @@ pub fn run() {
             commands::mihomo::close_mihomo_connection,
             commands::mihomo::close_all_mihomo_connections,
             commands::mihomo::verify_rule_effect,
+            commands::remote::list_remote_sources,
+            commands::remote::preview_remote_pack,
+            commands::remote::preview_remote_source_update,
+            commands::remote::add_remote_source,
+            commands::remote::update_remote_source,
+            commands::remote::set_remote_source_bindings,
+            commands::remote::set_remote_source_enabled,
+            commands::remote::set_remote_set_enabled,
+            commands::remote::set_remote_source_priority,
+            commands::remote::remove_remote_source,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Vanta Tauri application");

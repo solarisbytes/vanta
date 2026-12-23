@@ -19,6 +19,7 @@ leave the code self-explanatory.
 - [0010 — Core and app update verification](0010-core-and-app-update-verification.md)
 - [0011 — Atomic persistence and recovery](0011-atomic-persistence-and-recovery.md)
 - [0012 — Diagnostics route expansion ownership](0012-diagnostics-route-expansion-ownership.md)
+- [0013 — 远程规则包而非远程策略包](0013-remote-rule-packs.md)
 
 ## Adding an ADR
 

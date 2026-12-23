@@ -16,6 +16,7 @@ Tauri 2 (2.12.x) + React 19 + TypeScript + Tailwind CSS v4 desktop client managi
 
 - `src/**` (UI, Tailwind tokens, pages, Zustand stores) → `.agents/rules/frontend-ui.md`.
 - `src-tauri/**` (CoreManager, ConfigEngine, system proxy, tray, Tauri commands) → `.agents/rules/rust-tauri.md`.
+- Developing a requirement end-to-end (task split → subagent implementation → audit → fix → simplify → commit) → `.agents/skills/develop-feature/SKILL.md`.
 - Adding or changing a Tauri IPC command or event end-to-end → `.agents/skills/add-tauri-ipc/SKILL.md`.
 - Auditing a feature, commit, or roadmap phase against requirements and system invariants (after ordinary code review) → `.agents/skills/first-principles-audit/SKILL.md`.
 - Auditing or deleting low-value code comments (tautology/stale/excuse vs. decision records) → `.agents/skills/delete-comment/SKILL.md`. Architectural decisions live in `docs/adr/`; narrative rationale comments should be moved there instead of kept in code.
