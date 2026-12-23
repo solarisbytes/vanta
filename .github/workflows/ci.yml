@@ -15,7 +15,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 使用资源充足且高性能的 macos-latest (Apple Silicon) 替代稀缺的 macos-15-intel
         os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
@@ -36,7 +35,6 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          # 在 macOS 上额外安装 Intel 编译目标
           targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
 
       - name: Cache Rust builds
@@ -48,8 +46,6 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          # libdbus-1-dev is required by keyring's dbus-secret-service backend on Linux
-          # (not preinstalled on the runner image).
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
             build-essential \
@@ -73,11 +69,9 @@ jobs:
       - name: Check comment budget
         run: pnpm lint:comments
 
-      # 准备当前 runner 架构的 Mihomo sidecar
       - name: Prepare Mihomo sidecar
         uses: ./.github/actions/prepare-mihomo
 
-      # 在 macOS 上额外准备 Intel (x86_64) 架构的 sidecar 以支持交叉编译检查
       - name: Prepare Mihomo sidecar (macOS Intel)
         if: runner.os == 'macOS'
         uses: ./.github/actions/prepare-mihomo
@@ -89,7 +83,6 @@ jobs:
           RUSTFLAGS: -D warnings
         run: cargo check --release --manifest-path src-tauri/Cargo.toml --all-targets
 
-      # 在 Apple Silicon 上交叉检查 Intel Mac 编译是否通过
       - name: Check backend (macOS Intel cross-compile)
         if: runner.os == 'macOS'
         env:
