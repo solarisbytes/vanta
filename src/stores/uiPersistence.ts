@@ -28,6 +28,7 @@ function readInitialUiState(): UiState {
     language: "system",
     sidebarCollapsed: false,
     activePage: "dashboard",
+    onboardingCompleted: false,
   };
   if (typeof window === "undefined") return fallback;
 
@@ -49,6 +50,10 @@ function readInitialUiState(): UiState {
       typeof raw.sidebarCollapsed === "boolean" ? raw.sidebarCollapsed : fallback.sidebarCollapsed,
     activePage:
       raw.activePage && VALID_PAGES.has(raw.activePage) ? raw.activePage : fallback.activePage,
+    onboardingCompleted:
+      typeof raw.onboardingCompleted === "boolean"
+        ? raw.onboardingCompleted
+        : fallback.onboardingCompleted,
   };
 }
 

@@ -117,6 +117,10 @@
         "configured": "{{count}} configured",
         "hint": "Click to configure global shortcuts",
         "clearAria": "Clear {{action}} shortcut"
+      },
+      "onboarding": {
+        "title": "Setup wizard",
+        "description": "Re-run the 3-step guide to import a profile, pick a mode, and verify your connection"
       }
     },
     "softwareUpdate": {
@@ -1809,6 +1813,7 @@
       "policies": "Go to Policies"
     },
     "checkAppUpdate": "Check for app updates",
+    "openOnboarding": "Open setup wizard",
     "groups": {
       "navigation": "Navigation",
       "proxyControl": "Proxy control",
@@ -2151,6 +2156,21 @@
         "title": "Start blank",
         "defaultName": "New Policy"
       },
+      "ai": {
+        "defaultName": "AI Services",
+        "shortLabel": "AI",
+        "description": "OpenAI, Claude, Gemini, Cursor — excludes HK nodes and auto-picks fastest US/JP/SG"
+      },
+      "streaming": {
+        "defaultName": "Streaming",
+        "shortLabel": "Streaming",
+        "description": "Netflix, YouTube, Disney+, Spotify — multi-region fallback for steady playback"
+      },
+      "gaming": {
+        "defaultName": "Gaming",
+        "shortLabel": "Gaming",
+        "description": "Steam, Discord, Riot, Epic, Battle.net — lowest-latency HK/JP/SG/TW/KR nodes"
+      },
       "noParentGroupTitle": "No parent group set",
       "noParentGroupDescription": "No parent profile group is available yet. Placement was omitted; add a rule or pick a parent later."
     },
@@ -2408,6 +2428,136 @@
       "qrAlt": "LAN proxy QR code for {{payload}}",
       "qrNote": "Host and port only; secret excluded",
       "securityWarning": "The LAN proxy port is unauthenticated; enable only on trusted networks. If devices cannot connect, allow Vanta / mihomo through the macOS Firewall."
+    }
+  },
+  "modeGuide": {
+    "trigger": "Mode guide",
+    "title": "Modes & traffic takeover",
+    "closeLabel": "Close mode guide",
+    "recommended": "Recommended",
+    "proxyModes": {
+      "title": "Proxy modes",
+      "description": "Choose which traffic goes through the proxy and which connects directly.",
+      "rule": "Smart split: domestic sites connect directly while international traffic uses the proxy. Best for everyday use.",
+      "global": "Routes all traffic through the proxy without splitting. Useful for troubleshooting or strict networks.",
+      "direct": "Bypasses the proxy for all traffic while keeping the core running."
+    },
+    "takeover": {
+      "title": "Traffic takeover",
+      "description": "Choose which apps on your computer send traffic to Vanta.",
+      "systemProxy": "Covers browsers and standard apps with no admin prompt. Works on every operating system.",
+      "tunTitle": "Enhanced Mode (TUN)",
+      "tun": "Captures terminal, CLI tools, games, and all system traffic via a virtual interface. Requires a privileged service on macOS and Linux; Windows uses System Proxy."
+    },
+    "profilesPolicies": {
+      "title": "Profiles & policies",
+      "description": "Layered cleanly so your custom rules survive profile updates.",
+      "profileTitle": "Subscription / Profile",
+      "profile": "Supplies your proxy nodes and default routing rules. The raw profile file is never modified.",
+      "policyTitle": "Policies & scenarios",
+      "policy": "Your custom rules and scenario presets layer cleanly on top of the active profile."
+    }
+  },
+  "checklist": {
+    "section": "First-connection checklist",
+    "openWizard": "Setup wizard",
+    "dismiss": "Dismiss",
+    "status": {
+      "ready": "Ready",
+      "verified": "Connected"
+    },
+    "profile": {
+      "title": "Import a profile",
+      "pending": "No profile imported yet. Add a subscription URL or local YAML file.",
+      "readySingle": "Active: {{name}}",
+      "readyMultiple": "{{count}} profiles imported · Active: {{name}}",
+      "action": "Import profile"
+    },
+    "core": {
+      "title": "Start Mihomo core",
+      "ready": "Core is running.",
+      "pending": "Start the core so traffic can be forwarded.",
+      "missingBinary": "Core binary not found; it will download automatically when started.",
+      "action": "Start core",
+      "downloadAndStart": "Download & start",
+      "starting": "Starting…"
+    },
+    "takeover": {
+      "title": "Enable traffic takeover",
+      "activeSystemProxy": "System proxy is active.",
+      "activeTun": "Enhanced Mode (TUN) is active.",
+      "activeBoth": "System proxy and TUN are both active.",
+      "needCore": "Start the core first, then enable System Proxy.",
+      "pending": "Neither System Proxy nor TUN is enabled yet.",
+      "action": "Enable system proxy"
+    },
+    "connectivity": {
+      "title": "Verify outbound connection",
+      "idle": "Run a quick check to confirm your outbound IP through the active proxy.",
+      "needCore": "Start the core to verify outbound connectivity.",
+      "checking": "Checking outbound IP…",
+      "checkingShort": "Checking…",
+      "verifiedPrefix": "Outbound IP:",
+      "unavailable": "Unable to verify outbound connectivity. Ensure the core is running and your node is reachable.",
+      "action": "Verify connection",
+      "recheck": "Re-verify",
+      "retry": "Retry",
+      "diagnose": "Diagnostics"
+    }
+  },
+  "onboarding": {
+    "title": "Quick setup",
+    "stepIndicator": "Step {{current}} of {{total}}",
+    "recommended": "Recommended",
+    "optional": "Optional",
+    "actions": {
+      "skip": "Skip for now",
+      "back": "Back",
+      "next": "Next",
+      "finish": "Finish"
+    },
+    "steps": {
+      "import": {
+        "title": "Import profile",
+        "description": "Import your subscription link or local config file first. Nodes and default rules load from it while keeping the original file untouched.",
+        "emptyHint": "Supports remote subscription URLs, local Clash YAML files, node lists, and QR codes.",
+        "importButton": "Import profile",
+        "readyTitle": "{{count}} profile(s) imported",
+        "addAnother": "Add another"
+      },
+      "configure": {
+        "title": "Choose mode & scenarios",
+        "modeLabel": "Proxy mode",
+        "compareToggle": "Compare modes",
+        "compareBodyMode": "Rule mode (recommended) sends domestic traffic direct and international traffic via proxy. Global proxies everything; Direct bypasses the proxy.",
+        "compareBodyTakeover": "System Proxy covers browsers and standard apps without an admin prompt. Enhanced Mode (TUN) covers terminals, games, and all system traffic.",
+        "modes": {
+          "rule": "Smart split: domestic direct, international via proxy",
+          "global": "Route all traffic through the proxy",
+          "direct": "Connect directly without proxy"
+        },
+        "takeoverLabel": "Traffic takeover",
+        "takeover": {
+          "systemProxy": "Covers browsers and everyday apps, no admin prompt",
+          "tunTitle": "Enhanced Mode (TUN)",
+          "tun": "Covers terminals, CLI tools, games, and all apps",
+          "tunWithInstallNote": "Covers terminals, games, and all apps (prompts once to install local service)",
+          "tunUnsupported": "TUN is not supported on this OS; System Proxy will be used"
+        },
+        "scenariosLabel": "Scenario routing presets",
+        "scenariosUnavailable": "Overrides are not ready yet; you can add scenario presets later in Policies."
+      },
+      "connect": {
+        "title": "Connect & check",
+        "summaryTitle": "Selected setup",
+        "applyAndConnect": "Apply & connect",
+        "reapply": "Re-apply",
+        "applying": "Connecting…",
+        "presetsFailed": "Failed to apply scenario presets; core will still start with base config. You can adjust presets in Policies later.",
+        "coreStartFailed": "Core failed to start; skipped enabling traffic takeover to avoid cutting off internet access. Check your profile or core status and try again.",
+        "tunEnableFailed": "Failed to enable Enhanced Mode (TUN); authorization may have been cancelled or the service is not ready. Try again, or go back and switch to System Proxy.",
+        "systemProxyFailed": "Failed to enable System Proxy; traffic is not routed through Vanta yet. Try again or check your system network settings."
+      }
     }
   }
 }

@@ -117,6 +117,10 @@
         "configured": "已配置 {{count}} 项",
         "hint": "点击配置全局快捷键",
         "clearAria": "清除 {{action}} 快捷键"
+      },
+      "onboarding": {
+        "title": "上手向导",
+        "description": "重新运行三步引导，快速完成订阅导入、模式选择与首次连接"
       }
     },
     "softwareUpdate": {
@@ -1343,6 +1347,8 @@
       "noActive": "暂无活跃连接",
       "unknownProcess": "未知进程",
       "connectionCount": "{{count}} 条连接",
+      "connectionCount_one": "{{count}} 条连接",
+      "connectionCount_other": "{{count}} 条连接",
       "nodeAria": "{{name}}：下载 {{down}}，上传 {{up}}",
       "columns": {
         "ingress": "入口 · 来源",
@@ -1807,6 +1813,7 @@
       "policies": "前往策略"
     },
     "checkAppUpdate": "检查应用更新",
+    "openOnboarding": "打开上手向导",
     "groups": {
       "navigation": "导航",
       "proxyControl": "代理控制",
@@ -2149,6 +2156,21 @@
         "title": "从空白开始",
         "defaultName": "新策略"
       },
+      "ai": {
+        "defaultName": "AI 服务",
+        "shortLabel": "AI",
+        "description": "OpenAI、Claude、Gemini、Cursor 等，自动排除香港节点并选最快美/日/新节点"
+      },
+      "streaming": {
+        "defaultName": "流媒体",
+        "shortLabel": "流媒体",
+        "description": "Netflix、YouTube、Disney+、Spotify 等，多地区节点故障转移保证播放稳定"
+      },
+      "gaming": {
+        "defaultName": "游戏加速",
+        "shortLabel": "游戏",
+        "description": "Steam、Discord、Riot、Epic、战网等，优先港/日/新/台/韩低延迟节点"
+      },
       "noParentGroupTitle": "未设置父策略组",
       "noParentGroupDescription": "当前无可用订阅父组，已省略加入位置，可稍后添加规则或手动指定父组"
     },
@@ -2406,6 +2428,136 @@
       "qrAlt": "局域网代理地址二维码 {{payload}}",
       "qrNote": "仅含 HTTP 主机与端口，不含 secret",
       "securityWarning": "局域网共享端口无认证保护，请仅在可信网络开启；若设备无法连接，请在 macOS 防火墙中允许 Vanta / mihomo 入站。"
+    }
+  },
+  "modeGuide": {
+    "trigger": "模式说明",
+    "title": "模式与接管说明",
+    "closeLabel": "关闭模式说明",
+    "recommended": "推荐",
+    "proxyModes": {
+      "title": "代理模式",
+      "description": "决定哪些访问走代理、哪些直接连接。",
+      "rule": "按规则自动分流：国内网站直连，海外服务走代理，适合日常使用。",
+      "global": "所有流量全部走代理，不区分国内与海外，适合临时排障或特殊网络环境。",
+      "direct": "所有流量直接连接，不经过代理节点，但内核仍保持运行。"
+    },
+    "takeover": {
+      "title": "流量接管方式",
+      "description": "决定系统里哪些应用会把流量交给 Vanta。",
+      "systemProxy": "覆盖浏览器及大多数常规应用，无需管理员授权，所有操作系统均可直接使用。",
+      "tunTitle": "增强模式（TUN）",
+      "tun": "创建虚拟网卡接管终端、命令行工具、游戏及全部应用流量；在 macOS / Linux 上需安装特权服务。Windows 请使用系统代理。"
+    },
+    "profilesPolicies": {
+      "title": "订阅与策略",
+      "description": "两者分层生效，互不破坏。",
+      "profileTitle": "订阅配置",
+      "profile": "提供代理节点与默认规则，原始订阅文件始终保持原样、不会被改写。",
+      "policyTitle": "策略与场景预设",
+      "policy": "你自定义的规则与场景分流会叠加在订阅之上，更新订阅时依然保留。"
+    }
+  },
+  "checklist": {
+    "section": "首次连接检查",
+    "openWizard": "打开向导",
+    "dismiss": "不再显示",
+    "status": {
+      "ready": "已就绪",
+      "verified": "已连通"
+    },
+    "profile": {
+      "title": "导入订阅配置",
+      "pending": "尚未导入配置，请先添加订阅链接或本地 YAML。",
+      "readySingle": "当前使用：{{name}}",
+      "readyMultiple": "已导入 {{count}} 个配置 · 当前：{{name}}",
+      "action": "导入订阅"
+    },
+    "core": {
+      "title": "启动 Mihomo 内核",
+      "ready": "内核运行正常。",
+      "pending": "内核尚未启动，启动后才能转发流量。",
+      "missingBinary": "未检测到内核文件，启动时会自动下载。",
+      "action": "启动内核",
+      "downloadAndStart": "下载并启动",
+      "starting": "启动中…"
+    },
+    "takeover": {
+      "title": "开启流量接管",
+      "activeSystemProxy": "系统代理已开启。",
+      "activeTun": "增强模式（TUN）已开启。",
+      "activeBoth": "系统代理与 TUN 均已开启。",
+      "needCore": "请先启动内核，再开启系统代理。",
+      "pending": "系统代理与 TUN 均未开启，应用流量尚未经过 Vanta。",
+      "action": "开启系统代理"
+    },
+    "connectivity": {
+      "title": "验证出站连通性",
+      "idle": "点击验证，经当前代理查询出口 IP 确认可正常访问。",
+      "needCore": "启动内核后可检测出口连通性。",
+      "checking": "正在检测当前出口 IP…",
+      "checkingShort": "检测中…",
+      "verifiedPrefix": "出口 IP：",
+      "unavailable": "当前无法检测出口连通性，请确认内核正在运行并检查节点。",
+      "action": "验证连接",
+      "recheck": "重新验证",
+      "retry": "重试",
+      "diagnose": "网络诊断"
+    }
+  },
+  "onboarding": {
+    "title": "快速上手",
+    "stepIndicator": "第 {{current}} / {{total}} 步",
+    "recommended": "推荐",
+    "optional": "可选",
+    "actions": {
+      "skip": "稍后设置",
+      "back": "上一步",
+      "next": "下一步",
+      "finish": "完成"
+    },
+    "steps": {
+      "import": {
+        "title": "导入订阅",
+        "description": "先导入你的订阅链接或本地配置文件，节点与默认规则会从此载入，原始文件不会被修改。",
+        "emptyHint": "支持远程订阅链接、本地 Clash YAML 文件、节点列表或二维码。",
+        "importButton": "导入订阅配置",
+        "readyTitle": "已导入 {{count}} 个配置",
+        "addAnother": "再添加一个"
+      },
+      "configure": {
+        "title": "选择模式与场景",
+        "modeLabel": "代理模式",
+        "compareToggle": "看不懂？对比说明",
+        "compareBodyMode": "日常推荐「规则」模式：国内直连、海外走代理；「全局」全部走代理；「直连」暂不走代理。",
+        "compareBodyTakeover": "「系统代理」适合浏览器和常见软件，无需管理员权限；「增强模式（TUN）」可接管终端与游戏等全部流量。",
+        "modes": {
+          "rule": "智能分流：国内直连，海外自动走代理",
+          "global": "全部流量统一通过代理节点转发",
+          "direct": "所有流量直连，不经过代理"
+        },
+        "takeoverLabel": "流量接管方式",
+        "takeover": {
+          "systemProxy": "覆盖浏览器和常见软件，无需管理员授权",
+          "tunTitle": "增强模式（TUN）",
+          "tun": "接管终端、命令行、游戏与系统全部流量",
+          "tunWithInstallNote": "接管终端、游戏与全部流量（首次启用会请求安装本地服务）",
+          "tunUnsupported": "当前系统不支持 TUN 模式，将使用系统代理"
+        },
+        "scenariosLabel": "常用场景分流预设",
+        "scenariosUnavailable": "覆写配置尚未就绪，稍后可在「策略」页添加场景预设。"
+      },
+      "connect": {
+        "title": "启动并检查",
+        "summaryTitle": "将应用以下配置",
+        "applyAndConnect": "应用并连接",
+        "reapply": "重新应用",
+        "applying": "正在连接…",
+        "presetsFailed": "场景预设应用失败，内核仍会按基础配置启动；稍后可在「策略」页调整。",
+        "coreStartFailed": "内核启动失败，已跳过开启代理以免断网；请检查订阅或内核状态后重试。",
+        "tunEnableFailed": "增强模式（TUN）开启失败，可能已取消授权或服务未就绪；请重试，或返回上一步改用「系统代理」。",
+        "systemProxyFailed": "系统代理开启失败，流量暂未经过 Vanta；请重试或检查系统网络设置。"
+      }
     }
   }
 }

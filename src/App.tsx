@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { applyLanguagePreference } from "@/i18n";
 import { AppShell } from "@/components/layout/AppShell";
 import { AppErrorBoundary } from "@/components/ErrorBoundary";
 import { TargetDiagnosticsDrawer } from "@/components/diagnostics/TargetDiagnosticsDrawer";
+import { OnboardingWizardModal } from "@/components/onboarding/OnboardingWizardModal";
 import { AddProfileModal } from "@/components/profiles/AddProfileModal";
 import { ToastViewport } from "@/components/ui";
 import { CommandPalette } from "@/components/ui/CommandPalette";
@@ -75,6 +76,7 @@ export default function App() {
   const tickTelemetry = useAppStore((s) => s.tickTelemetry);
   const hydrateFromBackend = useAppStore((s) => s.hydrateFromBackend);
   const hydrated = useAppStore((s) => s.hydrated);
+  const profilesHydrated = useAppStore((s) => s.profilesHydrated);
   const autoTestOnStartup = useAppStore((s) => s.autoTestOnStartup);
   const autoTestIntervalMin = useAppStore((s) => s.autoTestIntervalMin);
   const runAutoDelayTest = useAppStore((s) => s.runAutoDelayTest);
@@ -91,14 +93,29 @@ export default function App() {
   const applyAppUpdateProgress = useAppStore((s) => s.applyAppUpdateProgress);
   const appendCoreLog = useAppStore((s) => s.appendCoreLog);
   const coreRunning = useAppStore((s) => s.coreRunning);
+  const profilesCount = useAppStore((s) => s.profiles.length);
+  const onboardingCompleted = useAppStore((s) => s.onboardingCompleted);
+  const onboardingOpen = useAppStore((s) => s.onboardingOpen);
+  const setOnboardingOpen = useAppStore((s) => s.setOnboardingOpen);
+  const commandOpen = useAppStore((s) => s.commandOpen);
+  const targetDiagnosticsOpen = useAppStore((s) => s.targetDiagnostics.open);
   const addProfileModal = useAppStore((s) => s.addProfileModal);
   const openAddProfileModal = useAppStore((s) => s.openAddProfileModal);
   const closeAddProfileModal = useAppStore((s) => s.closeAddProfileModal);
+  const autoOpenedOnboardingRef = useRef(false);
 
   // Hydrate persisted settings, profiles, overrides, and core status from Rust
   useEffect(() => {
     void hydrateFromBackend();
   }, [hydrateFromBackend]);
+
+  useEffect(() => {
+    if (autoOpenedOnboardingRef.current || !hydrated) return;
+    autoOpenedOnboardingRef.current = true;
+    if (profilesHydrated && !onboardingCompleted && profilesCount === 0 && isTauriRuntime()) {
+      setOnboardingOpen(true);
+    }
+  }, [hydrated, profilesHydrated, onboardingCompleted, profilesCount, setOnboardingOpen]);
 
   // Startup + periodic delay tests; the store throttles repeat triggers
   useEffect(() => {
@@ -483,6 +500,11 @@ export default function App() {
         initialDeepLink={addProfileModal.initialDeepLink}
         initialImportPreview={addProfileModal.initialImportPreview}
         onClose={closeAddProfileModal}
+      />
+      <OnboardingWizardModal
+        open={onboardingOpen}
+        suspended={addProfileModal.open || targetDiagnosticsOpen || commandOpen}
+        onClose={() => setOnboardingOpen(false)}
       />
       <ToastViewport />
     </>

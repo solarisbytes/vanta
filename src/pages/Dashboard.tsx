@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { DashboardControls } from "@/components/dashboard/DashboardControls";
 import { DashboardHero } from "@/components/dashboard/DashboardHero";
+import { FirstConnectionChecklist } from "@/components/onboarding/FirstConnectionChecklist";
 import { ProfileDialogs, useProfileDialogs } from "@/components/profiles/ProfileDialogs";
 import { ProfileRow } from "@/components/profiles/ProfileRow";
 import {
@@ -29,6 +30,9 @@ export function DashboardPage() {
   const composition = useAppStore((s) => s.composition);
   const compositionDiagnostics = useAppStore((s) => s.compositionDiagnostics);
   const setActivePage = useAppStore((s) => s.setActivePage);
+  const onboardingCompleted = useAppStore((s) => s.onboardingCompleted);
+  const setOnboardingOpen = useAppStore((s) => s.setOnboardingOpen);
+  const setOnboardingCompleted = useAppStore((s) => s.setOnboardingCompleted);
   const dialogs = useProfileDialogs();
 
   const enabledProfiles = composition.sources
@@ -96,6 +100,25 @@ export function DashboardPage() {
             <Button variant="primary" size="md" className="mt-5" onClick={() => void startCore()}>
               {t("dashboard.coreStopped.start")}
             </Button>
+          </section>
+        )}
+
+        {!onboardingCompleted && (
+          <section aria-label={t("checklist.section")}>
+            <div className="flex items-center justify-between gap-3">
+              <SectionLabel>{t("checklist.section")}</SectionLabel>
+              <div className="flex items-center gap-1.5">
+                <Button size="xs" variant="secondary" onClick={() => setOnboardingOpen(true)}>
+                  {t("checklist.openWizard")}
+                </Button>
+                <Button size="xs" variant="ghost" onClick={() => setOnboardingCompleted(true)}>
+                  {t("checklist.dismiss")}
+                </Button>
+              </div>
+            </div>
+            <div className="mt-2">
+              <FirstConnectionChecklist />
+            </div>
           </section>
         )}
 

@@ -15,9 +15,10 @@ import {
   isTauriRuntime,
   listProfiles as ipcListProfiles,
 } from "@/services/tauri";
-import type { UiStatePatch } from "@/types/vanta";
+import type { UiState, UiStatePatch } from "@/types/vanta";
 import type { AppState, UiSliceState } from "../appState";
 import { logDeduplicationKey, logEntryFromRecord } from "../logRecords";
+import { resolveSettingsComposition } from "./profileSlice";
 import {
   flushUiStatePatch,
   INITIAL_UI_STATE,
@@ -41,21 +42,28 @@ function errorMessage(err: unknown): string {
 let overridesRetrySeq = 0;
 
 export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set, get) => {
+  const getUiStateSnapshot = (): UiState => {
+    const { theme, language, sidebarCollapsed, activePage, onboardingCompleted } = get();
+    return { theme, language, sidebarCollapsed, activePage, onboardingCompleted };
+  };
+
   const persistUiState = (patch: UiStatePatch) => {
-    const { theme, language, sidebarCollapsed, activePage } = get();
-    persistUiStateDebounced(patch, { theme, language, sidebarCollapsed, activePage });
+    persistUiStateDebounced(patch, getUiStateSnapshot());
   };
 
   return {
     activePage: INITIAL_UI_STATE.activePage,
     settingsSectionFocus: null,
     sidebarCollapsed: INITIAL_UI_STATE.sidebarCollapsed,
+    onboardingCompleted: INITIAL_UI_STATE.onboardingCompleted,
+    onboardingOpen: false,
     commandOpen: false,
     targetDiagnostics: { open: false, target: "", probeNode: null },
     addProfileModal: EMPTY_ADD_PROFILE_MODAL,
     theme: INITIAL_UI_STATE.theme,
     language: INITIAL_UI_STATE.language,
     hydrated: false,
+    profilesHydrated: false,
     overridesHydrated: false,
     overridesLoadError: null,
     toasts: [],
@@ -70,6 +78,7 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
         set({
           appUpdateStatus: appUpdate,
           hydrated: true,
+          profilesHydrated: true,
           overridesHydrated: demoBrowser,
           overridesLoadError: demoBrowser ? null : i18n.t("rules.test.unavailable"),
         });
@@ -115,6 +124,10 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
                 : get().language,
             sidebarCollapsed: uiState.sidebarCollapsed,
             activePage: VALID_PAGES.has(uiState.activePage) ? uiState.activePage : get().activePage,
+            onboardingCompleted:
+              typeof uiState.onboardingCompleted === "boolean"
+                ? uiState.onboardingCompleted
+                : get().onboardingCompleted,
           });
           try {
             window.localStorage.setItem(UI_STATE_STORAGE_KEY, JSON.stringify(uiState));
@@ -123,6 +136,7 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
           }
         }
         if (settings) {
+          const { composition, activeProfileId } = resolveSettingsComposition(settings);
           set({
             mixedPort: settings.mixedPort,
             allowLan: settings.allowLan,
@@ -137,14 +151,8 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
             silentStart: settings.silentStart,
             traySpeed: settings.traySpeed ?? false,
             findProcessMode: settings.findProcessMode ?? "strict",
-            activeProfileId:
-              settings.composition?.sources[0]?.profileId ?? settings.activeProfileId ?? "",
-            composition:
-              settings.composition && settings.composition.sources.length > 0
-                ? settings.composition
-                : settings.activeProfileId
-                  ? { sources: [{ profileId: settings.activeProfileId, mode: "full" }] }
-                  : { sources: [] },
+            activeProfileId,
+            composition,
             filterInfoNodes: settings.filterInfoNodes ?? true,
             infoNodeBlocklist: settings.infoNodeBlocklist ?? [],
             autoTestOnStartup: settings.autoTestOnStartup ?? true,
@@ -182,7 +190,11 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
         }
         // Apply runtime status AFTER settings so observed OS/core state wins over persisted intent
         if (status) get().applyRuntimeStatus(status);
-        if (profiles) set({ profiles });
+        if (profiles !== null) {
+          set({ profiles, profilesHydrated: true });
+        } else {
+          set({ profilesHydrated: false });
+        }
         if (overridesResult.status === "fulfilled") {
           // A null payload in the desktop runtime means "no overrides file yet":
           // that is an authoritative empty state, not a load failure.
@@ -256,6 +268,16 @@ export const createUiSlice: StateCreator<AppState, [], [], UiSliceState> = (set,
       const next = !get().sidebarCollapsed;
       set({ sidebarCollapsed: next });
       persistUiState({ sidebarCollapsed: next });
+    },
+    setOnboardingOpen: (onboardingOpen) => set({ onboardingOpen }),
+    setOnboardingCompleted: (onboardingCompleted) => {
+      set({ onboardingCompleted });
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(UI_STATE_STORAGE_KEY, JSON.stringify(getUiStateSnapshot()));
+        } catch {}
+      }
+      void flushUiStatePatch({ onboardingCompleted });
     },
     setCommandOpen: (commandOpen) => set({ commandOpen }),
     openTargetDiagnostics: (target = "", probeNode = null) =>

@@ -818,4 +818,52 @@ describe("PoliciesPage", () => {
     await user.click(screen.getByRole("button", { name: "返回策略列表" }));
     expect(screen.queryByText("有错误")).toBeNull();
   });
+
+  it("applies scenario presets in create mode, fills name/egress/rules, deduplicates existing rules, and saves", async () => {
+    const user = userEvent.setup();
+    applyOverridesMock.mockResolvedValueOnce({
+      applied: true,
+      diagnostics: [],
+      summaries: [],
+      revision: 10,
+    });
+
+    render(<PoliciesPage />);
+    await user.click(screen.getByRole("button", { name: "新建策略" }));
+
+    await user.click(screen.getByRole("button", { name: "AI" }));
+
+    expect((screen.getByLabelText("名称") as HTMLInputElement).value).toBe("AI 服务");
+    expect(screen.getByText("DOMAIN-SUFFIX,openai.com")).toBeTruthy();
+    expect(screen.getByText("DOMAIN-SUFFIX,claude.ai")).toBeTruthy();
+    expect(screen.queryByText("DOMAIN-SUFFIX,chatgpt.com")).toBeNull();
+    expect(screen.getByRole("button", { name: "移除关键词 美国" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "移除关键词 US" })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "流媒体" }));
+    expect((screen.getByLabelText("名称") as HTMLInputElement).value).toBe("流媒体");
+    expect(screen.getByText("DOMAIN-SUFFIX,netflix.com")).toBeTruthy();
+    expect(screen.queryByText("DOMAIN-SUFFIX,openai.com")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "AI" }));
+    await user.click(screen.getByRole("button", { name: "保存并应用" }));
+
+    await waitFor(() => expect(applyOverridesMock).toHaveBeenCalledTimes(1));
+    const submitted = applyOverridesMock.mock.calls[0][0] as OverrideFileV2;
+    const created = submitted.policies.find((p) => p.name === "AI 服务");
+    expect(created).toBeTruthy();
+    expect(created?.enabled).toBe(false);
+    expect(created?.egress).toEqual({
+      kind: "filter",
+      include: ["美国", "US", "日本", "JP", "新加坡", "SG"],
+      exclude: ["香港", "HK", "Hong"],
+    });
+    expect(created?.scheduler).toEqual({ kind: "url-test", interval: 600, tolerance: 150 });
+    const owned = submitted.rules.filter(
+      (r) => r.target.kind === "policy" && r.target.id === created?.id
+    );
+    expect(owned).toHaveLength(9);
+    expect(owned.some((r) => r.condition === "DOMAIN-SUFFIX,openai.com")).toBe(true);
+    expect(owned.some((r) => r.condition === "DOMAIN-SUFFIX,chatgpt.com")).toBe(false);
+  });
 });

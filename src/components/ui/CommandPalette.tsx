@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   ChartNoAxesColumn,
+  Compass,
   FileCode2,
   GitBranch,
   Globe,
@@ -43,6 +44,7 @@ export function CommandPalette() {
   const setTheme = useAppStore((s) => s.setTheme);
   const openSettingsSection = useAppStore((s) => s.openSettingsSection);
   const checkAppUpdate = useAppStore((s) => s.checkAppUpdate);
+  const setOnboardingOpen = useAppStore((s) => s.setOnboardingOpen);
 
   const [query, setQuery] = useState("");
 
@@ -116,6 +118,13 @@ export function CommandPalette() {
         run: () => setActivePage("settings"),
       },
       {
+        id: "open-onboarding",
+        label: t("commandPalette.openOnboarding"),
+        group: t("commandPalette.groups.navigation"),
+        icon: Compass,
+        run: () => setOnboardingOpen(true),
+      },
+      {
         id: "check-app-update",
         label: t("commandPalette.checkAppUpdate"),
         group: t("commandPalette.groups.navigation"),
@@ -183,6 +192,7 @@ export function CommandPalette() {
       setTheme,
       openSettingsSection,
       checkAppUpdate,
+      setOnboardingOpen,
       t,
     ]
   );

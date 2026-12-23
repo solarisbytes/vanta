@@ -255,6 +255,7 @@ export interface UiState {
   language: LanguagePreference;
   sidebarCollapsed: boolean;
   activePage: PageId;
+  onboardingCompleted: boolean;
 }
 
 export type UiStatePatch = Partial<UiState>;

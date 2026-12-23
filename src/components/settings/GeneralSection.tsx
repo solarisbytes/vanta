@@ -20,6 +20,7 @@ export function GeneralSection() {
   const globalShortcuts = useAppStore((s) => s.globalShortcuts);
   const controllerAddr = useAppStore((s) => s.controllerAddr);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const setOnboardingOpen = useAppStore((s) => s.setOnboardingOpen);
   const pushToast = useAppStore((s) => s.pushToast);
   const [copiedAddr, setCopiedAddr] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -121,6 +122,15 @@ export function GeneralSection() {
               : t("settings.general.shortcuts.hint")
           }
           onClick={() => setShortcutsOpen(true)}
+        >
+          <SettingsRowChevron />
+        </SettingsRow>
+
+        <SettingsRow
+          id="settings-onboarding"
+          title={t("settings.general.onboarding.title")}
+          description={t("settings.general.onboarding.description")}
+          onClick={() => setOnboardingOpen(true)}
         >
           <SettingsRowChevron />
         </SettingsRow>

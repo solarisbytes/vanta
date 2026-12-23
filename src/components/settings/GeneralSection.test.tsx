@@ -82,4 +82,13 @@ describe("GeneralSection", () => {
       });
     }
   });
+
+  it("opens the onboarding wizard from the setup wizard row", async () => {
+    const user = userEvent.setup();
+    useAppStore.setState({ onboardingOpen: false });
+
+    render(<GeneralSection />);
+    await user.click(screen.getByRole("button", { name: /上手向导/ }));
+    expect(useAppStore.getState().onboardingOpen).toBe(true);
+  });
 });

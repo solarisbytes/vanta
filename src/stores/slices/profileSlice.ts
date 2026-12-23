@@ -6,6 +6,7 @@ import {
   cloneProfileToLocal as ipcCloneProfileToLocal,
   deleteProfile as ipcDeleteProfile,
   getCompositionDiagnostics as ipcGetCompositionDiagnostics,
+  getSettings as ipcGetSettings,
   importProfileLocal as ipcImportProfileLocal,
   importProfileUrl as ipcImportProfileUrl,
   isTauriRuntime,
@@ -17,6 +18,7 @@ import {
   updateProfileMeta as ipcUpdateProfileMeta,
 } from "@/services/tauri";
 import type {
+  AppSettings,
   GroupTargetRef,
   OverrideFileV2,
   Policy,
@@ -115,6 +117,21 @@ function compositionRepair(
 ): PendingRepair | null {
   const refs = compositionBrokenRefs(previous, next);
   return hasAffectedReferences(overrides, refs) ? { kind: "composition", composition: next } : null;
+}
+
+export function resolveSettingsComposition(
+  settings: Pick<AppSettings, "composition" | "activeProfileId">
+): { composition: ProfileComposition; activeProfileId: string } {
+  let composition: ProfileComposition;
+  if (settings.composition && settings.composition.sources.length > 0) {
+    composition = settings.composition;
+  } else if (settings.activeProfileId) {
+    composition = { sources: [{ profileId: settings.activeProfileId, mode: "full" }] };
+  } else {
+    composition = { sources: [] };
+  }
+  const activeProfileId = composition.sources[0]?.profileId ?? settings.activeProfileId ?? "";
+  return { composition, activeProfileId };
 }
 
 export const createProfileSlice: StateCreator<AppState, [], [], ProfileSliceState> = (
@@ -402,14 +419,26 @@ export const createProfileSlice: StateCreator<AppState, [], [], ProfileSliceStat
   },
   reloadProfiles: async () => {
     if (!isTauriRuntime()) return;
-    try {
-      const profiles = await ipcListProfiles();
-      if (profiles) {
-        set({ profiles });
-        void get().refreshCompositionDiagnostics();
-      }
-    } catch {
-      // Keep the existing profile list if background refresh fails.
+    const [profilesResult, settingsResult] = await Promise.allSettled([
+      ipcListProfiles(),
+      ipcGetSettings(),
+    ]);
+    const profiles = profilesResult.status === "fulfilled" ? profilesResult.value : null;
+    const settings = settingsResult.status === "fulfilled" ? settingsResult.value : null;
+    const patch: Partial<ProfileSliceState> = {};
+    if (profiles) {
+      patch.profiles = profiles;
+    }
+    if (settings) {
+      const { composition, activeProfileId } = resolveSettingsComposition(settings);
+      patch.composition = composition;
+      patch.activeProfileId = activeProfileId;
+    }
+    if (Object.keys(patch).length > 0) {
+      set(patch);
+    }
+    if (profiles || settings) {
+      void get().refreshCompositionDiagnostics();
     }
   },
   deleteProfile: async (id) => {

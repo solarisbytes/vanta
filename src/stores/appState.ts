@@ -47,6 +47,8 @@ export interface UiSliceState {
   activePage: PageId;
   settingsSectionFocus: SettingsSectionId | null;
   sidebarCollapsed: boolean;
+  onboardingCompleted: boolean;
+  onboardingOpen: boolean;
   commandOpen: boolean;
   targetDiagnostics: { open: boolean; target: string; probeNode: string | null };
   addProfileModal: {
@@ -57,6 +59,7 @@ export interface UiSliceState {
   theme: ThemeMode;
   language: LanguagePreference;
   hydrated: boolean;
+  profilesHydrated: boolean;
   /** True only after a successful overrides load (or an authoritative external update). */
   overridesHydrated: boolean;
   overridesLoadError: string | null;
@@ -69,6 +72,8 @@ export interface UiSliceState {
   openSettingsSection: (section: SettingsSectionId) => void;
   clearSettingsSectionFocus: () => void;
   toggleSidebar: () => void;
+  setOnboardingOpen: (open: boolean) => void;
+  setOnboardingCompleted: (completed: boolean) => void;
   setCommandOpen: (open: boolean) => void;
   openTargetDiagnostics: (target?: string, probeNode?: string | null) => void;
   closeTargetDiagnostics: () => void;

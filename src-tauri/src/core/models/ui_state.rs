@@ -12,6 +12,8 @@ pub struct UiState {
     pub sidebar_collapsed: bool,
     #[serde(default = "default_page")]
     pub active_page: String,
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 fn default_theme() -> String {
@@ -33,6 +35,7 @@ impl Default for UiState {
             language: default_language(),
             sidebar_collapsed: false,
             active_page: default_page(),
+            onboarding_completed: false,
         }
     }
 }
@@ -44,6 +47,7 @@ pub struct UiStatePatch {
     pub language: Option<String>,
     pub sidebar_collapsed: Option<bool>,
     pub active_page: Option<String>,
+    pub onboarding_completed: Option<bool>,
 }
 
 fn is_valid_theme(value: &str) -> bool {
@@ -103,6 +107,9 @@ impl UiState {
             if is_valid_page(page) {
                 self.active_page = page.clone();
             }
+        }
+        if let Some(completed) = patch.onboarding_completed {
+            self.onboarding_completed = completed;
         }
     }
 }

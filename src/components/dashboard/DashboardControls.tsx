@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { ProxyToolkitDrawer } from "@/components/network/ProxyToolkitDrawer";
+import { ModeGuideDrawer } from "@/components/onboarding/ModeGuideDrawer";
 import {
   Button,
   Icon,
@@ -56,6 +57,7 @@ export function DashboardControls() {
   const mixedPort = useAppStore((s) => s.mixedPort);
   const pushToast = useAppStore((s) => s.pushToast);
   const [toolkitOpen, setToolkitOpen] = useState(false);
+  const [modeGuideOpen, setModeGuideOpen] = useState(false);
 
   const handleQuickCopyEnv = async () => {
     try {
@@ -72,7 +74,12 @@ export function DashboardControls() {
 
   return (
     <section aria-label={t("dashboard.controls.section")}>
-      <SectionLabel>{t("dashboard.controls.section")}</SectionLabel>
+      <div className="flex items-center justify-between gap-3">
+        <SectionLabel>{t("dashboard.controls.section")}</SectionLabel>
+        <Button size="xs" variant="ghost" onClick={() => setModeGuideOpen(true)}>
+          {t("modeGuide.trigger")}
+        </Button>
+      </div>
 
       <ListGroup className="mt-2">
         <ControlRow label={t("dashboard.controls.proxyMode.label")}>
@@ -121,6 +128,7 @@ export function DashboardControls() {
         </ControlRow>
       </ListGroup>
       <ProxyToolkitDrawer open={toolkitOpen} onClose={() => setToolkitOpen(false)} />
+      <ModeGuideDrawer open={modeGuideOpen} onClose={() => setModeGuideOpen(false)} />
     </section>
   );
 }

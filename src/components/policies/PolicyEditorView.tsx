@@ -25,6 +25,10 @@ import {
   allocateUniquePolicyName,
   applySchedulerPreset,
   createPolicyFromTemplate,
+  createScenarioPresetBundle,
+  normalizeRuleConditionKey,
+  SCENARIO_PRESETS,
+  type ScenarioPresetId,
   type SchedulerPresetId,
 } from "@/lib/policyTemplates";
 import type {
@@ -407,6 +411,34 @@ export function PolicyEditorView({
     if (sample.placements.length > 0) setAdvancedPlacementOpen(true);
   };
 
+  const applyScenarioPreset = (presetId: ScenarioPresetId) => {
+    const { policy: sample, rules: presetRules } = createScenarioPresetBundle(
+      presetId,
+      baseOverrides,
+      topology
+    );
+    const existingConditions = new Set(
+      otherCustomRules
+        .filter((rule) => rule.enabled)
+        .map((rule) => normalizeRuleConditionKey(rule.condition))
+    );
+    const nextOwnedRules = presetRules
+      .filter((rule) => !existingConditions.has(normalizeRuleConditionKey(rule.condition)))
+      .map((rule) => ({
+        ...rule,
+        target: { kind: "policy" as const, id: policy.id },
+      }));
+    updatePolicy((prev) => ({
+      ...sample,
+      id: prev.id,
+      enabled: prev.enabled,
+      mergedGroups: prev.mergedGroups,
+      matchedRules: prev.matchedRules,
+    }));
+    setOwnedRules(nextOwnedRules);
+    setEntryTab("customRules");
+  };
+
   const applyQuickScheduler = (preset: SchedulerPresetId) => {
     updatePolicy((prev) => applySchedulerPreset(prev, preset));
   };
@@ -496,6 +528,16 @@ export function PolicyEditorView({
           {mode === "create" && (
             <div className="flex flex-wrap items-center gap-1">
               <span className="text-caption text-fg-muted">{t("policies.detail.quickFill")}:</span>
+              {SCENARIO_PRESETS.map((preset) => (
+                <Button
+                  key={preset.id}
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => applyScenarioPreset(preset.id)}
+                >
+                  {t(preset.shortLabelKey)}
+                </Button>
+              ))}
               <Button size="xs" variant="ghost" onClick={() => applyQuickPreset("traffic")}>
                 {t("policies.templates.traffic.defaultName")}
               </Button>

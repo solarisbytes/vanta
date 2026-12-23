@@ -31,6 +31,34 @@ mod tests {
 
         assert_eq!(parsed.language, "system");
         assert_eq!(parsed.theme, "dark");
+        assert!(!parsed.onboarding_completed);
+    }
+
+    #[test]
+    fn ui_state_patch_updates_onboarding_completed() {
+        let mut state = UiState::default();
+        assert!(!state.onboarding_completed);
+
+        state.apply_patch(&UiStatePatch {
+            onboarding_completed: Some(true),
+            ..UiStatePatch::default()
+        });
+        assert!(state.onboarding_completed);
+
+        let serialized = serde_json::to_value(&state).expect("serialize ui state");
+        assert_eq!(
+            serialized["onboardingCompleted"],
+            serde_json::Value::Bool(true)
+        );
+
+        state.apply_patch(&UiStatePatch {
+            onboarding_completed: Some(false),
+            ..UiStatePatch::default()
+        });
+        assert!(!state.onboarding_completed);
+
+        state.apply_patch(&UiStatePatch::default());
+        assert!(!state.onboarding_completed);
     }
 
     #[test]
