@@ -240,6 +240,7 @@ pub fn interfaces_from_addrs(addrs: Vec<if_addrs::Interface>) -> Vec<InterfaceFa
     out
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub fn parse_ifconfig_mtu(text: &str) -> Option<u32> {
     let mut current_iface: Option<String> = None;
     let mut min: Option<u32> = None;
