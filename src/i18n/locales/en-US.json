@@ -1297,9 +1297,62 @@
         "caption": "{{samples}} samples · {{groups}} groups",
         "openAria": "View health history for {{name}}"
       },
+      "modes": {
+        "ariaLabel": "Health view mode",
+        "issues": "Issues first",
+        "leaderboard": "Leaderboard",
+        "compare": "Compare",
+        "compareCount": "Compare ({{count}})"
+      },
+      "leaderboard": {
+        "title": "Local stability leaderboard",
+        "caption": "Ranked locally by success rate, P95 latency, jitter, and failure streaks (at least {{minSamples}} samples; 100% local)",
+        "groupFilterLabel": "Group",
+        "groupFilterAria": "Filter leaderboard by group",
+        "allGroups": "All groups",
+        "lowConfidence": "Low samples",
+        "scoreLabel": "Stability score",
+        "scoreAria": "Stability score {{score}}"
+      },
+      "compare": {
+        "title": "Side-by-side comparison",
+        "pickerTitle": "Select 2–4 nodes to compare",
+        "pickTop3": "Compare top 3",
+        "clear": "Clear",
+        "addShort": "Compare",
+        "selected": "Selected",
+        "addAria": "Compare {{name}}",
+        "removeAria": "Remove {{name}} from comparison",
+        "needMoreNodes": "At least 2 sampled nodes are required to compare",
+        "pickHint": "Select 2–4 nodes above to compare side by side",
+        "metric": "Metric",
+        "scoreValue": "{{score}} / 100",
+        "rows": {
+          "rank": "Local rank",
+          "score": "Stability score",
+          "successRate": "Success rate",
+          "p95": "P95 latency",
+          "jitter": "Jitter",
+          "consecutiveFailures": "Consecutive failures",
+          "sampleCount": "Samples",
+          "lastSuccess": "Last success",
+          "action": "Switch"
+        }
+      },
+      "actions": {
+        "use": "Use",
+        "useNodeAria": "Use {{name}}",
+        "useNodeInGroupAria": "Use {{name}} in {{group}}",
+        "current": "Active",
+        "currentNodeAria": "Currently using {{name}}"
+      },
       "failingBadge": "{{count}} consecutive failures",
       "detail": {
         "back": "Back to node overview",
+        "addToCompare": "Add to compare",
+        "removeFromCompare": "Remove from compare",
+        "useNode": "Use this node",
+        "currentNode": "Currently active",
         "successRate": "Success rate",
         "p95": "P95 delay",
         "jitter": "Jitter",

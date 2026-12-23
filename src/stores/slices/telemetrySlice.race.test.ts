@@ -33,6 +33,7 @@ beforeEach(() => {
     coreRunning: true,
     toasts: [],
     groups: [{ name: "PROXY", type: "Selector", now: "ORIGINAL", all: ["ORIGINAL", "A", "B"] }],
+    globalGroup: null,
     nodes: {},
   });
 });
@@ -83,6 +84,24 @@ describe("telemetrySlice selectProxy ordering", () => {
     await useAppStore.getState().selectProxy("PROXY", "A");
 
     expect(groupNow()).toBe("ORIGINAL");
+    expect(useAppStore.getState().toasts.some((toast) => toast.variant === "error")).toBe(true);
+  });
+
+  it("optimistically updates and rolls back GLOBAL backed by globalGroup", async () => {
+    const pending = deferred<void>();
+    selectMihomoProxy.mockReturnValueOnce(pending.promise);
+    useAppStore.setState({
+      globalGroup: { name: "GLOBAL", type: "Selector", now: "DIRECT", all: ["DIRECT", "A"] },
+    });
+
+    const call = useAppStore.getState().selectProxy("GLOBAL", "A");
+    expect(useAppStore.getState().globalGroup?.now).toBe("A");
+    expect(selectMihomoProxy).toHaveBeenCalledWith("GLOBAL", "A");
+
+    pending.reject(new Error("switch failed"));
+    await call;
+
+    expect(useAppStore.getState().globalGroup?.now).toBe("DIRECT");
     expect(useAppStore.getState().toasts.some((toast) => toast.variant === "error")).toBe(true);
   });
 });

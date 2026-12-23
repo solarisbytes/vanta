@@ -1297,9 +1297,62 @@
         "caption": "{{samples}} 个采样 · {{groups}} 个分组",
         "openAria": "查看 {{name}} 的健康历史"
       },
+      "modes": {
+        "ariaLabel": "健康视图模式",
+        "issues": "问题优先",
+        "leaderboard": "稳定榜单",
+        "compare": "横向对比",
+        "compareCount": "横向对比 ({{count}})"
+      },
+      "leaderboard": {
+        "title": "本地稳定榜单",
+        "caption": "基于本地成功率、P95 延迟、抖动与连续失败客观排序（至少 {{minSamples}} 次采样，纯本地计算）",
+        "groupFilterLabel": "分组筛选",
+        "groupFilterAria": "按分组筛选稳定榜单",
+        "allGroups": "全部分组",
+        "lowConfidence": "样本不足",
+        "scoreLabel": "稳定评分",
+        "scoreAria": "稳定评分 {{score}}"
+      },
+      "compare": {
+        "title": "节点横向对比",
+        "pickerTitle": "选择 2–4 个节点对比",
+        "pickTop3": "对比前 3",
+        "clear": "清空",
+        "addShort": "对比",
+        "selected": "已选",
+        "addAria": "对比 {{name}}",
+        "removeAria": "移出对比 {{name}}",
+        "needMoreNodes": "至少需要 2 个已采样节点才可横向对比",
+        "pickHint": "请从上方选择 2–4 个节点进行横向对比",
+        "metric": "指标",
+        "scoreValue": "{{score}} / 100",
+        "rows": {
+          "rank": "本地排名",
+          "score": "稳定评分",
+          "successRate": "成功率",
+          "p95": "P95 延迟",
+          "jitter": "延迟抖动",
+          "consecutiveFailures": "连续失败",
+          "sampleCount": "样本数",
+          "lastSuccess": "最近成功",
+          "action": "快速切换"
+        }
+      },
+      "actions": {
+        "use": "选用",
+        "useNodeAria": "选用 {{name}}",
+        "useNodeInGroupAria": "在 {{group}} 中选用 {{name}}",
+        "current": "当前",
+        "currentNodeAria": "当前使用 {{name}}"
+      },
       "failingBadge": "连续失败 {{count}}",
       "detail": {
         "back": "返回节点概览",
+        "addToCompare": "加入对比",
+        "removeFromCompare": "移出对比",
+        "useNode": "选用此节点",
+        "currentNode": "当前使用",
         "successRate": "成功率",
         "p95": "P95 延迟",
         "jitter": "抖动",

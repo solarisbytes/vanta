@@ -63,6 +63,23 @@ let syncMihomoSeq = 0;
 // request must not roll back a newer selection for the same group.
 const proxySelectionSeqByGroup = new Map<string, number>();
 
+function applyProxySelection(
+  state: Pick<AppState, "groups" | "globalGroup">,
+  groupName: string,
+  nodeName: string
+): Pick<AppState, "groups" | "globalGroup"> {
+  const isGlobalGroup = groupName === "GLOBAL";
+  return {
+    groups: state.groups.map((group) =>
+      group.name === groupName ? { ...group, now: nodeName } : group
+    ),
+    globalGroup:
+      isGlobalGroup && state.globalGroup !== null
+        ? { ...state.globalGroup, now: nodeName }
+        : state.globalGroup,
+  };
+}
+
 /** See coreSlice: only the Vite dev demo may simulate desktop actions. */
 function desktopActionAvailable(get: () => AppState): boolean {
   if (isTauriRuntime() || import.meta.env.DEV) return true;
@@ -202,25 +219,26 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
   },
   selectProxy: async (groupName, nodeName) => {
     if (!desktopActionAvailable(get)) return;
-    const groupExists = get().groups.some((g) => g.name === groupName);
+    const isGlobalGroup = groupName === "GLOBAL";
+    const currentGlobal = isGlobalGroup ? get().globalGroup : null;
+    const groupExists = currentGlobal !== null || get().groups.some((g) => g.name === groupName);
     if (isTauriRuntime() && (!get().coreRunning || !groupExists)) {
       return;
     }
     const seq = (proxySelectionSeqByGroup.get(groupName) ?? 0) + 1;
     proxySelectionSeqByGroup.set(groupName, seq);
-    const prevNow = get().groups.find((g) => g.name === groupName)?.now;
-    set((s) => ({
-      groups: s.groups.map((g) => (g.name === groupName ? { ...g, now: nodeName } : g)),
-    }));
+    const prevNow =
+      currentGlobal !== null
+        ? currentGlobal.now
+        : get().groups.find((g) => g.name === groupName)?.now;
+    set((s) => applyProxySelection(s, groupName, nodeName));
     if (isTauriRuntime() && get().coreRunning) {
       try {
         await selectMihomoProxy(groupName, nodeName);
       } catch (err) {
         if (proxySelectionSeqByGroup.get(groupName) !== seq) return;
         if (prevNow !== undefined) {
-          set((s) => ({
-            groups: s.groups.map((g) => (g.name === groupName ? { ...g, now: prevNow } : g)),
-          }));
+          set((s) => applyProxySelection(s, groupName, prevNow));
         }
         showErrorToast(get().pushToast, i18n.t("store.telemetry.switchNodeFailed"), err);
         return;

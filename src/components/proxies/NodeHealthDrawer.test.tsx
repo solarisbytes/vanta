@@ -207,6 +207,62 @@ describe("NodeHealthDrawer load failures", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByRole("img", { name: /个采样/ })).toBeTruthy();
   });
+
+  it("does not render the previous window's series when the new window's sample read fails", async () => {
+    const groupedSeries: NodeHealthSeries = {
+      ...series,
+      failures: [{ ts: NOW - 3000, delayMs: null, ok: false, source: "group", group: "AUTO" }],
+    };
+    getNodeHealthSamples.mockResolvedValue(groupedSeries);
+    renderDrawer("HK-01");
+
+    expect(await screen.findByRole("img", { name: "2 个采样，成功率 50%" })).toBeTruthy();
+    expect(screen.getByText("显示 2 / 5 个采样")).toBeTruthy();
+    const failures = screen.getByText("最近失败").closest("section") as HTMLElement;
+    expect(within(failures).getByText("分组测速")).toBeTruthy();
+
+    getNodeHealthReport.mockResolvedValueOnce({ ...report, windowHours: 1 });
+    getNodeHealthSamples.mockRejectedValueOnce(new Error("samples unavailable"));
+    fireEvent.click(screen.getByRole("radio", { name: "1 小时" }));
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.queryByText(/^显示 /)).toBeNull();
+    const nextFailures = screen.getByText("最近失败").closest("section") as HTMLElement;
+    expect(within(nextFailures).queryByText("分组测速")).toBeNull();
+  });
+
+  it("does not present the previous window's report when the new window's report read fails", async () => {
+    renderDrawer();
+
+    expect(await screen.findByRole("button", { name: "查看 HK-01 的健康历史" })).toBeTruthy();
+    expect(screen.getByText("连续失败 3")).toBeTruthy();
+
+    getNodeHealthReport.mockRejectedValueOnce(new Error("health.db locked"));
+    fireEvent.click(screen.getByRole("radio", { name: "1 小时" }));
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "查看 HK-01 的健康历史" })).toBeNull();
+    expect(screen.queryByText("连续失败 3")).toBeNull();
+  });
+
+  it("does not render the previous node's failures when the new node's sample read fails", async () => {
+    const { rerender } = render(<NodeHealthDrawer open onClose={vi.fn()} initialNode="HK-01" />);
+
+    expect(await screen.findByRole("img", { name: "2 个采样，成功率 50%" })).toBeTruthy();
+    const failures = screen.getByText("最近失败").closest("section") as HTMLElement;
+    expect(within(failures).getByText("手动测速")).toBeTruthy();
+
+    getNodeHealthSamples.mockRejectedValueOnce(new Error("samples unavailable"));
+    rerender(<NodeHealthDrawer open onClose={vi.fn()} initialNode="US-01" />);
+
+    await waitFor(() => expect(getNodeHealthSamples).toHaveBeenCalledWith("US-01", 24));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "US-01" })).toBeTruthy();
+    const nextFailures = screen.getByText("最近失败").closest("section") as HTMLElement;
+    expect(within(nextFailures).queryByText("手动测速")).toBeNull();
+    expect(screen.queryByRole("img")).toBeNull();
+  });
 });
 
 describe("NodeHealthDrawer timeline", () => {
@@ -260,5 +316,652 @@ describe("NodeHealthDrawer timeline", () => {
     renderDrawer("HK-01");
 
     expect(await screen.findByRole("img", { name: "2 个采样，成功率 50%" })).toBeTruthy();
+  });
+});
+
+const richReport: NodeHealthReport = {
+  generatedAt: NOW,
+  windowHours: 24,
+  nodes: [
+    ...report.nodes,
+    {
+      node: "JP-01",
+      sampleCount: 15,
+      successRate: 0.9,
+      lastDelayMs: 140,
+      p95DelayMs: 180,
+      jitterMs: 18,
+      lastOkAt: NOW - 15_000,
+      consecutiveFailures: 0,
+      groups: [{ group: "STREAM", sampleCount: 15, successRate: 0.9 }],
+    },
+    {
+      node: "SG-01",
+      sampleCount: 12,
+      successRate: 0.95,
+      lastDelayMs: 105,
+      p95DelayMs: 150,
+      jitterMs: 12,
+      lastOkAt: NOW - 10_000,
+      consecutiveFailures: 0,
+      groups: [{ group: "AUTO", sampleCount: 12, successRate: 0.95 }],
+    },
+    {
+      node: "NEW-01",
+      sampleCount: 2,
+      successRate: 1,
+      lastDelayMs: 50,
+      p95DelayMs: 60,
+      jitterMs: 4,
+      lastOkAt: NOW - 2_000,
+      consecutiveFailures: 0,
+      groups: [{ group: "manual", sampleCount: 2, successRate: 1 }],
+    },
+  ],
+};
+
+const switchableGroupReport: NodeHealthReport = {
+  generatedAt: NOW,
+  windowHours: 24,
+  nodes: [
+    {
+      node: "HK-01",
+      sampleCount: 15,
+      successRate: 1,
+      lastDelayMs: 60,
+      p95DelayMs: 75,
+      jitterMs: 5,
+      lastOkAt: NOW - 5_000,
+      consecutiveFailures: 0,
+      groups: [
+        { group: "Proxy", sampleCount: 10, successRate: 1 },
+        { group: "Streaming", sampleCount: 5, successRate: 1 },
+      ],
+    },
+    {
+      node: "JP-01",
+      sampleCount: 12,
+      successRate: 0.95,
+      lastDelayMs: 90,
+      p95DelayMs: 110,
+      jitterMs: 10,
+      lastOkAt: NOW - 8_000,
+      consecutiveFailures: 0,
+      groups: [{ group: "Proxy", sampleCount: 12, successRate: 0.95 }],
+    },
+  ],
+};
+
+function makeSwitchableGroupMock() {
+  return vi.fn((nodeName: string, preferredGroup?: string | null) => {
+    if (preferredGroup === "Streaming" && nodeName === "HK-01") return "Streaming";
+    return "Proxy";
+  });
+}
+
+describe("NodeHealthDrawer leaderboard", () => {
+  it("ranks confident healthy nodes ahead of failing and low-confidence nodes and displays scores", async () => {
+    getNodeHealthReport.mockResolvedValue(richReport);
+    renderDrawer();
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "稳定榜单" }));
+
+    const buttons = await screen.findAllByRole("button", { name: /的健康历史/ });
+    expect(buttons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "查看 US-01 的健康历史",
+      "查看 SG-01 的健康历史",
+      "查看 JP-01 的健康历史",
+      "查看 HK-01 的健康历史",
+      "查看 NEW-01 的健康历史",
+    ]);
+
+    expect(screen.getByText("#1")).toBeTruthy();
+    expect(screen.getByText("#5")).toBeTruthy();
+    expect(screen.getByText("样本不足")).toBeTruthy();
+    expect(screen.getByLabelText("稳定评分 99")).toBeTruthy();
+  });
+
+  it("filters by group and resets the filter when the selected group vanishes after a window switch", async () => {
+    getNodeHealthReport.mockResolvedValueOnce(richReport);
+    renderDrawer();
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "稳定榜单" }));
+
+    const select = (await screen.findByRole("combobox", {
+      name: "按分组筛选稳定榜单",
+    })) as HTMLSelectElement;
+    expect(within(select).getByRole("option", { name: "手动测速" })).toBeTruthy();
+
+    fireEvent.change(select, { target: { value: "STREAM" } });
+    expect(select.value).toBe("STREAM");
+
+    const filteredButtons = screen.getAllByRole("button", { name: /的健康历史/ });
+    expect(filteredButtons.map((button) => button.getAttribute("aria-label"))).toEqual([
+      "查看 JP-01 的健康历史",
+    ]);
+
+    getNodeHealthReport.mockResolvedValueOnce({
+      generatedAt: NOW,
+      windowHours: 1,
+      nodes: report.nodes,
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "1 小时" }));
+
+    await waitFor(() => expect(getNodeHealthReport).toHaveBeenCalledWith(1));
+    expect(
+      (screen.getByRole("radio", { name: "稳定榜单" }) as HTMLButtonElement).getAttribute(
+        "aria-checked"
+      )
+    ).toBe("true");
+    await waitFor(() =>
+      expect(screen.getAllByRole("button", { name: /的健康历史/ })).toHaveLength(2)
+    );
+    expect(
+      (screen.getByRole("combobox", { name: "按分组筛选稳定榜单" }) as HTMLSelectElement).value
+    ).toBe("");
+  });
+
+  it("renders empty states cleanly in leaderboard and compare modes when report is null", async () => {
+    getNodeHealthReport.mockResolvedValue(null);
+    renderDrawer();
+
+    expect(await screen.findByText("暂无本地健康采样")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: "稳定榜单" }));
+    expect(await screen.findByText("暂无本地健康采样")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: "横向对比" }));
+    expect(await screen.findByText("至少需要 2 个已采样节点才可横向对比")).toBeTruthy();
+  });
+
+  it("uses the active leaderboard group filter when switching from the detail view", async () => {
+    const onSelectNode = vi.fn().mockResolvedValue(undefined);
+    getNodeHealthReport.mockResolvedValue(switchableGroupReport);
+
+    const switchableGroupForNode = makeSwitchableGroupMock();
+    const activeNodeInGroup = vi.fn(() => "JP-01");
+
+    render(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        coreRunning
+        switchableGroupForNode={switchableGroupForNode}
+        activeNodeInGroup={activeNodeInGroup}
+        onSelectNode={onSelectNode}
+      />
+    );
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "稳定榜单" }));
+    const select = (await screen.findByRole("combobox", {
+      name: "按分组筛选稳定榜单",
+    })) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "Streaming" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "查看 HK-01 的健康历史" }));
+    const useButton = await screen.findByRole("button", {
+      name: "在 Streaming 中选用 HK-01",
+    });
+    expect(useButton.getAttribute("title")).toBe("在 Streaming 中选用 HK-01");
+    expect(switchableGroupForNode).toHaveBeenLastCalledWith("HK-01", "Streaming");
+
+    fireEvent.click(useButton);
+    await waitFor(() => expect(onSelectNode).toHaveBeenCalledWith("Streaming", "HK-01"));
+  });
+
+  it("passes the filtered group to switchableGroupForNode and labels switch buttons with the target group", async () => {
+    const onSelectNode = vi.fn().mockResolvedValue(undefined);
+    getNodeHealthReport.mockResolvedValue(switchableGroupReport);
+
+    const switchableGroupForNode = makeSwitchableGroupMock();
+    const activeNodeInGroup = vi.fn((groupName: string) =>
+      groupName === "Proxy" ? "HK-01" : "JP-01"
+    );
+
+    render(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        coreRunning
+        switchableGroupForNode={switchableGroupForNode}
+        activeNodeInGroup={activeNodeInGroup}
+        onSelectNode={onSelectNode}
+      />
+    );
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "稳定榜单" }));
+
+    const jpProxyBtn = screen.getByRole("button", { name: "在 Proxy 中选用 JP-01" });
+    expect(jpProxyBtn.getAttribute("title")).toBe("在 Proxy 中选用 JP-01");
+    expect(switchableGroupForNode).toHaveBeenCalledWith("HK-01", null);
+
+    const select = screen.getByRole("combobox", {
+      name: "按分组筛选稳定榜单",
+    }) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "Streaming" } });
+
+    expect(switchableGroupForNode).toHaveBeenCalledWith("HK-01", "Streaming");
+    const hkStreamingBtn = screen.getByRole("button", { name: "在 Streaming 中选用 HK-01" });
+    expect(hkStreamingBtn.getAttribute("title")).toBe("在 Streaming 中选用 HK-01");
+
+    fireEvent.click(hkStreamingBtn);
+    await waitFor(() => expect(onSelectNode).toHaveBeenCalledWith("Streaming", "HK-01"));
+    expect(onSelectNode).not.toHaveBeenCalledWith("Proxy", "HK-01");
+  });
+
+  it("resets overviewMode to issues when reopened", async () => {
+    const onClose = vi.fn();
+    const { rerender } = render(<NodeHealthDrawer open onClose={onClose} />);
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "稳定榜单" }));
+    expect(screen.getByText("本地稳定榜单")).toBeTruthy();
+
+    rerender(<NodeHealthDrawer open={false} onClose={onClose} />);
+    rerender(<NodeHealthDrawer open onClose={onClose} />);
+
+    expect(await screen.findByText("节点概览")).toBeTruthy();
+  });
+});
+
+describe("NodeHealthDrawer comparison", () => {
+  it("shows empty guidance when fewer than 2 sampled nodes exist", async () => {
+    getNodeHealthReport.mockResolvedValue({
+      ...report,
+      nodes: [report.nodes[0]],
+    });
+    renderDrawer();
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "横向对比" }));
+
+    expect(await screen.findByText("至少需要 2 个已采样节点才可横向对比")).toBeTruthy();
+  });
+
+  it("picks top 3, renders side-by-side winners, caps manual toggles at 4, and removes columns", async () => {
+    getNodeHealthReport.mockResolvedValue(richReport);
+    renderDrawer();
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "横向对比" }));
+
+    expect(await screen.findByText("请从上方选择 2–4 个节点进行横向对比")).toBeTruthy();
+
+    fireEvent.click(screen.getAllByRole("button", { name: "对比前 3" })[0]);
+
+    expect(screen.getByRole("radio", { name: "横向对比 (3)" })).toBeTruthy();
+    const table = screen.getByRole("table");
+    expect(within(table).getByRole("button", { name: "查看 US-01 的健康历史" })).toBeTruthy();
+    expect(within(table).getByRole("button", { name: "查看 SG-01 的健康历史" })).toBeTruthy();
+    expect(within(table).getByRole("button", { name: "查看 JP-01 的健康历史" })).toBeTruthy();
+
+    const scoreRow = within(table).getByText("稳定评分").closest("tr") as HTMLElement;
+    const scoreCells = within(scoreRow).getAllByRole("cell");
+    expect(scoreCells[1].getAttribute("data-winner")).toBe("true");
+    expect(scoreCells[2].getAttribute("data-winner")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "HK-01" }));
+    expect(screen.getByRole("radio", { name: "横向对比 (4)" })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "NEW-01" }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+
+    fireEvent.click(within(table).getByRole("button", { name: "移出对比 HK-01" }));
+    expect(screen.getByRole("radio", { name: "横向对比 (3)" })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "NEW-01" }) as HTMLButtonElement).disabled).toBe(
+      false
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "清空" }));
+    expect(screen.getByText("请从上方选择 2–4 个节点进行横向对比")).toBeTruthy();
+  });
+
+  it("reconciles stale compared nodes across window switches, unlocking the cap and showing empty hints", async () => {
+    getNodeHealthReport.mockResolvedValueOnce(richReport);
+    renderDrawer();
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "横向对比" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "对比前 3" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "HK-01" }));
+
+    expect(screen.getByRole("radio", { name: "横向对比 (4)" })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "NEW-01" }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+
+    getNodeHealthReport.mockResolvedValueOnce({
+      generatedAt: NOW,
+      windowHours: 1,
+      nodes: [
+        richReport.nodes[1],
+        richReport.nodes[4],
+        {
+          node: "DE-01",
+          sampleCount: 8,
+          successRate: 0.9,
+          lastDelayMs: 180,
+          p95DelayMs: 210,
+          jitterMs: 20,
+          lastOkAt: NOW - 10_000,
+          consecutiveFailures: 0,
+          groups: [{ group: "AUTO", sampleCount: 8, successRate: 0.9 }],
+        },
+      ],
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "1 小时" }));
+
+    await waitFor(() => expect(getNodeHealthReport).toHaveBeenCalledWith(1));
+    expect(await screen.findByRole("radio", { name: "横向对比 (1)" })).toBeTruthy();
+    expect(screen.getByText("请从上方选择 2–4 个节点进行横向对比")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "NEW-01" }) as HTMLButtonElement).disabled).toBe(
+      false
+    );
+    expect((screen.getByRole("button", { name: "DE-01" }) as HTMLButtonElement).disabled).toBe(
+      false
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "DE-01" }));
+    expect(screen.getByRole("radio", { name: "横向对比 (2)" })).toBeTruthy();
+    expect(screen.getByRole("table")).toBeTruthy();
+
+    getNodeHealthReport.mockResolvedValueOnce({
+      generatedAt: NOW,
+      windowHours: 168,
+      nodes: [richReport.nodes[1]],
+    });
+    fireEvent.click(screen.getByRole("radio", { name: "7 天" }));
+
+    await waitFor(() => expect(getNodeHealthReport).toHaveBeenCalledWith(168));
+    expect(await screen.findByText("至少需要 2 个已采样节点才可横向对比")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "横向对比 (1)" })).toBeTruthy();
+  });
+
+  it("suppresses winner highlights on tied metrics and renders '—' without false winners for null P95/jitter", async () => {
+    const tiedNullReport: NodeHealthReport = {
+      generatedAt: NOW,
+      windowHours: 24,
+      nodes: [
+        {
+          node: "Twin-A",
+          sampleCount: 10,
+          successRate: 0.9,
+          lastDelayMs: null,
+          p95DelayMs: null,
+          jitterMs: null,
+          lastOkAt: NOW - 10_000,
+          consecutiveFailures: 0,
+          groups: [{ group: "AUTO", sampleCount: 10, successRate: 0.9 }],
+        },
+        {
+          node: "Twin-B",
+          sampleCount: 10,
+          successRate: 0.9,
+          lastDelayMs: null,
+          p95DelayMs: null,
+          jitterMs: null,
+          lastOkAt: NOW - 10_000,
+          consecutiveFailures: 0,
+          groups: [{ group: "AUTO", sampleCount: 10, successRate: 0.9 }],
+        },
+      ],
+    };
+    getNodeHealthReport.mockResolvedValue(tiedNullReport);
+    renderDrawer();
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "横向对比" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "对比前 3" })[0]);
+
+    const table = screen.getByRole("table");
+    for (const rowLabel of ["稳定评分", "成功率", "P95 延迟", "延迟抖动", "连续失败"]) {
+      const row = within(table).getByText(rowLabel).closest("tr") as HTMLElement;
+      const cells = within(row).getAllByRole("cell");
+      expect(cells[1].getAttribute("data-winner")).toBeNull();
+      expect(cells[2].getAttribute("data-winner")).toBeNull();
+    }
+
+    const p95Row = within(table).getByText("P95 延迟").closest("tr") as HTMLElement;
+    const p95Cells = within(p95Row).getAllByRole("cell");
+    expect(p95Cells[1].textContent).toBe("—");
+    expect(p95Cells[2].textContent).toBe("—");
+
+    const jitterRow = within(table).getByText("延迟抖动").closest("tr") as HTMLElement;
+    const jitterCells = within(jitterRow).getAllByRole("cell");
+    expect(jitterCells[1].textContent).toBe("—");
+    expect(jitterCells[2].textContent).toBe("—");
+  });
+
+  it("suppresses tied p95 and jitter winners when a third compared node has null metrics", async () => {
+    const tiedWithNullReport: NodeHealthReport = {
+      generatedAt: NOW,
+      windowHours: 24,
+      nodes: [
+        {
+          node: "Tie-A",
+          sampleCount: 10,
+          successRate: 0.9,
+          lastDelayMs: 120,
+          p95DelayMs: 120,
+          jitterMs: 15,
+          lastOkAt: NOW - 10_000,
+          consecutiveFailures: 0,
+          groups: [{ group: "AUTO", sampleCount: 10, successRate: 0.9 }],
+        },
+        {
+          node: "Tie-B",
+          sampleCount: 10,
+          successRate: 0.9,
+          lastDelayMs: 120,
+          p95DelayMs: 120,
+          jitterMs: 15,
+          lastOkAt: NOW - 10_000,
+          consecutiveFailures: 0,
+          groups: [{ group: "AUTO", sampleCount: 10, successRate: 0.9 }],
+        },
+        {
+          node: "Null-C",
+          sampleCount: 10,
+          successRate: 0.8,
+          lastDelayMs: null,
+          p95DelayMs: null,
+          jitterMs: null,
+          lastOkAt: NOW - 10_000,
+          consecutiveFailures: 0,
+          groups: [{ group: "AUTO", sampleCount: 10, successRate: 0.8 }],
+        },
+      ],
+    };
+    getNodeHealthReport.mockResolvedValue(tiedWithNullReport);
+    renderDrawer();
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "横向对比" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "对比前 3" })[0]);
+
+    const table = screen.getByRole("table");
+    const headers = within(table).getAllByRole("columnheader");
+    const columnFor = (name: string) =>
+      headers.findIndex(
+        (header) =>
+          within(header).queryByRole("button", { name: `查看 ${name} 的健康历史` }) !== null
+      );
+    const tieA = columnFor("Tie-A");
+    const tieB = columnFor("Tie-B");
+    const nullC = columnFor("Null-C");
+    expect(tieA).toBeGreaterThan(0);
+    expect(tieB).toBeGreaterThan(0);
+    expect(nullC).toBeGreaterThan(0);
+
+    const p95Row = within(table).getByText("P95 延迟").closest("tr") as HTMLElement;
+    const p95Cells = within(p95Row).getAllByRole("cell");
+    expect(p95Cells[tieA].getAttribute("data-winner")).toBeNull();
+    expect(p95Cells[tieB].getAttribute("data-winner")).toBeNull();
+    expect(p95Cells[nullC].getAttribute("data-winner")).toBeNull();
+    expect(p95Cells[nullC].textContent).toBe("—");
+
+    const jitterRow = within(table).getByText("延迟抖动").closest("tr") as HTMLElement;
+    const jitterCells = within(jitterRow).getAllByRole("cell");
+    expect(jitterCells[tieA].getAttribute("data-winner")).toBeNull();
+    expect(jitterCells[tieB].getAttribute("data-winner")).toBeNull();
+    expect(jitterCells[nullC].getAttribute("data-winner")).toBeNull();
+    expect(jitterCells[nullC].textContent).toBe("—");
+  });
+});
+
+describe("NodeHealthDrawer detail & node switching", () => {
+  it("toggles comparison and switches node from detail view", async () => {
+    const onSelectNode = vi.fn().mockResolvedValue(undefined);
+    const switchableGroupForNode = vi.fn((name: string) => (name === "US-01" ? "PROXY" : null));
+    const activeNodeInGroup = vi.fn(() => "HK-01");
+
+    render(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        initialNode="US-01"
+        coreRunning
+        switchableGroupForNode={switchableGroupForNode}
+        activeNodeInGroup={activeNodeInGroup}
+        onSelectNode={onSelectNode}
+      />
+    );
+
+    await screen.findByText("延迟时间线");
+
+    const addCompare = screen.getByRole("button", { name: "加入对比" });
+    fireEvent.click(addCompare);
+    expect(screen.getByRole("button", { name: "移出对比" })).toBeTruthy();
+
+    const detailUseBtn = screen.getByRole("button", { name: "在 PROXY 中选用 US-01" });
+    expect(detailUseBtn.getAttribute("title")).toBe("在 PROXY 中选用 US-01");
+    expect(switchableGroupForNode).toHaveBeenCalledWith("US-01", null);
+    fireEvent.click(detailUseBtn);
+    await waitFor(() => expect(onSelectNode).toHaveBeenCalledWith("PROXY", "US-01"));
+
+    fireEvent.click(screen.getByRole("button", { name: "返回节点概览" }));
+    expect(await screen.findByRole("radio", { name: "横向对比 (1)" })).toBeTruthy();
+  });
+
+  it("disables detail '加入对比' at the 4-node cap and when entry is missing while keeping '移出对比' enabled", async () => {
+    getNodeHealthReport.mockResolvedValue(richReport);
+    renderDrawer();
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "横向对比" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "对比前 3" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "HK-01" }));
+    expect(screen.getByRole("radio", { name: "横向对比 (4)" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: "稳定榜单" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看 NEW-01 的健康历史" }));
+    await screen.findByText("延迟时间线");
+    expect((screen.getByRole("button", { name: "加入对比" }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "返回节点概览" }));
+    fireEvent.click(await screen.findByRole("button", { name: "查看 US-01 的健康历史" }));
+    await screen.findByText("延迟时间线");
+    const removeButton = screen.getByRole("button", { name: "移出对比" }) as HTMLButtonElement;
+    expect(removeButton.disabled).toBe(false);
+    fireEvent.click(removeButton);
+    expect((screen.getByRole("button", { name: "加入对比" }) as HTMLButtonElement).disabled).toBe(
+      false
+    );
+  });
+
+  it("disables detail '加入对比' when the inspected node has no entry in the report", async () => {
+    getNodeHealthReport.mockResolvedValue(report);
+    renderDrawer("Ghost-Node");
+
+    await screen.findByText("延迟时间线");
+    expect((screen.getByRole("button", { name: "加入对比" }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+  });
+
+  it("shows disabled current indicator when already active and hides switch button when core stopped", async () => {
+    const onSelectNode = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = render(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        initialNode="US-01"
+        coreRunning
+        switchableGroupForNode={() => "PROXY"}
+        activeNodeInGroup={() => "US-01"}
+        onSelectNode={onSelectNode}
+      />
+    );
+
+    await screen.findByText("延迟时间线");
+    expect((screen.getByRole("button", { name: "当前使用" }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+
+    rerender(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        initialNode="US-01"
+        coreRunning={false}
+        switchableGroupForNode={() => "PROXY"}
+        activeNodeInGroup={() => "HK-01"}
+        onSelectNode={onSelectNode}
+      />
+    );
+    expect(screen.queryByRole("button", { name: "在 PROXY 中选用 US-01" })).toBeNull();
+    expect(screen.queryByText("选用此节点")).toBeNull();
+  });
+
+  it("handles node switching and rejected promises cleanly from leaderboard and compare views", async () => {
+    const onSelectNode = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("switch failed"))
+      .mockResolvedValueOnce(undefined);
+
+    render(
+      <NodeHealthDrawer
+        open
+        onClose={vi.fn()}
+        coreRunning
+        switchableGroupForNode={() => "PROXY"}
+        activeNodeInGroup={() => "HK-01"}
+        onSelectNode={onSelectNode}
+      />
+    );
+
+    await screen.findAllByRole("button", { name: /的健康历史/ });
+    fireEvent.click(screen.getByRole("radio", { name: "稳定榜单" }));
+
+    expect(
+      (screen.getByRole("button", { name: "当前使用 HK-01" }) as HTMLButtonElement).disabled
+    ).toBe(true);
+
+    const useUsButton = screen.getByRole("button", {
+      name: "在 PROXY 中选用 US-01",
+    }) as HTMLButtonElement;
+    expect(useUsButton.getAttribute("title")).toBe("在 PROXY 中选用 US-01");
+    fireEvent.click(useUsButton);
+
+    await waitFor(() => expect(onSelectNode).toHaveBeenCalledWith("PROXY", "US-01"));
+    await waitFor(() => expect(useUsButton.disabled).toBe(false));
+
+    fireEvent.click(screen.getByRole("radio", { name: "横向对比" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "对比前 3" })[0]);
+
+    const table = screen.getByRole("table");
+    const compareUseButton = within(table).getByRole("button", {
+      name: "在 PROXY 中选用 US-01",
+    });
+    expect(compareUseButton.getAttribute("title")).toBe("在 PROXY 中选用 US-01");
+    fireEvent.click(compareUseButton);
+    await waitFor(() => expect(onSelectNode).toHaveBeenCalledTimes(2));
+    expect(onSelectNode).toHaveBeenLastCalledWith("PROXY", "US-01");
   });
 });

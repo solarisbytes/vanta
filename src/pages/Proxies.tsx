@@ -31,6 +31,7 @@ import {
   resolveDefaultEntryGroup,
   resolveEffectiveRoute,
 } from "@/lib/proxyGroupGraph";
+import { resolveSwitchableGroupForNode } from "@/lib/nodeStability";
 import { formatBytes, formatExpireDate, formatRelativeTime } from "@/lib/format";
 import { PROXY_MODE_OPTIONS } from "@/lib/proxyModes";
 import { getNodeHealthReport } from "@/services/tauri";
@@ -61,14 +62,16 @@ interface VisibleGroupItem {
   matchedMember: boolean;
 }
 
+interface FilteredGroupMatch {
+  card: FilteredProxyGroup;
+  matchesQuery: boolean;
+  matchedMember: boolean;
+}
+
 function collectVisibleGroups(
   names: string[],
   groupsByName: ReadonlyMap<string, ProxyGroup>,
-  filterGroup: (group: ProxyGroup) => {
-    card: FilteredProxyGroup;
-    matchesQuery: boolean;
-    matchedMember: boolean;
-  }
+  filterGroup: (group: ProxyGroup) => FilteredGroupMatch
 ): VisibleGroupItem[] {
   const items: VisibleGroupItem[] = [];
   for (const name of names) {
@@ -89,6 +92,7 @@ function delayRank(delay: number | null | undefined): number {
 export function ProxiesPage() {
   const { t } = useTranslation();
   const groups = useAppStore((s) => s.groups);
+  const globalGroup = useAppStore((s) => s.globalGroup);
   const nodes = useAppStore((s) => s.nodes);
   const proxyProviders = useAppStore((s) => s.proxyProviders);
   const updateProxyProvider = useAppStore((s) => s.updateProxyProvider);
@@ -98,6 +102,7 @@ export function ProxiesPage() {
   const setMode = useAppStore((s) => s.setMode);
   const autoTestOnEnter = useAppStore((s) => s.autoTestOnEnter);
   const runAutoDelayTest = useAppStore((s) => s.runAutoDelayTest);
+  const selectProxy = useAppStore((s) => s.selectProxy);
   const testGroupDelay = useAppStore((s) => s.testGroupDelay);
   const coreRunning = useAppStore((s) => s.coreRunning);
   const policySaved = useAppStore((s) => s.policySaved);
@@ -164,7 +169,9 @@ export function ProxiesPage() {
   const [unhealthyNodeCount, setUnhealthyNodeCount] = useState(0);
   const [healthReportTick, setHealthReportTick] = useState(0);
   const healthOpenRef = useRef(false);
+  const targetDiagnosticsOpen = useAppStore((s) => s.targetDiagnostics.open);
   const openTargetDiagnostics = useAppStore((s) => s.openTargetDiagnostics);
+  const closeTargetDiagnostics = useAppStore((s) => s.closeTargetDiagnostics);
   const [busyProviders, setBusyProviders] = useState<Set<string>>(() => new Set());
   const setProviderBusy = (name: string, busy: boolean) =>
     setBusyProviders((prev) => {
@@ -209,10 +216,34 @@ export function ProxiesPage() {
     healthOpenRef.current = healthOpen;
   }, [healthOpen]);
 
-  const openNodeHealth = useCallback((node: string | null) => {
-    setHealthNode(node);
-    setHealthOpen(true);
-  }, []);
+  useEffect(() => {
+    if (targetDiagnosticsOpen) {
+      setDiagnosticsOpen(false);
+      setHealthOpen(false);
+    }
+  }, [targetDiagnosticsOpen]);
+
+  const handleOpenTargetDiagnostics = useCallback(() => {
+    setDiagnosticsOpen(false);
+    setHealthOpen(false);
+    openTargetDiagnostics();
+  }, [openTargetDiagnostics]);
+
+  const openDiagnostics = useCallback(() => {
+    closeTargetDiagnostics();
+    setHealthOpen(false);
+    setDiagnosticsOpen(true);
+  }, [closeTargetDiagnostics]);
+
+  const openNodeHealth = useCallback(
+    (node: string | null) => {
+      closeTargetDiagnostics();
+      setDiagnosticsOpen(false);
+      setHealthNode(node);
+      setHealthOpen(true);
+    },
+    [closeTargetDiagnostics]
+  );
 
   useEffect(() => {
     return () => {
@@ -231,6 +262,37 @@ export function ProxiesPage() {
   const defaultEntryName = useMemo(
     () => resolveDefaultEntryGroup(groups, rules, mode),
     [groups, rules, mode]
+  );
+
+  const switchableGroups = useMemo(() => {
+    if (mode === "direct") return [];
+    if (mode === "global") {
+      return globalGroup ? [{ ...globalGroup, name: "GLOBAL" }] : [];
+    }
+    if (compositionDiagnostics === null) return [];
+    const orphanNameSet = new Set(graph.orphanNames);
+    return groups.filter(
+      (group) => !hiddenGroupNames.has(group.name) && !orphanNameSet.has(group.name)
+    );
+  }, [mode, globalGroup, compositionDiagnostics, groups, hiddenGroupNames, graph.orphanNames]);
+
+  const switchableGroupForNode = useCallback(
+    (nodeName: string, preferredGroup?: string | null) => {
+      if (preferredGroup) {
+        const direct = resolveSwitchableGroupForNode(nodeName, switchableGroups, preferredGroup);
+        if (direct === preferredGroup) return direct;
+      }
+      return resolveSwitchableGroupForNode(nodeName, switchableGroups, defaultEntryName);
+    },
+    [switchableGroups, defaultEntryName]
+  );
+
+  const activeNodeInGroup = useCallback(
+    (groupName: string) => {
+      if (groupName === "GLOBAL" && globalGroup) return globalGroup.now;
+      return groupsByName.get(groupName)?.now ?? null;
+    },
+    [globalGroup, groupsByName]
   );
 
   const defaultRoute = useMemo(() => {
@@ -277,13 +339,7 @@ export function ProxiesPage() {
   ]);
 
   const buildFilteredGroup = useCallback(
-    (
-      group: ProxyGroup
-    ): {
-      card: FilteredProxyGroup;
-      matchesQuery: boolean;
-      matchedMember: boolean;
-    } => {
+    (group: ProxyGroup): FilteredGroupMatch => {
       const nameMatches =
         normalizedQuery.length > 0 && group.name.toLowerCase().includes(normalizedQuery);
       let list = group.all.filter((memberName) => {
@@ -413,10 +469,10 @@ export function ProxiesPage() {
         title={t("proxies.pageTitle")}
         actions={
           <ToolbarGroup>
-            <Button size="sm" variant="ghost" onClick={() => openTargetDiagnostics()}>
+            <Button size="sm" variant="ghost" onClick={handleOpenTargetDiagnostics}>
               {t("targetDiagnostics.openButton")}
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => setDiagnosticsOpen(true)}>
+            <Button size="sm" variant="ghost" onClick={openDiagnostics}>
               {t("proxies.diagnostics.button")}
               {(diagnosticsBadgeCount > 0 || hasPinFailure) && (
                 <Badge variant={hasPinFailure ? "danger" : "warning"} mono className="ml-0.5">
@@ -625,6 +681,10 @@ export function ProxiesPage() {
         open={healthOpen}
         onClose={() => setHealthOpen(false)}
         initialNode={healthNode}
+        coreRunning={coreRunning}
+        switchableGroupForNode={switchableGroupForNode}
+        activeNodeInGroup={activeNodeInGroup}
+        onSelectNode={selectProxy}
       />
     </PageContainer>
   );
