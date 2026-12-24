@@ -479,7 +479,7 @@ fn format_traffic_rates(upload: u64, download: u64) -> String {
 #[cfg(any(target_os = "macos", test))]
 fn format_tray_title(upload: u64, download: u64) -> String {
     format!(
-        "↑{}\n↓{}",
+        "↑ {}\n↓ {}",
         format_speed_fixed(upload),
         format_speed_fixed(download)
     )
@@ -3241,7 +3241,7 @@ mod tests {
         assert_eq!(format_speed(1024), "1.0 KB/s");
         assert_eq!(format_speed(1024 * 1024), "1.0 MB/s");
         assert_eq!(format_traffic_rates(512, 1024), "↓ 1.0 KB/s · ↑ 512 B/s");
-        assert_eq!(format_tray_title(512, 1024), "↑ 512B\n↓1.00K");
+        assert_eq!(format_tray_title(512, 1024), "↑  512B\n↓ 1.00K");
     }
 
     #[test]
@@ -3258,7 +3258,7 @@ mod tests {
         assert_eq!(format_speed_fixed(9_994), "9.76K");
         assert_eq!(format_speed_fixed(999 * 1024), " 999K");
         assert_eq!(format_speed_fixed(1023 * 1024), "1.00M");
-        assert_eq!(format_tray_title(0, 0), "↑   0B\n↓   0B");
+        assert_eq!(format_tray_title(0, 0), "↑    0B\n↓    0B");
         for sample in [
             0u64,
             1,
@@ -3274,8 +3274,8 @@ mod tests {
             let title = format_tray_title(sample, sample);
             let lines: Vec<&str> = title.lines().collect();
             assert_eq!(lines.len(), 2, "{sample} -> {title}");
-            assert_eq!(lines[0].chars().count(), 6, "{sample} -> {title}");
-            assert_eq!(lines[1].chars().count(), 6, "{sample} -> {title}");
+            assert_eq!(lines[0].chars().count(), 7, "{sample} -> {title}");
+            assert_eq!(lines[1].chars().count(), 7, "{sample} -> {title}");
         }
     }
 
@@ -3307,18 +3307,18 @@ mod tests {
 
         let mut applied: Option<String> = None;
         assert_eq!(
-            take_title_change(&mut applied, Some("↑ 512B\n↓1.00K".to_string())),
-            Some(Some("↑ 512B\n↓1.00K".to_string()))
+            take_title_change(&mut applied, Some("↑  512B\n↓ 1.00K".to_string())),
+            Some(Some("↑  512B\n↓ 1.00K".to_string()))
         );
         assert_eq!(
-            take_title_change(&mut applied, Some("↑ 512B\n↓1.00K".to_string())),
+            take_title_change(&mut applied, Some("↑  512B\n↓ 1.00K".to_string())),
             None
         );
         assert_eq!(take_title_change(&mut applied, None), Some(None));
         assert_eq!(take_title_change(&mut applied, None), None);
         assert_eq!(
-            take_title_change(&mut applied, Some("↑ 512B\n↓2.00M".to_string())),
-            Some(Some("↑ 512B\n↓2.00M".to_string()))
+            take_title_change(&mut applied, Some("↑  512B\n↓ 2.00M".to_string())),
+            Some(Some("↑  512B\n↓ 2.00M".to_string()))
         );
     }
 
