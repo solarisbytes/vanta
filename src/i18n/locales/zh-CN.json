@@ -874,7 +874,6 @@
         "retryTun": "重试 TUN",
         "enableSystemProxy": "启用系统代理",
         "disableSystemProxy": "关闭系统代理",
-        "openNetworkSettings": "网络设置",
         "openBypassSettings": "绕过列表",
         "exportLogs": "查看日志",
         "openCompat": "查看体检"
@@ -892,17 +891,9 @@
           "title": "TUN 服务状态",
           "description": "状态：{{state}}"
         },
-        "virtualAdapters": {
-          "title": "检测到虚拟/虚拟网卡",
-          "description": "接口：{{interfaces}}"
-        },
         "lanBypass": {
           "title": "局域网网段未被绕过列表覆盖",
           "description": "接口：{{interfaces}}"
-        },
-        "mtu": {
-          "title": "检测到异常 MTU",
-          "description": "最小 MTU：{{mtu}}"
         },
         "proxyState": {
           "title": "系统代理状态与期望不一致",

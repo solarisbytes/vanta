@@ -7,21 +7,13 @@ import type { Issue, SystemHealth } from "@/types/vanta";
 import { SettingsSection } from "./SettingsSection";
 import { SettingsRow } from "./SettingsRow";
 
-type IssueKey =
-  | "safeMode"
-  | "tunFallback"
-  | "tunService"
-  | "virtualAdapters"
-  | "lanBypass"
-  | "mtu"
-  | "proxyState";
+type IssueKey = "safeMode" | "tunFallback" | "tunService" | "lanBypass" | "proxyState";
 
 type ActionKey =
   | "clearSafeMode"
   | "retryTun"
   | "enableSystemProxy"
   | "disableSystemProxy"
-  | "openNetworkSettings"
   | "openBypassSettings"
   | "exportLogs"
   | "openCompat";
@@ -30,9 +22,7 @@ const ISSUE_KEYS: Record<string, IssueKey> = {
   "startup.safe-mode": "safeMode",
   "tun.fallback": "tunFallback",
   "compat.tun-service": "tunService",
-  "compat.virtual-adapters": "virtualAdapters",
   "compat.lan-bypass": "lanBypass",
-  "compat.mtu": "mtu",
   "compat.proxy-state": "proxyState",
 };
 
@@ -41,7 +31,6 @@ const ACTION_KEYS: readonly ActionKey[] = [
   "retryTun",
   "enableSystemProxy",
   "disableSystemProxy",
-  "openNetworkSettings",
   "openBypassSettings",
   "exportLogs",
   "openCompat",
@@ -129,7 +118,6 @@ export function SystemHealthSection() {
           if (next) setHealth(next);
           break;
         }
-        case "openNetworkSettings":
         case "openBypassSettings":
           setActivePage("settings");
           break;

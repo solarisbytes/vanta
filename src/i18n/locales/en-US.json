@@ -874,7 +874,6 @@
         "retryTun": "Retry TUN",
         "enableSystemProxy": "Enable system proxy",
         "disableSystemProxy": "Disable system proxy",
-        "openNetworkSettings": "Network settings",
         "openBypassSettings": "Bypass list",
         "exportLogs": "View logs",
         "openCompat": "View checks"
@@ -892,17 +891,9 @@
           "title": "TUN service status",
           "description": "State: {{state}}"
         },
-        "virtualAdapters": {
-          "title": "Virtual adapters detected",
-          "description": "Interfaces: {{interfaces}}"
-        },
         "lanBypass": {
           "title": "LAN subnet is not covered by the bypass list",
           "description": "Interfaces: {{interfaces}}"
-        },
-        "mtu": {
-          "title": "Unusual MTU detected",
-          "description": "Minimum MTU: {{mtu}}"
         },
         "proxyState": {
           "title": "System proxy state differs from desired",
