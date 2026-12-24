@@ -14,10 +14,11 @@ use crate::core::models::{
     ApplyRuntimeError, CompiledPolicySummary, ComposeDiagnostics, CompositionSource,
     CompositionSourceMode, CoreUpdateStatus, GeodataStatus, GroupTargetRef, ImportPreview,
     LanAddress, LeakCheckReport, LeakProtectionStatus, LocalGeodataImportResult,
-    LocalizedDiagnostic, LogExport, LogRecord, NodeHealthReport, NodeHealthSeries, OverrideFileV2,
-    OverridesUpdatedEvent, PendingDeepLink, PlannedRule, PolicyWorkspace, ProfileComposition,
-    ProfileFetchMode, ProfileMeta, Rule, RuleSource, RuleTestPair, RuleTestResult, RuleWorkspace,
-    RuntimeStatus, SettingsPatch, TrafficQuarters, TrafficStats, UiState, UiStatePatch,
+    LocalizedDiagnostic, LogExport, LogRecord, NetworkSensorStatus, NodeHealthReport,
+    NodeHealthSeries, OverrideFileV2, OverridesUpdatedEvent, PendingDeepLink, PlannedRule,
+    PolicyWorkspace, ProfileComposition, ProfileFetchMode, ProfileMeta, Rule, RuleSource,
+    RuleTestPair, RuleTestResult, RuleWorkspace, RuntimeStatus, SettingsPatch, TrafficQuarters,
+    TrafficStats, UiState, UiStatePatch,
 };
 use crate::core::paths::AppPaths;
 use crate::core::policy;
@@ -75,6 +76,44 @@ pub async fn get_geodata_status(core: State<'_, SharedCore>) -> Result<GeodataSt
 #[tauri::command]
 pub async fn run_leak_check(core: State<'_, SharedCore>) -> Result<LeakCheckReport, String> {
     crate::core::leak_check::run_leak_check(&core).await
+}
+
+#[tauri::command]
+pub async fn get_network_sensor(
+    core: State<'_, SharedCore>,
+) -> Result<NetworkSensorStatus, String> {
+    crate::core::proxy_sensor::status(&core).await
+}
+
+#[tauri::command]
+pub async fn apply_cli_proxy(
+    core: State<'_, SharedCore>,
+    tool: String,
+    host: String,
+) -> Result<NetworkSensorStatus, String> {
+    let mixed_port = core.settings.lock().await.mixed_port;
+    let root = core.paths.root.clone();
+    let home = crate::core::proxy_sensor::home_dir()?;
+    let shell = crate::core::cli_proxy::ShellProfile::detect(&home);
+    tokio::task::spawn_blocking(move || {
+        crate::core::proxy_sensor::apply(&root, &home, &shell, &tool, &host, mixed_port)
+    })
+    .await
+    .map_err(|err| t!("core.proxy_sensor.taskFailed", e = err))??;
+    crate::core::proxy_sensor::status(&core).await
+}
+
+#[tauri::command]
+pub async fn clear_cli_proxy(
+    core: State<'_, SharedCore>,
+    tool: String,
+) -> Result<NetworkSensorStatus, String> {
+    let root = core.paths.root.clone();
+    let home = crate::core::proxy_sensor::home_dir()?;
+    tokio::task::spawn_blocking(move || crate::core::proxy_sensor::clear(&root, &home, &tool))
+        .await
+        .map_err(|err| t!("core.proxy_sensor.taskFailed", e = err))??;
+    crate::core::proxy_sensor::status(&core).await
 }
 
 #[tauri::command]

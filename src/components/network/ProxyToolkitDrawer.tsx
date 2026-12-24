@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { Check, Copy, RefreshCw } from "lucide-react";
+import { Check, Copy, Loader2, RefreshCw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   Badge,
@@ -22,11 +22,33 @@ import {
   type ProxyShellTemplateId,
 } from "@/lib/proxyEnvTemplates";
 import { showErrorToast } from "@/lib/toast";
-import { listLanAddresses } from "@/services/tauri";
+import {
+  applyCliProxy,
+  clearCliProxy,
+  getNetworkSensor,
+  listLanAddresses,
+  runEgressDiagnostics,
+} from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
-import type { LanAddress } from "@/types/vanta";
+import type { DiagnosticEgressIpStage, LanAddress, NetworkSensorStatus } from "@/types/vanta";
 
 type CopyKey = "snippet" | "http" | "socks5";
+
+const CLI_TOOL_LABEL_KEYS = {
+  git: "toolkit.cli.tools.git",
+  npm: "toolkit.cli.tools.npm",
+  docker: "toolkit.cli.tools.docker",
+  homebrew: "toolkit.cli.tools.homebrew",
+} as const;
+
+type CliToolId = keyof typeof CLI_TOOL_LABEL_KEYS;
+
+const CLI_STATE_LABEL_KEYS = {
+  off: "toolkit.cli.state.off",
+  synced: "toolkit.cli.state.synced",
+  external: "toolkit.cli.state.external",
+  unsupported: "toolkit.cli.state.unsupported",
+} as const;
 
 interface ProxyToolkitDrawerProps {
   open: boolean;
@@ -47,8 +69,15 @@ export function ProxyToolkitDrawer({ open, onClose }: ProxyToolkitDrawerProps) {
   const [loadingLan, setLoadingLan] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<CopyKey | null>(null);
+  const [sensor, setSensor] = useState<NetworkSensorStatus | null>(null);
+  const [sensorLoading, setSensorLoading] = useState(false);
+  const [toolBusy, setToolBusy] = useState<string | null>(null);
+  const [egress, setEgress] = useState<DiagnosticEgressIpStage | null>(null);
+  const [egressLoading, setEgressLoading] = useState(false);
   const refreshSeqRef = useRef(0);
   const lanActiveRef = useRef(open && allowLan);
+  const sensorSeqRef = useRef(0);
+  const egressSeqRef = useRef(0);
 
   useEffect(() => {
     lanActiveRef.current = open && allowLan;
@@ -87,6 +116,87 @@ export function ProxyToolkitDrawer({ open, onClose }: ProxyToolkitDrawerProps) {
     if (!open || !allowLan) return;
     void refreshLan();
   }, [open, allowLan, refreshLan]);
+
+  const refreshSensor = useCallback(async () => {
+    const seq = ++sensorSeqRef.current;
+    setSensorLoading(true);
+    try {
+      const status = await getNetworkSensor();
+      if (seq !== sensorSeqRef.current) return;
+      setSensor(status);
+    } catch (err) {
+      if (seq !== sensorSeqRef.current) return;
+      showErrorToast(pushToast, t("toolkit.sensor.loadFailed"), err);
+    } finally {
+      if (seq === sensorSeqRef.current) setSensorLoading(false);
+    }
+  }, [pushToast, t]);
+
+  useEffect(() => {
+    if (!open) {
+      sensorSeqRef.current += 1;
+      egressSeqRef.current += 1;
+      setSensor(null);
+      setSensorLoading(false);
+      setToolBusy(null);
+      setEgress(null);
+      setEgressLoading(false);
+      return;
+    }
+    void refreshSensor();
+  }, [open, refreshSensor]);
+
+  const handleApplyTool = async (toolId: string) => {
+    const labelKey = CLI_TOOL_LABEL_KEYS[toolId as CliToolId];
+    const label = labelKey ? t(labelKey) : toolId;
+    sensorSeqRef.current += 1;
+    setSensorLoading(false);
+    setToolBusy(toolId);
+    try {
+      const next = await applyCliProxy(toolId, selectedHost);
+      if (!next) return;
+      setSensor(next);
+      pushToast({ title: t("toolkit.cli.applySuccess", { tool: label }), variant: "success" });
+    } catch (err) {
+      showErrorToast(pushToast, t("toolkit.cli.applyFailed"), err);
+    } finally {
+      setToolBusy(null);
+    }
+  };
+
+  const handleClearTool = async (toolId: string) => {
+    const labelKey = CLI_TOOL_LABEL_KEYS[toolId as CliToolId];
+    const label = labelKey ? t(labelKey) : toolId;
+    sensorSeqRef.current += 1;
+    setSensorLoading(false);
+    setToolBusy(toolId);
+    try {
+      const next = await clearCliProxy(toolId);
+      if (!next) return;
+      setSensor(next);
+      pushToast({ title: t("toolkit.cli.clearSuccess", { tool: label }), variant: "success" });
+    } catch (err) {
+      showErrorToast(pushToast, t("toolkit.cli.clearFailed"), err);
+    } finally {
+      setToolBusy(null);
+    }
+  };
+
+  const handleEgressLookup = async () => {
+    const seq = ++egressSeqRef.current;
+    setEgress(null);
+    setEgressLoading(true);
+    try {
+      const result = await runEgressDiagnostics();
+      if (seq !== egressSeqRef.current) return;
+      setEgress(result);
+    } catch (err) {
+      if (seq !== egressSeqRef.current) return;
+      showErrorToast(pushToast, t("toolkit.sensor.egress.failed"), err);
+    } finally {
+      if (seq === egressSeqRef.current) setEgressLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!allowLan && selectedHost !== "127.0.0.1") {
@@ -145,6 +255,25 @@ export function ProxyToolkitDrawer({ open, onClose }: ProxyToolkitDrawerProps) {
           { key: "socks5", label: "SOCKS5", value: `socks5://${selectedLanIp}:${mixedPort}` },
         ]
       : [];
+
+  const egressText = egress
+    ? egress.error
+      ? egress.error
+      : [
+          egress.ip ?? "—",
+          egress.asn !== null
+            ? `AS${egress.asn}${egress.asnOrg ? ` ${egress.asnOrg}` : ""}`
+            : !egress.asnDbAvailable
+              ? t("targetDiagnostics.egress.asnMissing")
+              : null,
+        ]
+          .filter((part): part is string => Boolean(part))
+          .join(" · ")
+    : null;
+
+  const tunActive = Boolean(
+    sensor?.tun.coreRunning && sensor.tun.runtimeEnabled && sensor.tun.interfaceFound
+  );
 
   return (
     <RightDrawer
@@ -222,6 +351,216 @@ export function ProxyToolkitDrawer({ open, onClose }: ProxyToolkitDrawerProps) {
               </Button>
             </div>
           </div>
+        </DrawerSection>
+
+        <DrawerSection
+          title={t("toolkit.sensor.title")}
+          description={t("toolkit.sensor.description")}
+          badge={
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={t("toolkit.sensor.refreshAria")}
+              disabled={sensorLoading || toolBusy !== null}
+              onClick={() => void refreshSensor()}
+            >
+              <Icon
+                icon={RefreshCw}
+                size="xs"
+                className={sensorLoading ? "animate-spin" : undefined}
+              />
+            </Button>
+          }
+          className="space-y-3 border-t border-line pt-6"
+        >
+          {!sensor ? (
+            <p className="text-xs text-fg-muted">
+              {sensorLoading ? t("toolkit.sensor.loading") : t("toolkit.sensor.unavailable")}
+            </p>
+          ) : (
+            <>
+              <div className="overflow-hidden rounded-lg border border-line bg-subtle/20 divide-y divide-line">
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
+                  <span className="shrink-0 text-fg-muted">
+                    {t("toolkit.sensor.systemProxy.label")}
+                  </span>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Num className="truncate text-fg">
+                      {!sensor.systemProxy.available
+                        ? t("toolkit.sensor.systemProxy.unavailable")
+                        : sensor.systemProxy.enabled
+                          ? `${sensor.systemProxy.host}:${sensor.systemProxy.port}`
+                          : t("toolkit.sensor.systemProxy.off")}
+                    </Num>
+                    {sensor.systemProxy.available && sensor.systemProxy.enabled && (
+                      <Badge variant={sensor.systemProxy.matchesVanta ? "success" : "warning"}>
+                        {sensor.systemProxy.matchesVanta
+                          ? t("toolkit.sensor.systemProxy.vanta")
+                          : t("toolkit.sensor.systemProxy.other")}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
+                  <span className="shrink-0 text-fg-muted">{t("toolkit.sensor.tun.label")}</span>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Num className="truncate text-fg">
+                      {!sensor.tun.configured && !sensor.tun.runtimeEnabled
+                        ? t("toolkit.sensor.tun.off")
+                        : !sensor.tun.coreRunning
+                          ? t("toolkit.sensor.tun.notRunning")
+                          : sensor.tun.interfaceName
+                            ? `${sensor.tun.interfaceName}${
+                                sensor.tun.interfaceAddress
+                                  ? ` · ${sensor.tun.interfaceAddress}`
+                                  : ""
+                              }`
+                            : t("toolkit.sensor.tun.configuredNoIface")}
+                    </Num>
+                    <Badge
+                      variant={
+                        !sensor.tun.supported
+                          ? "neutral"
+                          : tunActive
+                            ? "success"
+                            : sensor.tun.configured
+                              ? "warning"
+                              : "neutral"
+                      }
+                    >
+                      {!sensor.tun.supported
+                        ? t("toolkit.sensor.tun.unsupported")
+                        : tunActive
+                          ? t("toolkit.sensor.tun.active")
+                          : sensor.tun.configured
+                            ? t("toolkit.sensor.tun.degraded")
+                            : t("toolkit.sensor.tun.offBadge")}
+                    </Badge>
+                  </div>
+                </div>
+
+                <div className="flex items-start justify-between gap-2 px-3 py-2.5 text-xs">
+                  <div className="min-w-0">
+                    <div className="text-fg-muted">{t("toolkit.sensor.terminal.label")}</div>
+                    <Num className="mt-0.5 block truncate text-caption text-fg-muted">
+                      {sensor.terminal.rcPath ?? "—"}
+                    </Num>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+                    {sensor.terminal.managedBlock && (
+                      <Badge variant="success">{t("toolkit.sensor.terminal.managed")}</Badge>
+                    )}
+                    {sensor.terminal.hasProxyExports && (
+                      <Badge variant="warning">{t("toolkit.sensor.terminal.exports")}</Badge>
+                    )}
+                    {!sensor.terminal.managedBlock && !sensor.terminal.hasProxyExports && (
+                      <Badge variant="neutral">{t("toolkit.sensor.terminal.none")}</Badge>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <p className="text-caption text-fg-muted">{t("toolkit.sensor.terminal.note")}</p>
+
+              <div className="overflow-hidden rounded-lg border border-line bg-canvas">
+                <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-fg">
+                      {t("toolkit.sensor.egress.label")}
+                    </div>
+                    {egressText && (
+                      <Num className="mt-0.5 block break-all text-caption text-fg-secondary">
+                        {egressText}
+                      </Num>
+                    )}
+                  </div>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    disabled={egressLoading}
+                    onClick={() => void handleEgressLookup()}
+                  >
+                    <Icon
+                      icon={egressLoading ? Loader2 : RefreshCw}
+                      size="xs"
+                      className={egressLoading ? "animate-spin" : undefined}
+                    />
+                    {egressLoading
+                      ? t("toolkit.sensor.egress.querying")
+                      : t("toolkit.sensor.egress.button")}
+                  </Button>
+                </div>
+                <p className="border-t border-line px-3 py-2 text-caption text-fg-muted">
+                  {t("toolkit.sensor.egress.privacyNote")}
+                </p>
+              </div>
+            </>
+          )}
+        </DrawerSection>
+
+        <DrawerSection
+          title={t("toolkit.cli.title")}
+          description={t("toolkit.cli.description")}
+          className="space-y-3 border-t border-line pt-6"
+        >
+          {sensor?.ownershipError && (
+            <InlineAlert variant="warning">{sensor.ownershipError}</InlineAlert>
+          )}
+          <div className="overflow-hidden rounded-lg border border-line bg-subtle/20 divide-y divide-line">
+            {(sensor?.tools ?? []).map((tool) => {
+              const labelKey = CLI_TOOL_LABEL_KEYS[tool.id as CliToolId];
+              if (!labelKey) return null;
+              const stateVariant =
+                tool.state === "synced"
+                  ? "success"
+                  : tool.state === "external"
+                    ? "warning"
+                    : "neutral";
+              return (
+                <div key={tool.id} className="space-y-1.5 px-3 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="text-xs font-medium text-fg">{t(labelKey)}</span>
+                      <Badge variant={stateVariant}>{t(CLI_STATE_LABEL_KEYS[tool.state])}</Badge>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {tool.state !== "synced" && (
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          disabled={!tool.supported || toolBusy !== null || sensorLoading}
+                          onClick={() => void handleApplyTool(tool.id)}
+                        >
+                          {t("toolkit.cli.apply")}
+                        </Button>
+                      )}
+                      {tool.managed && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={toolBusy !== null || sensorLoading}
+                          onClick={() => void handleClearTool(tool.id)}
+                        >
+                          {t("toolkit.cli.clear")}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-fg-muted">
+                    {tool.httpProxy && <Num className="break-all">{tool.httpProxy}</Num>}
+                    {tool.configPath && <Num className="break-all">{tool.configPath}</Num>}
+                  </div>
+                  {tool.detail && <p className="text-caption text-warning">{tool.detail}</p>}
+                </div>
+              );
+            })}
+            {!sensor && (
+              <div className="px-3 py-2.5 text-xs text-fg-muted">
+                {sensorLoading ? t("toolkit.sensor.loading") : t("toolkit.sensor.unavailable")}
+              </div>
+            )}
+          </div>
+          <p className="text-caption text-fg-muted">{t("toolkit.cli.note")}</p>
         </DrawerSection>
 
         <DrawerSection

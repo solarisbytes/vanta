@@ -1,5 +1,20 @@
 {
   "core": {
+    "cli_proxy": {
+      "invalidHost": "代理地址必须是 IP 地址或 localhost",
+      "unsupportedTool": "不支持同步该工具的代理配置: {{tool}}",
+      "invalidPort": "代理端口无效",
+      "gitUnavailable": "无法执行 git 命令: {{e}}",
+      "gitCommandFailed": "git 配置命令失败: {{e}}",
+      "ownershipCorrupt": "CLI 代理所有权记录损坏: {{err}}",
+      "removeFileFailed": "删除配置文件失败: {{e}}",
+      "invalidDockerConfig": "Docker 配置文件不是有效的 JSON 对象，未做修改",
+      "homebrewUnsupported": "当前平台或 Shell 不支持同步 Homebrew 代理"
+    },
+    "proxy_sensor": {
+      "homeDirMissing": "无法定位当前用户主目录",
+      "taskFailed": "网络状态检测任务失败: {{e}}"
+    },
     "leak": {
       "dnsConfigNotHardened": " · DNS 配置未加固 (respect-rules / 加密 nameserver)",
       "invalidIPv4EgressResponse": "IPv4 出口响应无效: {{ip}}",

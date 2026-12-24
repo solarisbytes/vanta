@@ -1,5 +1,20 @@
 {
   "core": {
+    "cli_proxy": {
+      "invalidHost": "Proxy host must be an IP address or localhost",
+      "unsupportedTool": "Proxy sync is not supported for this tool: {{tool}}",
+      "invalidPort": "Invalid proxy port",
+      "gitUnavailable": "Failed to run git: {{e}}",
+      "gitCommandFailed": "git config command failed: {{e}}",
+      "ownershipCorrupt": "CLI proxy ownership record is corrupt: {{err}}",
+      "removeFileFailed": "Failed to remove config file: {{e}}",
+      "invalidDockerConfig": "Docker config is not a valid JSON object; left untouched",
+      "homebrewUnsupported": "Homebrew proxy sync is not supported on this platform or shell"
+    },
+    "proxy_sensor": {
+      "homeDirMissing": "Unable to resolve the current user home directory",
+      "taskFailed": "Network sensor task failed: {{e}}"
+    },
     "leak": {
       "dnsConfigNotHardened": " · DNS config not hardened (respect-rules / encrypted nameserver)",
       "invalidIPv4EgressResponse": "Invalid IPv4 egress response: {{ip}}",

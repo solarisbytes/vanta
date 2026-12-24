@@ -6,6 +6,7 @@ import type {
   AppUpdateStatus,
   BackgroundError,
   HealthFailoverEvent,
+  CliProxyStatus,
   CoreUpdateStatus,
   DnsQueryResponse,
   EffectiveConfigPreview,
@@ -20,6 +21,7 @@ import type {
   NodeHealthSeries,
   LocalGeodataImportResult,
   NetworkDiagnosticsReport,
+  NetworkSensorStatus,
   PendingDeepLink,
   ProfileAlertEvent,
   RemotePackPreview,
@@ -341,6 +343,134 @@ function demoLeakCheckReport(): LeakCheckReport {
 export async function runLeakCheck(): Promise<LeakCheckReport | null> {
   if (!isTauriRuntime()) return import.meta.env.DEV ? demoLeakCheckReport() : null;
   return invokeCmd<LeakCheckReport>("run_leak_check");
+}
+
+function demoNetworkSensorStatus(): NetworkSensorStatus {
+  return {
+    mixedPort: 7899,
+    systemProxy: {
+      available: true,
+      enabled: true,
+      host: "127.0.0.1",
+      port: 7899,
+      matchesVanta: true,
+    },
+    tun: {
+      configured: false,
+      coreRunning: false,
+      runtimeEnabled: false,
+      interfaceFound: false,
+      interfaceName: null,
+      interfaceAddress: null,
+      supported: true,
+    },
+    terminal: {
+      shell: "zsh",
+      rcPath: "/Users/demo/.zshrc",
+      rcExists: true,
+      hasProxyExports: false,
+      managedBlock: false,
+    },
+    tools: [
+      {
+        id: "git",
+        state: "synced",
+        supported: true,
+        managed: true,
+        configPath: "/Users/demo/.gitconfig",
+        httpProxy: "http://127.0.0.1:7899",
+        httpsProxy: "http://127.0.0.1:7899",
+        detail: null,
+      },
+      {
+        id: "npm",
+        state: "off",
+        supported: true,
+        managed: false,
+        configPath: "/Users/demo/.npmrc",
+        httpProxy: null,
+        httpsProxy: null,
+        detail: null,
+      },
+      {
+        id: "docker",
+        state: "external",
+        supported: true,
+        managed: false,
+        configPath: "/Users/demo/.docker/config.json",
+        httpProxy: "http://127.0.0.1:8080",
+        httpsProxy: "http://127.0.0.1:8080",
+        detail: null,
+      },
+      {
+        id: "homebrew",
+        state: "off",
+        supported: true,
+        managed: false,
+        configPath: "/Users/demo/.zshrc",
+        httpProxy: null,
+        httpsProxy: null,
+        detail: null,
+      },
+    ],
+    ownershipError: null,
+    capturedAt: Date.now(),
+  };
+}
+
+export async function getNetworkSensor(): Promise<NetworkSensorStatus | null> {
+  if (!isTauriRuntime()) return import.meta.env.DEV ? demoNetworkSensorStatus() : null;
+  return invokeCmd<NetworkSensorStatus>("get_network_sensor");
+}
+
+export async function applyCliProxy(
+  tool: string,
+  host: string
+): Promise<NetworkSensorStatus | null> {
+  if (!isTauriRuntime()) {
+    if (!import.meta.env.DEV) return null;
+    const status = demoNetworkSensorStatus();
+    const url = `http://${host}:${status.mixedPort}`;
+    return {
+      ...status,
+      tools: status.tools.map((item): CliProxyStatus =>
+        item.id === tool
+          ? {
+              ...item,
+              state: "synced",
+              managed: true,
+              httpProxy: url,
+              httpsProxy: url,
+              detail: null,
+            }
+          : item
+      ),
+    };
+  }
+  return invokeCmd<NetworkSensorStatus>("apply_cli_proxy", { tool, host });
+}
+
+export async function clearCliProxy(tool: string): Promise<NetworkSensorStatus | null> {
+  if (!isTauriRuntime()) {
+    if (!import.meta.env.DEV) return null;
+    const status = demoNetworkSensorStatus();
+    return {
+      ...status,
+      tools: status.tools.map((item): CliProxyStatus =>
+        item.id === tool
+          ? {
+              ...item,
+              state: "off",
+              managed: false,
+              httpProxy: null,
+              httpsProxy: null,
+              detail: null,
+            }
+          : item
+      ),
+    };
+  }
+  return invokeCmd<NetworkSensorStatus>("clear_cli_proxy", { tool });
 }
 
 export async function openLeakTestPage(): Promise<void> {

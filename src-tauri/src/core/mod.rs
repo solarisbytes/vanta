@@ -1,6 +1,7 @@
 pub mod alerts;
 pub mod app_updater;
 pub mod backup;
+pub mod cli_proxy;
 pub mod composer;
 pub mod config_engine;
 pub mod controller;
@@ -26,6 +27,7 @@ pub mod policy;
 #[cfg(test)]
 mod privacy_tests;
 pub mod profile_store;
+pub mod proxy_sensor;
 pub mod rule_test;
 pub mod rule_verify;
 pub mod runtime_dns;

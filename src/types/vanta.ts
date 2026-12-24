@@ -463,6 +463,55 @@ export interface NodeHealthSeries {
   failures: NodeHealthSample[];
 }
 
+export type CliProxyState = "off" | "synced" | "external" | "unsupported";
+
+export interface CliProxyStatus {
+  id: string;
+  state: CliProxyState;
+  supported: boolean;
+  managed: boolean;
+  configPath: string | null;
+  httpProxy: string | null;
+  httpsProxy: string | null;
+  detail: string | null;
+}
+
+export interface SystemProxyObserved {
+  available: boolean;
+  enabled: boolean;
+  host: string;
+  port: number;
+  matchesVanta: boolean;
+}
+
+export interface TunSensorStatus {
+  configured: boolean;
+  coreRunning: boolean;
+  runtimeEnabled: boolean;
+  interfaceFound: boolean;
+  interfaceName: string | null;
+  interfaceAddress: string | null;
+  supported: boolean;
+}
+
+export interface TerminalEnvStatus {
+  shell: string;
+  rcPath: string | null;
+  rcExists: boolean;
+  hasProxyExports: boolean;
+  managedBlock: boolean;
+}
+
+export interface NetworkSensorStatus {
+  mixedPort: number;
+  systemProxy: SystemProxyObserved;
+  tun: TunSensorStatus;
+  terminal: TerminalEnvStatus;
+  tools: CliProxyStatus[];
+  ownershipError: string | null;
+  capturedAt: number;
+}
+
 export type LeakCheckStatus = "pass" | "warn" | "fail" | "info";
 export type LeakCheckItemId = "tunMode" | "systemDns" | "upstreamDns" | "ipv4Exit" | "ipv6Leak";
 
