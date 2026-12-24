@@ -64,6 +64,37 @@ until all assets exist, then publishes it as Latest.
      Required: `latest.json`, `core-manifest.json`, `core-manifest.json.sig`, `SHA256SUMS`, plus per-platform bundles and updater signatures.
    - `isDraft` must be `false` and `isLatest` `true`. If any required asset is missing, the `core-manifest` job leaves the release as a draft — fix the cause and re-run the workflow for the existing tag (`gh workflow run release.yml -f tag=vX.Y.Z`).
 
+## Fallback: macOS runners unavailable
+
+GitHub-hosted macOS runners can be capacity-constrained (`The job was not acquired by Runner of type hosted`). Linux/Windows assets still land in the draft Release; only the two macOS jobs fail. If the release cannot wait, build the macOS bundles locally (macOS arm64 host) and finish the release by hand:
+
+1. **Prepare both sidecars** (Intel target is cross-compiled):
+   ```bash
+   MIHOMO_TARGET_TRIPLE=x86_64-apple-darwin bash ./scripts/fetch-mihomo.sh
+   ```
+2. **Build both targets** with `VANTA_VERSION_SUFFIX=` (empty, so no `-dev` suffix) and the Google Drive client env injected (from the OAuth JSON `installed` object, never committed):
+   ```bash
+   VANTA_VERSION_SUFFIX= VANTA_GDRIVE_CLIENT_ID=... VANTA_GDRIVE_CLIENT_SECRET=... \
+     ./scripts/tauri-build.sh --target aarch64-apple-darwin
+   VANTA_VERSION_SUFFIX= VANTA_GDRIVE_CLIENT_ID=... VANTA_GDRIVE_CLIENT_SECRET=... \
+     ./scripts/tauri-build.sh --target x86_64-apple-darwin
+   ```
+   Artifacts live in `src-tauri/target/<triple>/release/bundle/{dmg,macos}`.
+3. **Upload macOS assets** to the draft Release, renaming the updater archives the way tauri-action does:
+   - `Vanta_<ver>_aarch64.dmg`, `Vanta_<ver>_aarch64.app.tar.gz` + `.sig`
+   - `Vanta_<ver>_x64.dmg`, `Vanta_<ver>_x64.app.tar.gz` + `.sig`
+   ```bash
+   gh release upload vX.Y.Z <files...>
+   ```
+4. **Merge `latest.json`**: download the draft's `latest.json`, add `darwin-aarch64` / `darwin-aarch64-app` (url = asset API URL of the arm64 `.app.tar.gz`, signature = its `.sig` contents) and `darwin-x86_64` / `darwin-x86_64-app` (same for x64), then `gh release upload vX.Y.Z latest.json --clobber`.
+5. **Replicate the `core-manifest` job locally**: generate `core-manifest.json` (same shell logic as `release.yml`, verifying pinned hashes in `scripts/mihomo-checksums.txt`), sign with `pnpm tauri signer sign <abs-path>/core-manifest.json` using `.tauri/vanta-updater.key` / `.tauri/vanta-updater.password`, upload `core-manifest.json` + `.sig`, download all release assets to a temp dir and generate/upload `SHA256SUMS` (all files except `SHA256SUMS` itself).
+6. **Publish** once `SHA256SUMS`, `core-manifest.json`, `core-manifest.json.sig`, `latest.json` and both macOS bundles exist:
+   ```bash
+   gh release edit vX.Y.Z --draft=false --latest
+   ```
+
+Caveats: local bundles are unsigned just like CI (no Apple signing secrets configured); the built-in Google Drive client is only present if you inject `VANTA_GDRIVE_CLIENT_ID` / `VANTA_GDRIVE_CLIENT_SECRET` during the build; `pnpm tauri signer sign` resolves relative paths against the repo root, so pass an absolute path.
+
 ## Notes
 
 - Release notes are generated in CI from commit subjects in `<previous-tag>..<tag>`
