@@ -2588,6 +2588,68 @@
       "npm": "npm / pnpm",
       "curl": "curl"
     },
+    "sensor": {
+      "title": "Network Environment",
+      "description": "Detects the OS proxy, TUN interface, shell config files, and egress IP; never reads env vars of already-open terminal sessions.",
+      "refreshAria": "Refresh network environment",
+      "loading": "Detecting network environment…",
+      "unavailable": "Unable to read network environment",
+      "loadFailed": "Failed to read network environment",
+      "systemProxy": {
+        "label": "System proxy",
+        "off": "Off",
+        "unavailable": "Unavailable",
+        "vanta": "Points to Vanta",
+        "other": "Other proxy"
+      },
+      "tun": {
+        "label": "TUN interface",
+        "off": "Off",
+        "offBadge": "Off",
+        "active": "Active",
+        "notRunning": "Core not running",
+        "degraded": "Configured but takeover unconfirmed",
+        "unsupported": "Unsupported here",
+        "configuredNoIface": "No interface found"
+      },
+      "terminal": {
+        "label": "Shell config file",
+        "managed": "Vanta managed block",
+        "exports": "Proxy exports",
+        "none": "Not detected",
+        "note": "Only parses shell startup files; changes apply to new terminals, not already-open sessions."
+      },
+      "egress": {
+        "label": "Egress IP & network",
+        "button": "Query egress IP",
+        "querying": "Querying…",
+        "privacyNote": "Only runs when clicked, through the local mixed port to api.ipify.org (fallback ifconfig.me); ASN is read from local ASN.mmdb only.",
+        "failed": "Failed to query egress IP"
+      }
+    },
+    "cli": {
+      "title": "CLI Proxy Sync",
+      "description": "Apply or clear tool configs with the proxy host selected above; clearing only restores what Vanta changed.",
+      "apply": "Apply",
+      "clear": "Clear",
+      "applySuccess": "Applied proxy config for {{tool}}",
+      "clearSuccess": "Cleared proxy config for {{tool}}",
+      "applyFailed": "Failed to apply CLI proxy config",
+      "clearFailed": "Failed to clear CLI proxy config",
+      "note": "Homebrew uses a managed block in the shell startup file; Docker edits the user-level config.json. Nothing is auto-cleared when the app exits.",
+      "tools": {
+        "git": "Git",
+        "npm": "npm / pnpm",
+        "docker": "Docker",
+        "homebrew": "Homebrew"
+      },
+      "state": {
+        "off": "Not set",
+        "synced": "Synced",
+        "external": "Other config",
+        "unsupported": "Unsupported"
+      }
+    },
     "envSection": {
       "title": "Terminal Proxy Env",
       "description": "Updates live with mixed port and LAN settings.",

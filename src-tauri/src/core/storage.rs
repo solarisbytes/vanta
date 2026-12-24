@@ -141,12 +141,32 @@ impl JsonFile {
     }
 }
 
+fn resolve_write_target(path: &Path) -> Result<PathBuf, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path).map_err(|err| {
+            t!(
+                "core.storage.readFailed",
+                arg0 = path.display().to_string(),
+                e = err
+            )
+        }),
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
 /// Atomically write UTF-8 text via a sibling temporary file + `sync_all` + `rename`.
 pub fn atomic_write_text(
     path: &Path,
     content: &str,
     restrict_permissions: bool,
 ) -> Result<(), String> {
+    let resolved = resolve_write_target(path)?;
+    let path = resolved.as_path();
+    let existing_permissions = if restrict_permissions {
+        None
+    } else {
+        fs::metadata(path).ok().map(|meta| meta.permissions())
+    };
     let parent = path
         .parent()
         .ok_or_else(|| t!("core.storage.invalidFilePath", arg0 = path.display()))?;
@@ -169,6 +189,10 @@ pub fn atomic_write_text(
     let write_res = (|| -> Result<(), String> {
         let mut file = create_temp_file(&tmp_path, restrict_permissions)
             .map_err(|e| t!("core.storage.createTempFileFailed", e = e))?;
+        if let Some(permissions) = existing_permissions.clone() {
+            file.set_permissions(permissions)
+                .map_err(|e| t!("core.storage.writeTempFileFailed", e = e))?;
+        }
         file.write_all(content.as_bytes())
             .map_err(|e| t!("core.storage.writeTempFileFailed", e = e))?;
         file.sync_all()
@@ -334,6 +358,40 @@ mod tests {
             LoadOutcome::Corrupt { quarantined, .. } => assert!(quarantined.is_some()),
             other => panic!("expected Corrupt, got {other:?}"),
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_existing_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("preserve-perm");
+        let path = dir.join("config.json");
+        fs::write(&path, "{}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        atomic_write_text(&path, "{\"a\":1}", false).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_follows_symlink_target() {
+        use std::os::unix::fs::symlink;
+
+        let dir = temp_dir("symlink");
+        let target = dir.join("real.json");
+        let link = dir.join("link.json");
+        fs::write(&target, "old").unwrap();
+        symlink(&target, &link).unwrap();
+        atomic_write_text(&link, "new", false).unwrap();
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
         let _ = fs::remove_dir_all(dir);
     }
 

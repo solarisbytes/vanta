@@ -2588,6 +2588,68 @@
       "npm": "npm / pnpm",
       "curl": "curl"
     },
+    "sensor": {
+      "title": "网络环境状态",
+      "description": "检测系统代理、TUN 虚拟网卡、Shell 配置文件与出口 IP；不读取已打开终端会话的环境变量。",
+      "refreshAria": "刷新网络环境状态",
+      "loading": "正在检测网络环境…",
+      "unavailable": "无法读取网络环境状态",
+      "loadFailed": "读取网络环境状态失败",
+      "systemProxy": {
+        "label": "系统代理",
+        "off": "未开启",
+        "unavailable": "无法读取",
+        "vanta": "指向 Vanta",
+        "other": "其他代理"
+      },
+      "tun": {
+        "label": "TUN 虚拟网卡",
+        "off": "未开启",
+        "offBadge": "未开启",
+        "active": "已接管",
+        "notRunning": "内核未运行",
+        "degraded": "配置开启但未确认接管",
+        "unsupported": "当前平台不支持",
+        "configuredNoIface": "未检测到虚拟网卡"
+      },
+      "terminal": {
+        "label": "Shell 配置文件",
+        "managed": "Vanta 受管区块",
+        "exports": "已有代理变量",
+        "none": "未检测到",
+        "note": "仅解析 Shell 启动文件，新开终端后生效；已打开的终端不会自动更新。"
+      },
+      "egress": {
+        "label": "出口 IP 与归属地",
+        "button": "查询出口 IP",
+        "querying": "查询中…",
+        "privacyNote": "仅在点击后经本地混合端口请求 api.ipify.org（备用 ifconfig.me）；ASN 仅读取本地 ASN.mmdb。",
+        "failed": "出口 IP 查询失败"
+      }
+    },
+    "cli": {
+      "title": "CLI 代理同步",
+      "description": "使用上方选择的代理地址一键写入或清除工具配置；清除时只恢复 Vanta 修改过的项。",
+      "apply": "同步",
+      "clear": "清除",
+      "applySuccess": "已同步 {{tool}} 代理配置",
+      "clearSuccess": "已清除 {{tool}} 代理配置",
+      "applyFailed": "同步 CLI 代理配置失败",
+      "clearFailed": "清除 CLI 代理配置失败",
+      "note": "Homebrew 通过 Shell 启动文件中的受管区块生效；Docker 修改用户级 config.json；不会在退出应用时自动清除。",
+      "tools": {
+        "git": "Git",
+        "npm": "npm / pnpm",
+        "docker": "Docker",
+        "homebrew": "Homebrew"
+      },
+      "state": {
+        "off": "未配置",
+        "synced": "已同步",
+        "external": "其他配置",
+        "unsupported": "不支持"
+      }
+    },
     "envSection": {
       "title": "终端代理环境变量",
       "description": "随混合端口与局域网设置实时更新。",
