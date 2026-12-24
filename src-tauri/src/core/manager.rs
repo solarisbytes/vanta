@@ -5,8 +5,8 @@ use crate::core::geodata;
 use crate::core::logging::{level_for_mihomo_line, LogPolicy, LogStore};
 use crate::core::models::{
     AppSettings, AppUpdateProgress, AppUpdateStatus, CompositionSourceMode, CoreUpdateStatus,
-    Diagnostic, GeodataStatus, Issue, LegacyOverrideConfigV1, LocalGeodataImportResult,
-    OverrideFileV2, ProfileComposition, RuntimeStatus, UiState,
+    Diagnostic, GeodataStatus, LegacyOverrideConfigV1, LocalGeodataImportResult, OverrideFileV2,
+    ProfileComposition, RuntimeStatus, UiState,
 };
 use crate::core::paths::{discover_mihomo_binary, AppPaths};
 use crate::core::policy;
@@ -833,15 +833,6 @@ impl CoreManager {
             );
         }
         *guard = reason;
-    }
-
-    pub async fn runtime_issues(&self, now: i64) -> Vec<Issue> {
-        self.startup_guard
-            .lock()
-            .await
-            .issue(now)
-            .into_iter()
-            .collect()
     }
 
     pub fn mark_user_stopped(&self, stopped: bool) {

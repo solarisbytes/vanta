@@ -864,42 +864,6 @@
       "backendSelectorAriaLabel": "备份存储后端",
       "lastRestore": "上次恢复：{{time}}",
       "lastRestoreWithChannel": "上次恢复：{{channel}} · {{time}}"
-    },
-    "systemHealth": {
-      "section": "系统健康",
-      "refresh": "重新检查",
-      "empty": "当前没有发现问题",
-      "actions": {
-        "clearSafeMode": "清除安全模式并重试",
-        "retryTun": "重试 TUN",
-        "enableSystemProxy": "启用系统代理",
-        "disableSystemProxy": "关闭系统代理",
-        "openBypassSettings": "绕过列表",
-        "exportLogs": "查看日志",
-        "openCompat": "查看体检"
-      },
-      "issues": {
-        "safeMode": {
-          "title": "安全模式已启用",
-          "description": "核心多次启动失败，已暂停自动启动与后台任务。原因：{{reason}}"
-        },
-        "tunFallback": {
-          "title": "TUN 启动失败，已降级为非 TUN 运行",
-          "description": "原因：{{reason}}。系统代理未被自动修改。"
-        },
-        "tunService": {
-          "title": "TUN 服务状态",
-          "description": "状态：{{state}}"
-        },
-        "lanBypass": {
-          "title": "局域网网段未被绕过列表覆盖",
-          "description": "接口：{{interfaces}}"
-        },
-        "proxyState": {
-          "title": "系统代理状态与期望不一致",
-          "description": "状态：{{state}}"
-        }
-      }
     }
   },
   "dashboard": {

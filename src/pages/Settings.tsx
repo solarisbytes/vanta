@@ -13,7 +13,6 @@ import { LoggingSection } from "@/components/settings/LoggingSection";
 import { NetworkSection } from "@/components/settings/NetworkSection";
 import { SoftwareUpdateSection } from "@/components/settings/SoftwareUpdateSection";
 import { SubscriptionSection } from "@/components/settings/SubscriptionSection";
-import { SystemHealthSection } from "@/components/settings/SystemHealthSection";
 import { BackupSection } from "@/components/settings/BackupSection";
 import { focusSettingsControl } from "@/components/settings/SettingsSection";
 import { applySettingsSearch } from "@/components/settings/settingsSearch";
@@ -89,7 +88,6 @@ export function SettingsPage() {
   const sections = useMemo(
     () => (
       <div ref={sectionsRef} className="space-y-5">
-        <SystemHealthSection />
         <AppearanceSection />
         <NetworkSection />
         <SubscriptionSection />

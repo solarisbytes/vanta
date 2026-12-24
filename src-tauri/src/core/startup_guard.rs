@@ -1,4 +1,3 @@
-use crate::core::models::Issue;
 use crate::core::paths::AppPaths;
 use crate::core::storage::{JsonFile, LoadOutcome};
 use serde::{Deserialize, Serialize};
@@ -101,29 +100,6 @@ impl StartupGuard {
         self.safe_mode = false;
         self.safe_mode_entered_at = 0;
     }
-
-    pub fn issue(&self, now: i64) -> Option<Issue> {
-        if !self.safe_mode {
-            return None;
-        }
-        let since = if self.safe_mode_entered_at == 0 {
-            now.max(1)
-        } else {
-            self.safe_mode_entered_at
-        };
-        let mut issue = Issue::new(
-            "startup.safe-mode",
-            crate::core::models::IssueSeverity::Fail,
-            since,
-        )
-        .with_action("clearSafeMode")
-        .with_action("exportLogs")
-        .with_action("openCompat");
-        if let Some(reason) = &self.last_reason {
-            issue = issue.with_param("reason", reason.clone());
-        }
-        Some(issue)
-    }
 }
 
 pub fn load_for_paths(paths: &AppPaths) -> StartupGuard {
@@ -184,18 +160,5 @@ mod tests {
         assert!(loaded.safe_mode);
         assert_eq!(loaded.last_reason.as_deref(), Some("cli-safe-mode"));
         assert_eq!(loaded.safe_mode_entered_at, 42);
-    }
-
-    #[test]
-    fn safe_mode_issue_has_actions_and_reason_param() {
-        let mut guard = StartupGuard::default();
-        guard.enter_safe_mode("core-start-failed", 99);
-        let issue = guard.issue(100).expect("safe mode issue");
-        assert_eq!(issue.id, "startup.safe-mode");
-        assert!(issue.actions.iter().any(|action| action == "clearSafeMode"));
-        assert_eq!(
-            issue.params.get("reason").map(String::as_str),
-            Some("core-start-failed")
-        );
     }
 }

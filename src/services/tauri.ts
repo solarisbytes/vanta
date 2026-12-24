@@ -16,7 +16,6 @@ import type {
   LanAddress,
   LeakCheckReport,
   LeakProtectionStatus,
-  SystemHealth,
   NodeHealthReport,
   NodeHealthSeries,
   LocalGeodataImportResult,
@@ -91,16 +90,6 @@ async function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promis
 export async function getRuntimeStatus(): Promise<RuntimeStatus | null> {
   if (!isTauriRuntime()) return null;
   return invokeCmd<RuntimeStatus>("get_runtime_status");
-}
-
-export async function getSystemHealth(): Promise<SystemHealth | null> {
-  if (!isTauriRuntime()) return null;
-  return invokeCmd<SystemHealth>("get_system_health");
-}
-
-export async function runCompatCheck(): Promise<SystemHealth | null> {
-  if (!isTauriRuntime()) return null;
-  return invokeCmd<SystemHealth>("run_compat_check");
 }
 
 export async function reportFrontendError(message: string): Promise<void> {

@@ -1,7 +1,6 @@
 pub mod alerts;
 pub mod app_updater;
 pub mod backup;
-pub mod compat_check;
 pub mod composer;
 pub mod config_engine;
 pub mod controller;

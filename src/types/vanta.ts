@@ -412,22 +412,6 @@ export interface RuntimeStatus {
   storageWarning?: string | null;
 }
 
-export type IssueSeverity = "info" | "warn" | "fail";
-
-export interface Issue {
-  id: string;
-  severity: IssueSeverity;
-  params: Record<string, string>;
-  actions: string[];
-  since: number;
-}
-
-export interface SystemHealth {
-  checkedAt: number;
-  safeMode: boolean;
-  issues: Issue[];
-}
-
 export type NodeHealthSource = "scheduled" | "group" | "manual";
 
 export interface NodeHealthGroupShare {

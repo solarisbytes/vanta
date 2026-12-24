@@ -186,8 +186,6 @@ pub fn run() {
             commands::import_local_geodata,
             commands::get_global_shortcut_status,
             commands::run_leak_check,
-            commands::get_system_health,
-            commands::run_compat_check,
             commands::clear_safe_mode,
             commands::report_frontend_error,
             commands::get_node_health_report,

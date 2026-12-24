@@ -864,42 +864,6 @@
       "backendSelectorAriaLabel": "Backup storage backend",
       "lastRestore": "Last restore: {{time}}",
       "lastRestoreWithChannel": "Last restore: {{channel}} · {{time}}"
-    },
-    "systemHealth": {
-      "section": "System health",
-      "refresh": "Re-check",
-      "empty": "No issues found",
-      "actions": {
-        "clearSafeMode": "Clear safe mode and retry",
-        "retryTun": "Retry TUN",
-        "enableSystemProxy": "Enable system proxy",
-        "disableSystemProxy": "Disable system proxy",
-        "openBypassSettings": "Bypass list",
-        "exportLogs": "View logs",
-        "openCompat": "View checks"
-      },
-      "issues": {
-        "safeMode": {
-          "title": "Safe mode is active",
-          "description": "The core failed to start repeatedly, so auto-start and background jobs are paused. Reason: {{reason}}"
-        },
-        "tunFallback": {
-          "title": "TUN failed; running in non-TUN fallback",
-          "description": "Reason: {{reason}}. The system proxy was not changed automatically."
-        },
-        "tunService": {
-          "title": "TUN service status",
-          "description": "State: {{state}}"
-        },
-        "lanBypass": {
-          "title": "LAN subnet is not covered by the bypass list",
-          "description": "Interfaces: {{interfaces}}"
-        },
-        "proxyState": {
-          "title": "System proxy state differs from desired",
-          "description": "State: {{state}}"
-        }
-      }
     }
   },
   "dashboard": {

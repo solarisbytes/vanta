@@ -17,8 +17,7 @@ use crate::core::models::{
     LocalizedDiagnostic, LogExport, LogRecord, NodeHealthReport, NodeHealthSeries, OverrideFileV2,
     OverridesUpdatedEvent, PendingDeepLink, PlannedRule, PolicyWorkspace, ProfileComposition,
     ProfileFetchMode, ProfileMeta, Rule, RuleSource, RuleTestPair, RuleTestResult, RuleWorkspace,
-    RuntimeStatus, SettingsPatch, SystemHealth, TrafficQuarters, TrafficStats, UiState,
-    UiStatePatch,
+    RuntimeStatus, SettingsPatch, TrafficQuarters, TrafficStats, UiState, UiStatePatch,
 };
 use crate::core::paths::AppPaths;
 use crate::core::policy;
@@ -393,16 +392,6 @@ pub async fn restart_core(
     core.mark_user_stopped(false);
     core.clear_safe_mode().await;
     core.start(&app).await
-}
-
-#[tauri::command]
-pub async fn get_system_health(core: State<'_, SharedCore>) -> Result<SystemHealth, String> {
-    Ok(crate::core::compat_check::run_compat_check(core.inner()).await)
-}
-
-#[tauri::command]
-pub async fn run_compat_check(core: State<'_, SharedCore>) -> Result<SystemHealth, String> {
-    Ok(crate::core::compat_check::run_compat_check(core.inner()).await)
 }
 
 #[tauri::command]
