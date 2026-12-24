@@ -479,9 +479,9 @@ fn format_traffic_rates(upload: u64, download: u64) -> String {
 #[cfg(any(target_os = "macos", test))]
 fn format_tray_title(upload: u64, download: u64) -> String {
     format!(
-        "↓{} ↑{}",
-        format_speed_fixed(download),
-        format_speed_fixed(upload)
+        "↑{}\n↓{}",
+        format_speed_fixed(upload),
+        format_speed_fixed(download)
     )
 }
 
@@ -1600,9 +1600,6 @@ pub fn setup_tray(
         {
             builder = builder.icon(tray_icon).icon_as_template(true);
         }
-        if tray_speed_enabled {
-            builder = builder.title(format_tray_title(0, 0));
-        }
     }
     #[cfg(not(target_os = "macos"))]
     if let Some(icon) = app.default_window_icon() {
@@ -1619,6 +1616,9 @@ pub fn setup_tray(
         // `applied_title` deliberately stays `None` so the first traffic frame
         // re-applies the title and records it only once it was accepted.
         let _ = configure_macos_tray_layout(&tray, tray_speed_enabled);
+        if tray_speed_enabled {
+            let _ = apply_macos_tray_title(&tray, Some(&format_tray_title(0, 0)));
+        }
     }
     #[cfg(not(target_os = "macos"))]
     let _ = tray;
@@ -1839,6 +1839,196 @@ fn spawn_select_tray_node(app: &AppHandle, generation: u64, group_index: usize, 
     });
 }
 
+#[cfg(target_os = "macos")]
+struct MacosTrayTitleViewIvars {
+    attributed_title: std::cell::RefCell<
+        Option<objc2::rc::Retained<objc2_foundation::NSMutableAttributedString>>,
+    >,
+}
+
+#[cfg(target_os = "macos")]
+objc2::define_class!(
+    // SAFETY: NSView subclass; state is only touched on the main thread.
+    #[unsafe(super(objc2_app_kit::NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = MacosTrayTitleViewIvars]
+    struct MacosTrayTitleView;
+
+    impl MacosTrayTitleView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _point: objc2_foundation::NSPoint) -> *mut objc2_app_kit::NSView {
+            std::ptr::null_mut()
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty_rect: objc2_foundation::NSRect) {
+            use objc2_app_kit::NSAttributedStringNSStringDrawing;
+
+            let Some(title) = self.ivars().attributed_title.borrow().clone() else {
+                return;
+            };
+            let size = title.size();
+            let bounds = self.bounds();
+            let y = ((bounds.size.height - size.height) / 2.0 + 1.0).max(0.0);
+            title.drawAtPoint(objc2_foundation::NSPoint { x: 0.0, y });
+        }
+    }
+);
+
+#[cfg(target_os = "macos")]
+impl MacosTrayTitleView {
+    fn new(mtm: objc2_foundation::MainThreadMarker) -> objc2::rc::Retained<Self> {
+        use objc2::msg_send;
+
+        let this = Self::alloc(mtm).set_ivars(MacosTrayTitleViewIvars {
+            attributed_title: std::cell::RefCell::new(None),
+        });
+        let frame = objc2_foundation::NSRect {
+            origin: objc2_foundation::NSPoint { x: 0.0, y: 0.0 },
+            size: objc2_foundation::NSSize {
+                width: 0.0,
+                height: 0.0,
+            },
+        };
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    fn set_attributed_title(
+        &self,
+        title: objc2::rc::Retained<objc2_foundation::NSMutableAttributedString>,
+    ) {
+        *self.ivars().attributed_title.borrow_mut() = Some(title);
+        self.setNeedsDisplay(true);
+    }
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static MACOS_TRAY_TITLE_VIEW: std::cell::RefCell<
+        Option<objc2::rc::Retained<MacosTrayTitleView>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_os = "macos")]
+fn build_macos_tray_attributed_title(
+    text: &str,
+    point_size: f64,
+    transparent: bool,
+) -> objc2::rc::Retained<objc2_foundation::NSMutableAttributedString> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{
+        NSColor, NSFont, NSFontAttributeName, NSFontWeightRegular, NSForegroundColorAttributeName,
+        NSMutableParagraphStyle, NSParagraphStyleAttributeName,
+    };
+    use objc2_foundation::{NSMutableAttributedString, NSRange, NSString};
+
+    let font =
+        NSFont::monospacedSystemFontOfSize_weight(point_size, unsafe { NSFontWeightRegular });
+    let line_height = point_size + 1.0;
+    let style = NSMutableParagraphStyle::new();
+    style.setLineSpacing(0.0);
+    style.setMinimumLineHeight(line_height);
+    style.setMaximumLineHeight(line_height);
+    let color = if transparent {
+        NSColor::clearColor()
+    } else {
+        NSColor::labelColor()
+    };
+    let ns_text = NSString::from_str(text);
+    let attributed =
+        NSMutableAttributedString::initWithString(NSMutableAttributedString::alloc(), &ns_text);
+    let range = NSRange::new(0, ns_text.length());
+    let font_object: &objc2::runtime::AnyObject = unsafe { &*(&*font as *const NSFont).cast() };
+    let style_object: &objc2::runtime::AnyObject =
+        unsafe { &*(&*style as *const NSMutableParagraphStyle).cast() };
+    let color_object: &objc2::runtime::AnyObject = unsafe { &*(&*color as *const NSColor).cast() };
+    unsafe {
+        attributed.addAttribute_value_range(NSFontAttributeName, font_object, range);
+        attributed.addAttribute_value_range(NSParagraphStyleAttributeName, style_object, range);
+        attributed.addAttribute_value_range(NSForegroundColorAttributeName, color_object, range);
+    }
+    attributed
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_tray_title(tray: &tauri::tray::TrayIcon<Wry>, title: Option<&str>) -> bool {
+    let title = title.map(str::to_string);
+    let result = tray.with_inner_tray_icon(move |inner| -> Result<(), String> {
+        use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize, NSString};
+
+        let mtm = MainThreadMarker::new()
+            .ok_or_else(|| "apply_macos_tray_title must run on the main thread".to_string())?;
+        let status_item = inner
+            .ns_status_item()
+            .ok_or_else(|| "tray icon has no NSStatusItem".to_string())?;
+        let button = status_item
+            .button(mtm)
+            .ok_or_else(|| "tray icon has no NSStatusBarButton".to_string())?;
+        match title {
+            Some(text) => {
+                let point_size = button
+                    .font()
+                    .map(|font| font.pointSize())
+                    .filter(|size| *size > 0.0)
+                    .unwrap_or(13.0);
+                let compact_size = (point_size - 3.5).max(8.0);
+                let layout_title = build_macos_tray_attributed_title(&text, compact_size, true);
+                button.setAttributedTitle(&layout_title);
+                let visible_title = build_macos_tray_attributed_title(&text, compact_size, false);
+                let bounds = button.bounds();
+                let title_x = button
+                    .cell()
+                    .map(|cell| cell.titleRectForBounds(bounds).origin.x)
+                    .unwrap_or(0.0);
+                let view = MACOS_TRAY_TITLE_VIEW.with(|slot| {
+                    let mut slot = slot.borrow_mut();
+                    if slot.is_none() {
+                        let view = MacosTrayTitleView::new(mtm);
+                        button.addSubview(&view);
+                        *slot = Some(view);
+                    }
+                    slot.as_ref().cloned()
+                });
+                if let Some(view) = view {
+                    view.setFrame(NSRect {
+                        origin: NSPoint { x: title_x, y: 0.0 },
+                        size: NSSize {
+                            width: (bounds.size.width - title_x).max(0.0),
+                            height: bounds.size.height,
+                        },
+                    });
+                    view.set_attributed_title(visible_title);
+                }
+            }
+            None => {
+                button.setTitle(&NSString::from_str(""));
+                MACOS_TRAY_TITLE_VIEW.with(|slot| {
+                    if let Some(view) = slot.borrow_mut().take() {
+                        view.removeFromSuperview();
+                    }
+                });
+            }
+        }
+        Ok(())
+    });
+    match result {
+        Ok(Ok(())) => true,
+        Ok(Err(err)) => {
+            eprintln!("[vanta] failed to apply macOS tray title: {err}");
+            false
+        }
+        Err(err) => {
+            eprintln!("[vanta] failed to access macOS tray icon: {err}");
+            false
+        }
+    }
+}
+
 /// Configures the macOS status item so the live rate title never changes the
 /// item's total width:
 /// - the button font switches to a fully monospaced font, so digits, spaces
@@ -1855,8 +2045,8 @@ fn configure_macos_tray_layout(tray: &tauri::tray::TrayIcon<Wry>, speed_enabled:
     const MIB: u64 = 1024 * 1024;
 
     let result = tray.with_inner_tray_icon(move |inner| -> Result<(), String> {
-        use objc2_app_kit::{NSFont, NSFontWeightRegular, NSVariableStatusItemLength};
-        use objc2_foundation::{MainThreadMarker, NSSize, NSString};
+        use objc2_app_kit::{NSLineBreakMode, NSVariableStatusItemLength};
+        use objc2_foundation::{MainThreadMarker, NSSize};
 
         let mtm = MainThreadMarker::new()
             .ok_or_else(|| "configure_macos_tray_layout must run on the main thread".to_string())?;
@@ -1866,14 +2056,10 @@ fn configure_macos_tray_layout(tray: &tauri::tray::TrayIcon<Wry>, speed_enabled:
         let button = status_item
             .button(mtm)
             .ok_or_else(|| "tray icon has no NSStatusBarButton".to_string())?;
-        let point_size = button
-            .font()
-            .map(|font| font.pointSize())
-            .filter(|size| *size > 0.0)
-            .unwrap_or(13.0);
-        let font =
-            NSFont::monospacedSystemFontOfSize_weight(point_size, unsafe { NSFontWeightRegular });
-        button.setFont(Some(&font));
+        if let Some(cell) = button.cell() {
+            cell.setWraps(true);
+            cell.setLineBreakMode(NSLineBreakMode::ByCharWrapping);
+        }
 
         if !speed_enabled {
             // Icon-only item: let AppKit size it from its contents again.
@@ -1881,20 +2067,28 @@ fn configure_macos_tray_layout(tray: &tauri::tray::TrayIcon<Wry>, speed_enabled:
             return Ok(());
         }
 
+        let point_size = button
+            .font()
+            .map(|font| font.pointSize())
+            .filter(|size| *size > 0.0)
+            .unwrap_or(13.0);
+        let compact_size = (point_size - 3.5).max(8.0);
+
         // Probe the real formatter for each numeric shape (1.00 / 10.0 / 995)
         // at the widest unit, so the probes stay in sync if the title format
         // changes. `sizeThatFits` measures the whole button (icon, spacing and
         // title); the title is restored within the same main-thread turn, so
         // AppKit never draws a probe.
-        let original_title = button.title();
+        let original_title = button.attributedTitle();
         let mut widest: f64 = 0.0;
         for bytes in [MIB, 10 * MIB, 995 * MIB] {
             let probe = format_tray_title(bytes, bytes);
-            button.setTitle(&NSString::from_str(&probe));
+            let attributed = build_macos_tray_attributed_title(&probe, compact_size, true);
+            button.setAttributedTitle(&attributed);
             let size = button.sizeThatFits(NSSize::new(f64::INFINITY, f64::INFINITY));
             widest = widest.max(size.width);
         }
-        button.setTitle(&original_title);
+        button.setAttributedTitle(&original_title);
         if widest > 0.0 {
             status_item.setLength(widest + WIDTH_PADDING);
         } else {
@@ -1980,7 +2174,7 @@ fn refresh_tray_traffic_item(app: &AppHandle, rate: Option<(u64, u64)>) {
             if let Some(title) = title_update {
                 // Font and item length stay configured across title changes;
                 // only the text itself needs updating here.
-                if tray.set_title(title.as_deref()).is_err() {
+                if !apply_macos_tray_title(&tray, title.as_deref()) {
                     reset_applied_tray_title(&app_handle);
                 }
             }
@@ -2036,8 +2230,8 @@ pub fn set_tray_speed_enabled(app: &AppHandle, enabled: bool) {
         };
         let app_handle = app.clone();
         let _ = app.run_on_main_thread(move || {
-            let title_ok = tray.set_title(title.as_deref()).is_ok();
             let layout_ok = configure_macos_tray_layout(&tray, enabled);
+            let title_ok = apply_macos_tray_title(&tray, title.as_deref());
             if !title_ok || !layout_ok {
                 reset_applied_tray_title(&app_handle);
             }
@@ -3047,7 +3241,7 @@ mod tests {
         assert_eq!(format_speed(1024), "1.0 KB/s");
         assert_eq!(format_speed(1024 * 1024), "1.0 MB/s");
         assert_eq!(format_traffic_rates(512, 1024), "↓ 1.0 KB/s · ↑ 512 B/s");
-        assert_eq!(format_tray_title(512, 1024), "↓1.00K ↑ 512B");
+        assert_eq!(format_tray_title(512, 1024), "↑ 512B\n↓1.00K");
     }
 
     #[test]
@@ -3064,8 +3258,7 @@ mod tests {
         assert_eq!(format_speed_fixed(9_994), "9.76K");
         assert_eq!(format_speed_fixed(999 * 1024), " 999K");
         assert_eq!(format_speed_fixed(1023 * 1024), "1.00M");
-        let expected_len = format_tray_title(0, 0).chars().count();
-        assert_eq!(format_tray_title(0, 0), "↓   0B ↑   0B");
+        assert_eq!(format_tray_title(0, 0), "↑   0B\n↓   0B");
         for sample in [
             0u64,
             1,
@@ -3079,7 +3272,10 @@ mod tests {
             u64::MAX,
         ] {
             let title = format_tray_title(sample, sample);
-            assert_eq!(title.chars().count(), expected_len, "{sample} -> {title}");
+            let lines: Vec<&str> = title.lines().collect();
+            assert_eq!(lines.len(), 2, "{sample} -> {title}");
+            assert_eq!(lines[0].chars().count(), 6, "{sample} -> {title}");
+            assert_eq!(lines[1].chars().count(), 6, "{sample} -> {title}");
         }
     }
 
@@ -3111,18 +3307,18 @@ mod tests {
 
         let mut applied: Option<String> = None;
         assert_eq!(
-            take_title_change(&mut applied, Some("↓1.00K ↑ 512B".to_string())),
-            Some(Some("↓1.00K ↑ 512B".to_string()))
+            take_title_change(&mut applied, Some("↑ 512B\n↓1.00K".to_string())),
+            Some(Some("↑ 512B\n↓1.00K".to_string()))
         );
         assert_eq!(
-            take_title_change(&mut applied, Some("↓1.00K ↑ 512B".to_string())),
+            take_title_change(&mut applied, Some("↑ 512B\n↓1.00K".to_string())),
             None
         );
         assert_eq!(take_title_change(&mut applied, None), Some(None));
         assert_eq!(take_title_change(&mut applied, None), None);
         assert_eq!(
-            take_title_change(&mut applied, Some("↓2.00M ↑ 512B".to_string())),
-            Some(Some("↓2.00M ↑ 512B".to_string()))
+            take_title_change(&mut applied, Some("↑ 512B\n↓2.00M".to_string())),
+            Some(Some("↑ 512B\n↓2.00M".to_string()))
         );
     }
 

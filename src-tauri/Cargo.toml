@@ -63,7 +63,7 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 muda = "0.20"
 objc2 = "0.6"
 block2 = "0.6"
-objc2-app-kit = { version = "0.3", features = ["block2", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSFont", "NSMenu", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView", "NSWindow", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", features = ["block2", "NSApplication", "NSAttributedString", "NSButton", "NSCell", "NSColor", "NSControl", "NSEvent", "NSFont", "NSMenu", "NSParagraphStyle", "NSResponder", "NSRunningApplication", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStringDrawing", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = "0.3"
 
 # Size-optimized release profile (Tauri's recommended defaults): the shipped binary
