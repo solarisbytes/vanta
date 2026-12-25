@@ -1,6 +1,6 @@
 # Vanta Audit Invariants & Historical Regression Catalog
 
-Load this reference alongside `AGENTS.md`, `.agents/rules/rust-tauri.md`, `.agents/rules/frontend-ui.md`, and `docs/feature-roadmap-design.md` when auditing Vanta changes.
+Load this reference alongside `AGENTS.md`, `.agents/rules/rust-tauri.md`, `.agents/rules/frontend-ui.md`, and the ADRs under `docs/adr/` when auditing Vanta changes.
 
 Do not treat this file as a substitute for deriving failure modes from the target change itself; use it to verify Vanta-specific contracts and avoid repeating known regression classes.
 

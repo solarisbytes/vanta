@@ -20,7 +20,7 @@
 - v1 拉取统一直连 + `PublicOnlyResolver`（不走核心代理）；sha256 是内容完整性校验，可选 pin 固定上游内容，不提供发布者签名认证。
 - TUN 根服务只加载根拥有的、按 sha256 校验同步到 `ROOT_DATA_DIR/sources/...` 的快照副本；云端备份只含用户配置，本地备份归档含 last-good+previous 快照。
 
-完整设计见 [`docs/remote-rule-packs-design.md`](../remote-rule-packs-design.md)。
+设计约束以本 ADR 及其 Consequences 为准。
 
 ## Consequences
 

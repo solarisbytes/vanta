@@ -40,7 +40,7 @@ Do this yourself before dispatching anything.
 
 1. **Record the workspace baseline**: capture `git status --porcelain` and note pre-existing dirty files before any work starts. If any file in the planned scope already has uncommitted changes, stop and ask the user how to proceed; never overwrite or revert existing work.
 2. **Restate the requirement** in one paragraph and list testable acceptance criteria (each must be assertable by a test or a concrete command). Add explicit **Non-Goals** and the platform matrix that applies (macOS / Linux / Windows, TUN on/off, sidecar present/absent, plain-browser `vite dev`, offline/restart).
-3. **Load project context**: `AGENTS.md`, `.agents/rules/frontend-ui.md` and/or `.agents/rules/rust-tauri.md`, and the relevant `docs/feature-roadmap-design.md` / existing ADRs. List which architectural invariants the change touches and which existing ADRs it must respect or supersede.
+3. **Load project context**: `AGENTS.md`, `.agents/rules/frontend-ui.md` and/or `.agents/rules/rust-tauri.md`, and the relevant existing ADRs under `docs/adr/`. List which architectural invariants the change touches and which existing ADRs it must respect or supersede.
 4. **Gate**: if requirements are ambiguous, conflicting, or force a non-obvious architecture/data-contract tradeoff, stop and ask the user. If a cross-cutting decision is non-obvious, add an ADR task per `docs/adr/README.md` (and link it from `AGENTS.md` if it changes an invariant).
 5. **Split into ordered tasks.** Each task must be self-contained so it can be executed either inline or by a subagent with no conversation history. Write the list (in your response/plan) with this shape:
 

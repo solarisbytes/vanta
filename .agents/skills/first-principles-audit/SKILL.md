@@ -25,9 +25,9 @@ Record before reading details:
 
 1. **Audit target**: Commit/PR/branch (`git show --stat <ref>`), changed files, and cross-layer call chains (Rust / TS / Tauri config / locales / CI).
 2. **Requirement sources** (in strict priority order — never reverse-engineer requirements from the implementation):
-   1. Design or roadmap acceptance criteria (e.g. `docs/feature-roadmap-design.md`)
-   2. Issue/PR description or user prompt
-   3. Architectural invariants (`AGENTS.md`, `.agents/rules/*`) and public contracts
+   1. Issue/PR description, user prompt, or task acceptance criteria
+   2. Architectural invariants (`AGENTS.md`, `.agents/rules/*`, `docs/adr/*`) and public contracts
+   3. Design or roadmap documents when the workspace provides them
       If implementation conflicts with a higher-priority source, record it as a finding.
 3. **Runtime matrix**: macOS / Linux / Windows, real WebView CSP, with vs without sidecar binary, privileged daemon vs unprivileged user, plain-browser `vite dev`, offline/restart/background states.
 4. **Slicing rule**: For large scopes (e.g. ≥3 subsystems or a full roadmap phase), decompose by subsystem or trust boundary — optionally fanning out read-only subagents per slice — then run a final cross-slice pass on shared contracts.
