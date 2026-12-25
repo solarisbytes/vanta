@@ -101,8 +101,12 @@ gh variable delete MACOS_RUNNER
   `.tauri/` 私钥或证书放进仓库。
 - 若 macOS 签名失败，先检查 runner 用户是否能访问登录 keychain，以及 Xcode 命令行
   工具是否完整；必要时在 runner 机器上手动解锁 keychain 后重试。
-- 本地 runner 的工作目录（默认 `_work`）会保留 Cargo target 和构建产物，后续发布
-  会显著快于 GitHub-hosted runner；不要在发布期间清理该目录。
+- 本地 runner 的工作目录（默认 `_work`）会保留 Cargo target、`node_modules` 和
+  `.cache/mihomo`：workflow 在 self-hosted 上跳过 `Swatinem/rust-cache` 与
+  `actions/cache`，并关闭 `actions/checkout` 的 `clean`，避免每次任务前删除本地
+  增量缓存。后续构建会显著快于 GitHub-hosted runner；不要在发布期间清理 `_work`。
+- 需要强制干净构建时，可手动删除 `~/actions-runner/_work/vanta/vanta/src-tauri/target`
+  或整个 `_work` 目录后重跑任务。
 - 如果本地 runner 离线，workflow 会一直排队等待该标签直到超时。长时间不用时删除
   `MACOS_RUNNER` 变量即可回退 hosted。
 

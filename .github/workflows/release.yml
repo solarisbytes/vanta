@@ -43,6 +43,7 @@ jobs:
           ref: ${{ github.event.inputs.tag || github.ref }}
           # Release notes are generated from the full commit range since the previous tag.
           fetch-depth: 0
+          clean: ${{ runner.environment == 'github-hosted' }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v6.1.1
@@ -63,6 +64,7 @@ jobs:
         run: rustup target add ${{ matrix.target }}
 
       - name: Cache Rust builds
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: src-tauri -> target
