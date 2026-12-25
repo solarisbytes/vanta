@@ -1,0 +1,31 @@
+name: Cleanup self-hosted logs
+
+on:
+  workflow_run:
+    workflows: ["CI", "Release"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  delete-logs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete run logs if self-hosted runner was used
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          used_self_hosted="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
+            --jq '[.jobs[] | select((.labels // []) | index("vanta-macos"))] | length')"
+          if [ "$used_self_hosted" -eq 0 ]; then
+            echo "Run ${RUN_ID} did not use the self-hosted macOS runner; keeping logs."
+            exit 0
+          fi
+          echo "Run ${RUN_ID} used self-hosted macOS runner; deleting its public logs."
+          gh api -X DELETE "repos/${REPO}/actions/runs/${RUN_ID}/logs" || \
+            echo "::warning::Log deletion returned non-zero (logs may already be absent)."

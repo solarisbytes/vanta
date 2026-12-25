@@ -21,6 +21,24 @@ GitHub-hosted macOS runner 容易排队或超时。可以把一台本地 Apple S
 本地 runner 会收到 Release 的签名 secrets（`TAURI_SIGNING_PRIVATE_KEY`、
 Apple 签名证书等）。机器本身必须可信、磁盘加密、不要让其他人登录 runner 用户。
 
+### 公开日志隐私
+
+本仓库是 public repo，Actions 日志任何人可见。self-hosted job 的 `Set up job`
+阶段（在任何 workflow step 之前）由 runner 固定打印 `Machine name: '<hostname>'`；
+`checkout`、工具链等步骤也会输出 `$HOME`（`/Users/<用户名>`）路径。
+
+- `ci.yml` 和 `release.yml` 已在 `Checkout` 前加 `Mask runner identity` 步骤，通过
+  `::add-mask::` 遮蔽 `$HOME`、`id -un`、`hostname` 和 `hostname -s`。
+- `cleanup-self-hosted-logs.yml` 会在 `CI` / `Release` 结束后自动检测是否用过
+  `vanta-macos` runner；用过则删除该 run 的全部公开日志，清理 `Set up job` 里
+  无法被 step 遮蔽的 `Machine name` 以及运行期间的其他痕迹。
+- **`Set up job` 里的 `Machine name` 无法被 step 内 mask 覆盖**。若不能接受主机名公开：
+  - 改中性的主机名：`sudo scutil --set LocalHostName vanta-mac` 和
+    `sudo scutil --set HostName vanta-mac`；或
+  - 只让 Release 走 self-hosted（CI 回到 `macos-latest`），并在发布后用
+    `gh api -X DELETE repos/solarisbytes/vanta/actions/runs/<run_id>/logs` 删除日志；或
+  - `gh variable delete MACOS_RUNNER` 完全停用 self-hosted。
+
 ## 1. 本地机器准备
 
 - macOS（建议 Apple Silicon，macOS 14+；一台机器可以同时交叉编译 arm64 和 x64）
