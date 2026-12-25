@@ -30,7 +30,12 @@ import {
   runEgressDiagnostics,
 } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
-import type { DiagnosticEgressIpStage, LanAddress, NetworkSensorStatus } from "@/types/vanta";
+import type {
+  CliProxyState,
+  DiagnosticEgressIpStage,
+  LanAddress,
+  NetworkSensorStatus,
+} from "@/types/vanta";
 
 type CopyKey = "snippet" | "http" | "socks5";
 
@@ -49,6 +54,16 @@ const CLI_STATE_LABEL_KEYS = {
   external: "toolkit.cli.state.external",
   unsupported: "toolkit.cli.state.unsupported",
 } as const;
+
+function cliToolLabelKey(toolId: string) {
+  return CLI_TOOL_LABEL_KEYS[toolId as CliToolId];
+}
+
+function cliStateVariant(state: CliProxyState): "success" | "warning" | "neutral" {
+  if (state === "synced") return "success";
+  if (state === "external") return "warning";
+  return "neutral";
+}
 
 interface ProxyToolkitDrawerProps {
   open: boolean;
@@ -146,41 +161,44 @@ export function ProxyToolkitDrawer({ open, onClose }: ProxyToolkitDrawerProps) {
     void refreshSensor();
   }, [open, refreshSensor]);
 
-  const handleApplyTool = async (toolId: string) => {
-    const labelKey = CLI_TOOL_LABEL_KEYS[toolId as CliToolId];
+  const runToolMutation = async (
+    toolId: string,
+    mutate: () => Promise<NetworkSensorStatus | null>,
+    successKey: "toolkit.cli.applySuccess" | "toolkit.cli.clearSuccess",
+    failedKey: "toolkit.cli.applyFailed" | "toolkit.cli.clearFailed"
+  ) => {
+    const labelKey = cliToolLabelKey(toolId);
     const label = labelKey ? t(labelKey) : toolId;
     sensorSeqRef.current += 1;
     setSensorLoading(false);
     setToolBusy(toolId);
     try {
-      const next = await applyCliProxy(toolId, selectedHost);
+      const next = await mutate();
       if (!next) return;
       setSensor(next);
-      pushToast({ title: t("toolkit.cli.applySuccess", { tool: label }), variant: "success" });
+      pushToast({ title: t(successKey, { tool: label }), variant: "success" });
     } catch (err) {
-      showErrorToast(pushToast, t("toolkit.cli.applyFailed"), err);
+      showErrorToast(pushToast, t(failedKey), err);
     } finally {
       setToolBusy(null);
     }
   };
 
-  const handleClearTool = async (toolId: string) => {
-    const labelKey = CLI_TOOL_LABEL_KEYS[toolId as CliToolId];
-    const label = labelKey ? t(labelKey) : toolId;
-    sensorSeqRef.current += 1;
-    setSensorLoading(false);
-    setToolBusy(toolId);
-    try {
-      const next = await clearCliProxy(toolId);
-      if (!next) return;
-      setSensor(next);
-      pushToast({ title: t("toolkit.cli.clearSuccess", { tool: label }), variant: "success" });
-    } catch (err) {
-      showErrorToast(pushToast, t("toolkit.cli.clearFailed"), err);
-    } finally {
-      setToolBusy(null);
-    }
-  };
+  const handleApplyTool = (toolId: string) =>
+    runToolMutation(
+      toolId,
+      () => applyCliProxy(toolId, selectedHost),
+      "toolkit.cli.applySuccess",
+      "toolkit.cli.applyFailed"
+    );
+
+  const handleClearTool = (toolId: string) =>
+    runToolMutation(
+      toolId,
+      () => clearCliProxy(toolId),
+      "toolkit.cli.clearSuccess",
+      "toolkit.cli.clearFailed"
+    );
 
   const handleEgressLookup = async () => {
     const seq = ++egressSeqRef.current;
@@ -256,24 +274,70 @@ export function ProxyToolkitDrawer({ open, onClose }: ProxyToolkitDrawerProps) {
         ]
       : [];
 
-  const egressText = egress
-    ? egress.error
-      ? egress.error
-      : [
-          egress.ip ?? "—",
-          egress.asn !== null
-            ? `AS${egress.asn}${egress.asnOrg ? ` ${egress.asnOrg}` : ""}`
-            : !egress.asnDbAvailable
-              ? t("targetDiagnostics.egress.asnMissing")
-              : null,
-        ]
-          .filter((part): part is string => Boolean(part))
-          .join(" · ")
-    : null;
+  let egressText: string | null = null;
+  if (egress) {
+    if (egress.error) {
+      egressText = egress.error;
+    } else {
+      const parts = [egress.ip ?? "—"];
+      if (egress.asn !== null) {
+        parts.push(`AS${egress.asn}${egress.asnOrg ? ` ${egress.asnOrg}` : ""}`);
+      } else if (!egress.asnDbAvailable) {
+        parts.push(t("targetDiagnostics.egress.asnMissing"));
+      }
+      egressText = parts.join(" · ");
+    }
+  }
 
   const tunActive = Boolean(
     sensor?.tun.coreRunning && sensor.tun.runtimeEnabled && sensor.tun.interfaceFound
   );
+
+  let systemProxyText = "";
+  let systemProxyBadge: string | null = null;
+  let tunText = "";
+  let tunBadgeVariant: "neutral" | "success" | "warning" = "neutral";
+  let tunBadgeText = "";
+  if (sensor) {
+    const systemProxy = sensor.systemProxy;
+    if (!systemProxy.available) {
+      systemProxyText = t("toolkit.sensor.systemProxy.unavailable");
+    } else if (!systemProxy.enabled) {
+      systemProxyText = t("toolkit.sensor.systemProxy.off");
+    } else {
+      systemProxyText = `${systemProxy.host}:${systemProxy.port}`;
+      systemProxyBadge = systemProxy.matchesVanta
+        ? t("toolkit.sensor.systemProxy.vanta")
+        : t("toolkit.sensor.systemProxy.other");
+    }
+
+    const tun = sensor.tun;
+    if (!tun.configured && !tun.runtimeEnabled) {
+      tunText = t("toolkit.sensor.tun.off");
+    } else if (!tun.coreRunning) {
+      tunText = t("toolkit.sensor.tun.notRunning");
+    } else if (tun.interfaceName) {
+      tunText = tun.interfaceAddress
+        ? `${tun.interfaceName} · ${tun.interfaceAddress}`
+        : tun.interfaceName;
+    } else {
+      tunText = t("toolkit.sensor.tun.configuredNoIface");
+    }
+
+    if (!tun.supported) {
+      tunBadgeVariant = "neutral";
+      tunBadgeText = t("toolkit.sensor.tun.unsupported");
+    } else if (tunActive) {
+      tunBadgeVariant = "success";
+      tunBadgeText = t("toolkit.sensor.tun.active");
+    } else if (tun.configured) {
+      tunBadgeVariant = "warning";
+      tunBadgeText = t("toolkit.sensor.tun.degraded");
+    } else {
+      tunBadgeVariant = "neutral";
+      tunBadgeText = t("toolkit.sensor.tun.offBadge");
+    }
+  }
 
   return (
     <RightDrawer
@@ -385,18 +449,10 @@ export function ProxyToolkitDrawer({ open, onClose }: ProxyToolkitDrawerProps) {
                     {t("toolkit.sensor.systemProxy.label")}
                   </span>
                   <div className="flex min-w-0 items-center gap-2">
-                    <Num className="truncate text-fg">
-                      {!sensor.systemProxy.available
-                        ? t("toolkit.sensor.systemProxy.unavailable")
-                        : sensor.systemProxy.enabled
-                          ? `${sensor.systemProxy.host}:${sensor.systemProxy.port}`
-                          : t("toolkit.sensor.systemProxy.off")}
-                    </Num>
-                    {sensor.systemProxy.available && sensor.systemProxy.enabled && (
+                    <Num className="truncate text-fg">{systemProxyText}</Num>
+                    {systemProxyBadge && (
                       <Badge variant={sensor.systemProxy.matchesVanta ? "success" : "warning"}>
-                        {sensor.systemProxy.matchesVanta
-                          ? t("toolkit.sensor.systemProxy.vanta")
-                          : t("toolkit.sensor.systemProxy.other")}
+                        {systemProxyBadge}
                       </Badge>
                     )}
                   </div>
@@ -405,38 +461,8 @@ export function ProxyToolkitDrawer({ open, onClose }: ProxyToolkitDrawerProps) {
                 <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs">
                   <span className="shrink-0 text-fg-muted">{t("toolkit.sensor.tun.label")}</span>
                   <div className="flex min-w-0 items-center gap-2">
-                    <Num className="truncate text-fg">
-                      {!sensor.tun.configured && !sensor.tun.runtimeEnabled
-                        ? t("toolkit.sensor.tun.off")
-                        : !sensor.tun.coreRunning
-                          ? t("toolkit.sensor.tun.notRunning")
-                          : sensor.tun.interfaceName
-                            ? `${sensor.tun.interfaceName}${
-                                sensor.tun.interfaceAddress
-                                  ? ` · ${sensor.tun.interfaceAddress}`
-                                  : ""
-                              }`
-                            : t("toolkit.sensor.tun.configuredNoIface")}
-                    </Num>
-                    <Badge
-                      variant={
-                        !sensor.tun.supported
-                          ? "neutral"
-                          : tunActive
-                            ? "success"
-                            : sensor.tun.configured
-                              ? "warning"
-                              : "neutral"
-                      }
-                    >
-                      {!sensor.tun.supported
-                        ? t("toolkit.sensor.tun.unsupported")
-                        : tunActive
-                          ? t("toolkit.sensor.tun.active")
-                          : sensor.tun.configured
-                            ? t("toolkit.sensor.tun.degraded")
-                            : t("toolkit.sensor.tun.offBadge")}
-                    </Badge>
+                    <Num className="truncate text-fg">{tunText}</Num>
+                    <Badge variant={tunBadgeVariant}>{tunBadgeText}</Badge>
                   </div>
                 </div>
 
@@ -508,14 +534,9 @@ export function ProxyToolkitDrawer({ open, onClose }: ProxyToolkitDrawerProps) {
           )}
           <div className="overflow-hidden rounded-lg border border-line bg-subtle/20 divide-y divide-line">
             {(sensor?.tools ?? []).map((tool) => {
-              const labelKey = CLI_TOOL_LABEL_KEYS[tool.id as CliToolId];
+              const labelKey = cliToolLabelKey(tool.id);
               if (!labelKey) return null;
-              const stateVariant =
-                tool.state === "synced"
-                  ? "success"
-                  : tool.state === "external"
-                    ? "warning"
-                    : "neutral";
+              const stateVariant = cliStateVariant(tool.state);
               return (
                 <div key={tool.id} className="space-y-1.5 px-3 py-2.5">
                   <div className="flex items-center justify-between gap-2">
