@@ -27,11 +27,11 @@ jobs:
           - name: macOS Apple Silicon
             os: macos-latest
             target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin
+            args: --target aarch64-apple-darwin --bundles app
           - name: macOS Intel
             os: macos-latest
             target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin
+            args: --target x86_64-apple-darwin --bundles app
           - name: Linux x64
             os: ubuntu-22.04
           - name: Windows x64
@@ -229,6 +229,33 @@ jobs:
           uploadUpdaterSignatures: true
           tauriScript: pnpm tauri
           args: ${{ matrix.args || '' }}
+
+      - name: Upload macOS DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          target="${{ matrix.target }}"
+          case "$target" in
+            aarch64-apple-darwin) arch="aarch64" ;;
+            x86_64-apple-darwin) arch="x64" ;;
+            *) echo "::error::Unsupported macOS target: ${target}"; exit 1 ;;
+          esac
+          app="src-tauri/target/${target}/release/bundle/macos/Vanta.app"
+          out="src-tauri/target/${target}/release/bundle/dmg/Vanta_${version}_${arch}.dmg"
+          test -d "$app"
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          ditto "$app" "$stage/Vanta.app"
+          ln -s /Applications "$stage/Applications"
+          mkdir -p "$(dirname "$out")"
+          rm -f "$out"
+          hdiutil create -volname "Vanta" -srcfolder "$stage" -ov -format UDZO "$out" >/dev/null
+          gh release upload "$TAG" "$out" --clobber
 
       # tauri-action only updates the body of an already-published release, so
       # workflow re-runs against an existing draft need the notes applied explicitly.
