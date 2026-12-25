@@ -4,6 +4,7 @@ use crate::core::i18n::{self, with_language, Language};
 use crate::core::manager::CoreManager;
 use crate::core::models::{MihomoProxiesView, RuntimeStatus, MAX_PINNED_TRAY_GROUPS};
 use crate::core::profile_store;
+use crate::core::version::app_version;
 use crate::t;
 #[cfg(target_os = "macos")]
 use objc2::{DefinedClass, MainThreadOnly};
@@ -299,6 +300,7 @@ struct MacosNativeTrayMenu {
     copy_env: muda::Submenu,
     copy_env_items: [muda::MenuItem; 6],
     restart_core: muda::MenuItem,
+    version_item: muda::MenuItem,
     quit_item: muda::MenuItem,
 }
 
@@ -361,7 +363,8 @@ impl MacosNativeTrayMenu {
             {
                 item.set_text(&t!(key));
             }
-            self.restart_core.set_text(&t!("tray.restartCore"));
+            self.restart_core.set_text(&snapshot.restart_text);
+            self.version_item.set_text(&snapshot.version_text);
             self.quit_item.set_text(&t!("tray.quit"));
         });
     }
@@ -392,36 +395,52 @@ fn current_language(app: &AppHandle) -> Language {
 
 fn format_status_text(language: Language, running: bool, mode: &str) -> String {
     with_language(language, || {
-        if running {
-            format!("{} ({})", t!("tray.runningPrefix"), mode.to_uppercase())
-        } else {
-            t!("tray.stopped")
+        if !running {
+            return t!("tray.stopped");
         }
+        let mode_label = match mode {
+            "global" => t!("tray.modeShortGlobal"),
+            "direct" => t!("tray.modeShortDirect"),
+            _ => t!("tray.modeShortRule"),
+        };
+        format!("{} · {mode_label}", t!("tray.runningPrefix"))
+    })
+}
+
+fn format_restart_text(language: Language, running: bool) -> String {
+    with_language(language, || {
+        if running {
+            t!("tray.restartCore")
+        } else {
+            t!("tray.startCore")
+        }
+    })
+}
+
+fn format_version_label(language: Language) -> String {
+    with_language(language, || {
+        t!("tray.versionLabel", version = app_version())
     })
 }
 
 fn format_proxy_summary(language: Language, running: bool, summary: &TrayProxySummary) -> String {
     with_language(language, || {
-        let Some(node) = summary
+        let value = match summary
             .node_name
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty())
-        else {
-            return if running {
-                t!("tray.proxyIdle")
-            } else {
-                t!("tray.proxyNotSelected")
-            };
+        {
+            None if running => t!("tray.proxyIdle"),
+            None => t!("tray.proxyNotSelected"),
+            Some("DIRECT") => t!("tray.proxyDirect"),
+            Some(node) => match summary.delay_ms {
+                None => format!("{node} · {}", t!("tray.delayUntested")),
+                Some(0) => format!("{node} · {}", t!("tray.delayTimeout")),
+                Some(ms) => format!("{node} · {ms} ms"),
+            },
         };
-        if node == "DIRECT" {
-            return t!("tray.proxyDirect");
-        }
-        match summary.delay_ms {
-            None => format!("{node} · {}", t!("tray.delayUntested")),
-            Some(0) => format!("{node} · {}", t!("tray.delayTimeout")),
-            Some(ms) => format!("{node} · {ms} ms"),
-        }
+        format!("{}{value}", t!("tray.exitPrefix"))
     })
 }
 
@@ -517,6 +536,8 @@ struct TrayMenuSnapshot {
     status_text: String,
     summary_text: String,
     traffic_text: String,
+    restart_text: String,
+    version_text: String,
     proxy_groups: Vec<TrayGroupSnapshot>,
 }
 
@@ -540,6 +561,8 @@ impl TrayMenuSnapshot {
         let status_text = format_status_text(language, running, &mode);
         let summary_text = format_proxy_summary(language, running, summary);
         let traffic_text = format_traffic_rates(traffic.upload, traffic.download);
+        let restart_text = format_restart_text(language, running);
+        let version_text = format_version_label(language);
 
         Self {
             language,
@@ -551,6 +574,8 @@ impl TrayMenuSnapshot {
             status_text,
             summary_text,
             traffic_text,
+            restart_text,
+            version_text,
             proxy_groups: proxy_groups.to_vec(),
         }
     }
@@ -567,8 +592,9 @@ fn build_macos_native_menu(
             muda::MenuItem::with_id("proxy_summary", &snapshot.summary_text, false, None);
         let speed_item =
             muda::MenuItem::with_id("traffic_speed", &snapshot.traffic_text, false, None);
+        let sep_overview = muda::PredefinedMenuItem::separator();
         let show_item = muda::MenuItem::with_id("show", &t!("tray.openMain"), true, None);
-        let sep1 = muda::PredefinedMenuItem::separator();
+        let sep_show = muda::PredefinedMenuItem::separator();
 
         let mode_rule = muda::CheckMenuItem::with_id(
             "mode_rule",
@@ -592,7 +618,7 @@ fn build_macos_native_menu(
             None,
         );
 
-        let sep2 = muda::PredefinedMenuItem::separator();
+        let sep_mode = muda::PredefinedMenuItem::separator();
         let sysproxy_label = if snapshot.system_proxy_mismatch {
             t!("tray.systemProxyMismatch")
         } else {
@@ -612,10 +638,6 @@ fn build_macos_native_menu(
             snapshot.tun,
             None,
         );
-        let test_delay =
-            muda::MenuItem::with_id("test_delay", &t!("tray.testDelay"), snapshot.running, None);
-        let refresh_profile =
-            muda::MenuItem::with_id("refresh_profile", &t!("tray.refreshProfile"), true, None);
 
         let generation = next_tray_menu_generation();
         let mut group_submenus = Vec::with_capacity(snapshot.proxy_groups.len());
@@ -645,9 +667,13 @@ fn build_macos_native_menu(
             group_shape.push(group.nodes.len());
             group_submenus.push((submenu, node_items));
         }
-
         let sep_groups = muda::PredefinedMenuItem::separator();
-        let sep3 = muda::PredefinedMenuItem::separator();
+
+        let sep_maintenance = muda::PredefinedMenuItem::separator();
+        let test_delay =
+            muda::MenuItem::with_id("test_delay", &t!("tray.testDelay"), snapshot.running, None);
+        let refresh_profile =
+            muda::MenuItem::with_id("refresh_profile", &t!("tray.refreshProfile"), true, None);
         let copy_env_items: [muda::MenuItem; 6] = [
             muda::MenuItem::with_id("copy_proxy_env_sh", &t!("tray.copyProxyEnvSh"), true, None),
             muda::MenuItem::with_id(
@@ -692,25 +718,28 @@ fn build_macos_native_menu(
             &copy_env_refs,
         )?;
         let restart_core =
-            muda::MenuItem::with_id("restart_core", &t!("tray.restartCore"), true, None);
+            muda::MenuItem::with_id("restart_core", &snapshot.restart_text, true, None);
 
-        let sep4 = muda::PredefinedMenuItem::separator();
-        let quit_item = muda::MenuItem::with_id("quit", &t!("tray.quit"), true, None);
+        let sep_version = muda::PredefinedMenuItem::separator();
+        let version_item =
+            muda::MenuItem::with_id("version_label", &snapshot.version_text, false, None);
+        let sep_quit = muda::PredefinedMenuItem::separator();
+        let quit_accelerator: Option<muda::accelerator::Accelerator> = "Cmd+Q".parse().ok();
+        let quit_item = muda::MenuItem::with_id("quit", &t!("tray.quit"), true, quit_accelerator);
 
         let mut items: Vec<&dyn muda::IsMenuItem> = vec![
             &status_item,
             &summary_item,
             &speed_item,
+            &sep_overview,
             &show_item,
-            &sep1,
+            &sep_show,
             &mode_rule,
             &mode_global,
             &mode_direct,
-            &sep2,
+            &sep_mode,
             &toggle_system_proxy,
             &toggle_tun,
-            &test_delay,
-            &refresh_profile,
         ];
         if !group_submenus.is_empty() {
             items.push(&sep_groups);
@@ -719,10 +748,14 @@ fn build_macos_native_menu(
             }
         }
         items.extend([
-            &sep3 as &dyn muda::IsMenuItem,
+            &sep_maintenance as &dyn muda::IsMenuItem,
+            &test_delay,
+            &refresh_profile,
             &copy_env,
             &restart_core,
-            &sep4,
+            &sep_version,
+            &version_item,
+            &sep_quit,
             &quit_item,
         ]);
 
@@ -746,6 +779,7 @@ fn build_macos_native_menu(
             copy_env,
             copy_env_items,
             restart_core,
+            version_item,
             quit_item,
         })
     })
@@ -1245,8 +1279,9 @@ fn build_tray_menu(
             false,
             None::<&str>,
         )?;
+        let sep_overview = PredefinedMenuItem::separator(app)?;
         let show_item = MenuItem::with_id(app, "show", &t!("tray.openMain"), true, None::<&str>)?;
-        let sep1 = PredefinedMenuItem::separator(app)?;
+        let sep_show = PredefinedMenuItem::separator(app)?;
 
         let mode_rule = CheckMenuItem::with_id(
             app,
@@ -1273,7 +1308,7 @@ fn build_tray_menu(
             None::<&str>,
         )?;
 
-        let sep2 = PredefinedMenuItem::separator(app)?;
+        let sep_mode = PredefinedMenuItem::separator(app)?;
         let sysproxy_label = if snapshot.system_proxy_mismatch {
             t!("tray.systemProxyMismatch")
         } else {
@@ -1293,20 +1328,6 @@ fn build_tray_menu(
             &t!("common.tunInterface"),
             true,
             snapshot.tun,
-            None::<&str>,
-        )?;
-        let test_delay = MenuItem::with_id(
-            app,
-            "test_delay",
-            &t!("tray.testDelay"),
-            snapshot.running,
-            None::<&str>,
-        )?;
-        let refresh_profile = MenuItem::with_id(
-            app,
-            "refresh_profile",
-            &t!("tray.refreshProfile"),
-            true,
             None::<&str>,
         )?;
 
@@ -1337,9 +1358,23 @@ fn build_tray_menu(
             )?;
             group_submenus.push(submenu);
         }
-
         let sep_groups = PredefinedMenuItem::separator(app)?;
-        let sep3 = PredefinedMenuItem::separator(app)?;
+
+        let sep_maintenance = PredefinedMenuItem::separator(app)?;
+        let test_delay = MenuItem::with_id(
+            app,
+            "test_delay",
+            &t!("tray.testDelay"),
+            snapshot.running,
+            None::<&str>,
+        )?;
+        let refresh_profile = MenuItem::with_id(
+            app,
+            "refresh_profile",
+            &t!("tray.refreshProfile"),
+            true,
+            None::<&str>,
+        )?;
         let copy_env_sh = MenuItem::with_id(
             app,
             "copy_proxy_env_sh",
@@ -1400,28 +1435,35 @@ fn build_tray_menu(
         let restart_core = MenuItem::with_id(
             app,
             "restart_core",
-            &t!("tray.restartCore"),
+            &snapshot.restart_text,
             true,
             None::<&str>,
         )?;
 
-        let sep4 = PredefinedMenuItem::separator(app)?;
+        let sep_version = PredefinedMenuItem::separator(app)?;
+        let version_item = MenuItem::with_id(
+            app,
+            "version_label",
+            &snapshot.version_text,
+            false,
+            None::<&str>,
+        )?;
+        let sep_quit = PredefinedMenuItem::separator(app)?;
         let quit_item = MenuItem::with_id(app, "quit", &t!("tray.quit"), true, None::<&str>)?;
 
         let mut items: Vec<&dyn tauri::menu::IsMenuItem<Wry>> = vec![
             &status_item,
             &summary_item,
             &traffic_item,
+            &sep_overview,
             &show_item,
-            &sep1,
+            &sep_show,
             &mode_rule,
             &mode_global,
             &mode_direct,
-            &sep2,
+            &sep_mode,
             &toggle_system_proxy,
             &toggle_tun,
-            &test_delay,
-            &refresh_profile,
         ];
         if !group_submenus.is_empty() {
             items.push(&sep_groups);
@@ -1430,10 +1472,14 @@ fn build_tray_menu(
             }
         }
         items.extend([
-            &sep3 as &dyn tauri::menu::IsMenuItem<Wry>,
+            &sep_maintenance as &dyn tauri::menu::IsMenuItem<Wry>,
+            &test_delay,
+            &refresh_profile,
             &copy_env,
             &restart_core,
-            &sep4,
+            &sep_version,
+            &version_item,
+            &sep_quit,
             &quit_item,
         ]);
 
@@ -2882,9 +2928,9 @@ fn show_main_window_inner(app: &AppHandle, allow_workspace_open: bool) {
 #[cfg(test)]
 mod tests {
     use super::{
-        format_proxy_summary, format_speed, format_speed_fixed, format_status_text,
-        format_traffic_rates, format_tray_title, take_speed_text_change, Language,
-        TrayMenuSnapshot, TrayProxySummary, TrayTrafficData,
+        format_proxy_summary, format_restart_text, format_speed, format_speed_fixed,
+        format_status_text, format_traffic_rates, format_tray_title, format_version_label,
+        take_speed_text_change, Language, TrayMenuSnapshot, TrayProxySummary, TrayTrafficData,
     };
     use crate::core::models::RuntimeStatus;
 
@@ -2903,8 +2949,13 @@ mod tests {
         assert!(!default_snapshot.system_proxy_mismatch);
         assert!(!default_snapshot.tun);
         assert_eq!(default_snapshot.status_text, "Vanta · 内核已停止");
-        assert_eq!(default_snapshot.summary_text, "未选择节点");
+        assert_eq!(default_snapshot.summary_text, "出口：未选择节点");
         assert_eq!(default_snapshot.traffic_text, "↓ 0 B/s · ↑ 0 B/s");
+        assert_eq!(default_snapshot.restart_text, "启动 Mihomo 内核");
+        assert_eq!(
+            default_snapshot.version_text,
+            format!("Vanta {}", crate::core::version::app_version())
+        );
 
         let status = RuntimeStatus {
             core_running: true,
@@ -2946,9 +2997,14 @@ mod tests {
         assert!(active_snapshot.system_proxy);
         assert!(!active_snapshot.system_proxy_mismatch);
         assert!(active_snapshot.tun);
-        assert_eq!(active_snapshot.status_text, "Vanta · Running (GLOBAL)");
-        assert_eq!(active_snapshot.summary_text, "Tokyo 01 · 38 ms");
+        assert_eq!(active_snapshot.status_text, "Vanta · Running · Global");
+        assert_eq!(active_snapshot.summary_text, "Exit: Tokyo 01 · 38 ms");
         assert_eq!(active_snapshot.traffic_text, "↓ 4.0 KB/s · ↑ 2.0 KB/s");
+        assert_eq!(active_snapshot.restart_text, "Restart Mihomo Core");
+        assert_eq!(
+            active_snapshot.version_text,
+            format!("Vanta {}", crate::core::version::app_version())
+        );
 
         let mut mismatch_status = status.clone();
         mismatch_status.system_proxy = false;
@@ -3179,11 +3235,19 @@ mod tests {
     fn status_text_is_localized() {
         assert_eq!(
             format_status_text(Language::ZhCn, true, "rule"),
-            "Vanta · 运行中 (RULE)"
+            "Vanta · 运行中 · 规则"
+        );
+        assert_eq!(
+            format_status_text(Language::ZhCn, true, "global"),
+            "Vanta · 运行中 · 全局"
+        );
+        assert_eq!(
+            format_status_text(Language::ZhCn, true, "direct"),
+            "Vanta · 运行中 · 直连"
         );
         assert_eq!(
             format_status_text(Language::EnUs, true, "rule"),
-            "Vanta · Running (RULE)"
+            "Vanta · Running · Rule"
         );
         assert_eq!(
             format_status_text(Language::EnUs, false, "rule"),
@@ -3196,41 +3260,72 @@ mod tests {
     }
 
     #[test]
+    fn restart_and_version_labels_reflect_running_state_and_build_version() {
+        assert_eq!(
+            format_restart_text(Language::ZhCn, true),
+            "重启 Mihomo 内核"
+        );
+        assert_eq!(
+            format_restart_text(Language::ZhCn, false),
+            "启动 Mihomo 内核"
+        );
+        assert_eq!(
+            format_restart_text(Language::EnUs, true),
+            "Restart Mihomo Core"
+        );
+        assert_eq!(
+            format_restart_text(Language::EnUs, false),
+            "Start Mihomo Core"
+        );
+        assert_eq!(
+            format_version_label(Language::ZhCn),
+            format!("Vanta {}", crate::core::version::app_version())
+        );
+        assert_eq!(
+            format_version_label(Language::EnUs),
+            format_version_label(Language::ZhCn)
+        );
+    }
+
+    #[test]
     fn proxy_summary_shows_selected_node_and_latency_state() {
         let mut summary = TrayProxySummary::default();
         assert_eq!(
             format_proxy_summary(Language::ZhCn, false, &summary),
-            "未选择节点"
+            "出口：未选择节点"
         );
         assert_eq!(
             format_proxy_summary(Language::ZhCn, true, &summary),
-            "暂无活跃流量"
+            "出口：暂无活跃流量"
         );
         assert_eq!(
             format_proxy_summary(Language::EnUs, true, &summary),
-            "No active traffic"
+            "Exit: No active traffic"
         );
         summary.node_name = Some("香港 01".to_string());
         assert_eq!(
             format_proxy_summary(Language::ZhCn, true, &summary),
-            "香港 01 · 未测速"
+            "出口：香港 01 · 未测速"
         );
         summary.delay_ms = Some(0);
         assert_eq!(
             format_proxy_summary(Language::EnUs, true, &summary),
-            "香港 01 · Timed out"
+            "Exit: 香港 01 · Timed out"
         );
         summary.delay_ms = Some(42);
         assert_eq!(
             format_proxy_summary(Language::ZhCn, true, &summary),
-            "香港 01 · 42 ms"
+            "出口：香港 01 · 42 ms"
         );
         summary.node_name = Some("DIRECT".to_string());
         summary.delay_ms = None;
-        assert_eq!(format_proxy_summary(Language::ZhCn, true, &summary), "直连");
+        assert_eq!(
+            format_proxy_summary(Language::ZhCn, true, &summary),
+            "出口：直连"
+        );
         assert_eq!(
             format_proxy_summary(Language::EnUs, true, &summary),
-            "Direct"
+            "Exit: Direct"
         );
     }
 
