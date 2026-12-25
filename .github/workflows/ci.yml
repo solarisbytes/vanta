@@ -18,6 +18,15 @@ jobs:
         os: [ubuntu-22.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os == 'macos-latest' && github.event_name != 'pull_request' && vars.MACOS_RUNNER || matrix.os }}
     steps:
+      - name: Mask runner identity
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          echo "::add-mask::$HOME"
+          echo "::add-mask::$(id -un)"
+          echo "::add-mask::$(hostname)"
+          echo "::add-mask::$(hostname -s)"
+
       - name: Checkout
         uses: actions/checkout@v7.0.1
         with:
