@@ -18,6 +18,7 @@ runs:
     # invalidates the cache automatically. Only verified archives are stored
     # (see scripts/fetch-mihomo.sh), and they are re-verified on every run.
     - name: Cache Mihomo archive
+      if: runner.environment == 'github-hosted'
       uses: actions/cache@v6.1.0
       with:
         path: .cache/mihomo
