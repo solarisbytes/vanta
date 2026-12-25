@@ -1,0 +1,117 @@
+# 使用本地 macOS 机器作为 GitHub Actions self-hosted runner
+
+GitHub-hosted macOS runner 容易排队或超时。可以把一台本地 Apple Silicon Mac
+注册为仓库级 self-hosted runner，并让 CI 的 `push main` / `workflow_dispatch`
+以及 Release 的 macOS 任务路由到它；Linux / Windows 仍使用 GitHub-hosted runner。
+
+## 安全边界
+
+本仓库是 public repo。**绝不能让 self-hosted runner 执行 `pull_request` 工作流**：
+来自 fork 的 PR 可以修改构建脚本并在你的机器上执行任意代码。
+
+当前工作流已做保护：
+
+- `ci.yml`：只有 `push` 到 `main` 和 `workflow_dispatch` 的 macOS 任务会读取
+  `vars.MACOS_RUNNER`；`pull_request` 始终使用 `macos-latest`。
+- `release.yml`：只在 tag push 和 `workflow_dispatch` 触发，macOS 任务会使用
+  `vars.MACOS_RUNNER`。
+- 未设置 `MACOS_RUNNER` 变量时，所有任务行为与原来完全一致（仍用
+  `macos-latest`），可随时删除变量回退。
+
+本地 runner 会收到 Release 的签名 secrets（`TAURI_SIGNING_PRIVATE_KEY`、
+Apple 签名证书等）。机器本身必须可信、磁盘加密、不要让其他人登录 runner 用户。
+
+## 1. 本地机器准备
+
+- macOS（建议 Apple Silicon，macOS 14+；一台机器可以同时交叉编译 arm64 和 x64）
+- 已安装 Xcode Command Line Tools：`xcode-select --install`
+- 若提示 license 未同意：`sudo xcodebuild -license accept`
+- 至少 30 GB 可用磁盘（Rust target、Node modules、Tauri bundle、缓存）
+- 机器在发布期间不能睡眠：系统设置 → 电池/显示器 → 防止自动睡眠；或临时执行
+  `caffeinate -dimsu`
+- 不需要手动安装 Rust / Node / pnpm：工作流里的 setup action 会安装它们
+
+## 2. 注册 self-hosted runner
+
+在 GitHub 仓库页面：**Settings → Actions → Runners → New self-hosted runner**，
+选择 macOS / ARM64（或 X64），复制页面给出的下载和配置命令。关键步骤：
+
+```bash
+mkdir -p ~/actions-runner && cd ~/actions-runner
+# 下载地址以 GitHub 页面显示的版本为准
+curl -o actions-runner-osx-arm64.tar.gz -L \
+  https://github.com/actions/runner/releases/download/vX.Y.Z/actions-runner-osx-arm64-X.Y.Z.tar.gz
+tar xzf actions-runner-osx-arm64.tar.gz
+
+# token 使用页面上的 registration token（不要提交到仓库）
+./config.sh \
+  --url https://github.com/solarisbytes/vanta \
+  --token <REGISTRATION_TOKEN> \
+  --name vanta-macos \
+  --labels vanta-macos \
+  --work _work
+```
+
+`--labels vanta-macos` 会额外添加自定义标签；runner 默认还会带有
+`self-hosted`、`macOS`、`ARM64`（或 `X64`）。工作流只按 `vanta-macos` 这一个
+自定义标签路由，避免误匹配。
+
+先用前台方式验证一次：
+
+```bash
+./run.sh
+```
+
+看到 `Listening for Jobs` 后到 GitHub Actions 页面确认 runner 为 Idle；确认无误后
+改为后台服务（关闭终端仍可运行）：
+
+```bash
+./svc.sh install
+./svc.sh start
+./svc.sh status
+```
+
+## 3. 让工作流路由到本地 runner
+
+在仓库根目录设置 Actions repository variable：
+
+```bash
+gh variable set MACOS_RUNNER --body vanta-macos
+gh variable list | grep MACOS_RUNNER
+```
+
+之后：
+
+- `CI` 中 `push main` / `workflow_dispatch` 的 macOS job 在本地机器运行；
+  PR 仍在 GitHub-hosted `macos-latest` 运行。
+- `Release` 的两个 macOS job（Apple Silicon / Intel）都会在本地 runner 上执行。
+  只有一个 runner 实例时它们会按顺序执行；如果希望并行，可以在另一台 Mac 上再注册
+  一个同标签 runner。
+- Linux / Windows job 不受影响。
+
+回退到 GitHub-hosted macOS：
+
+```bash
+gh variable delete MACOS_RUNNER
+```
+
+## 4. 签名与发布注意事项
+
+- Release workflow 通过 GitHub secrets 注入签名变量，self-hosted runner 不需要把
+  `.tauri/` 私钥或证书放进仓库。
+- 若 macOS 签名失败，先检查 runner 用户是否能访问登录 keychain，以及 Xcode 命令行
+  工具是否完整；必要时在 runner 机器上手动解锁 keychain 后重试。
+- 本地 runner 的工作目录（默认 `_work`）会保留 Cargo target 和构建产物，后续发布
+  会显著快于 GitHub-hosted runner；不要在发布期间清理该目录。
+- 如果本地 runner 离线，workflow 会一直排队等待该标签直到超时。长时间不用时删除
+  `MACOS_RUNNER` 变量即可回退 hosted。
+
+## 5. 常见排查
+
+| 现象                   | 检查                                                                                        |
+| ---------------------- | ------------------------------------------------------------------------------------------- |
+| job 一直 queued        | `./svc.sh status` / GitHub Settings → Actions → Runners 是否 Idle；确认标签是 `vanta-macos` |
+| 构建中机器休眠导致超时 | 关闭自动睡眠，发布期间使用 `caffeinate -dimsu`                                              |
+| 找不到 `clang` / SDK   | `xcode-select -p`，重新执行 `xcode-select --install`                                        |
+| 缓存目录过大           | 清理 `~/actions-runner/_work` 之外的旧 target；保留 `_work` 内缓存可加速后续构建            |
+| 签名 keychain 报错     | 确认 runner 用户已登录图形会话、keychain 已解锁，且 `APPLE_CERTIFICATE` 等 secrets 完整     |
