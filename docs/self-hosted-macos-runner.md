@@ -28,7 +28,8 @@ Apple 签名证书等）。机器本身必须可信、磁盘加密、不要让�
 `checkout`、工具链等步骤也会输出 `$HOME`（`/Users/<用户名>`）路径。
 
 - `ci.yml` 和 `release.yml` 已在 `Checkout` 前加 `Mask runner identity` 步骤，通过
-  `::add-mask::` 遮蔽 `$HOME`、`id -un`、`hostname` 和 `hostname -s`。
+  `::add-mask::` 遮蔽 `$HOME`、`hostname` 和 `hostname -s`。不单独遮蔽 `id -un`，
+  以免专用用户名 `runner` 把日志里的英文单词 `runner` 全部打成 `***`。
 - `cleanup-self-hosted-logs.yml` 会在 `CI` / `Release` 结束后自动检测是否用过
   `vanta-macos` runner；用过则删除该 run 的全部公开日志，清理 `Set up job` 里
   无法被 step 遮蔽的 `Machine name` 以及运行期间的其他痕迹。
