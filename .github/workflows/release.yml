@@ -17,7 +17,7 @@ permissions:
 jobs:
   publish:
     name: Build & publish ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && vars.MACOS_RUNNER || matrix.os }}
     permissions:
       contents: write
     strategy:

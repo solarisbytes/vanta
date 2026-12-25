@@ -66,6 +66,8 @@ until all assets exist, then publishes it as Latest.
 
 ## Fallback: macOS runners unavailable
 
+Prefer routing macOS jobs to a local self-hosted runner via the `MACOS_RUNNER` repository variable (see `docs/self-hosted-macos-runner.md`). If no self-hosted runner is available:
+
 GitHub-hosted macOS runners can be capacity-constrained (`The job was not acquired by Runner of type hosted`). Linux/Windows assets still land in the draft Release; only the two macOS jobs fail. If the release cannot wait, build the macOS bundles locally (macOS arm64 host) and finish the release by hand:
 
 1. **Prepare both sidecars** (Intel target is cross-compiled):
