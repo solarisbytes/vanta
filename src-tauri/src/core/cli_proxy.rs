@@ -564,20 +564,17 @@ pub fn terminal_env_status(shell: &ShellProfile) -> TerminalEnvStatus {
         .as_ref()
         .and_then(|path| fs::read_to_string(path).ok());
     let rc_exists = content.is_some();
-    let managed_block = content
-        .as_deref()
-        .and_then(|text| strip_managed_block(text).1)
-        .is_some();
-    let has_proxy_exports = content
+    let (without_block, managed_block) = content
         .as_deref()
         .map(strip_managed_block)
-        .is_some_and(|(without, _)| without.lines().any(is_proxy_export_line));
+        .unwrap_or((String::new(), None));
+    let has_proxy_exports = without_block.lines().any(is_proxy_export_line);
     TerminalEnvStatus {
         shell: shell.shell.clone(),
         rc_path: rc_path.map(|path| path.to_string_lossy().to_string()),
         rc_exists,
         has_proxy_exports,
-        managed_block,
+        managed_block: managed_block.is_some(),
     }
 }
 
@@ -602,6 +599,26 @@ fn last_value(values: &BTreeMap<String, Vec<String>>, key: &str) -> Option<Strin
         .filter(|value| !value.is_empty())
 }
 
+fn status_without_proxy(
+    tool: &str,
+    state: CliProxyState,
+    supported: bool,
+    managed: bool,
+    config_path: Option<String>,
+    detail: Option<String>,
+) -> CliProxyStatus {
+    CliProxyStatus {
+        id: tool.to_string(),
+        state,
+        supported,
+        managed,
+        config_path,
+        http_proxy: None,
+        https_proxy: None,
+        detail,
+    }
+}
+
 fn tool_status(
     home: &Path,
     shell: &ShellProfile,
@@ -619,16 +636,14 @@ fn tool_status(
             let values = match read_git_values(&path) {
                 Ok(values) => values,
                 Err(err) => {
-                    return CliProxyStatus {
-                        id: tool.to_string(),
-                        state: CliProxyState::Unsupported,
-                        supported: false,
+                    return status_without_proxy(
+                        tool,
+                        CliProxyState::Unsupported,
+                        false,
                         managed,
                         config_path,
-                        http_proxy: None,
-                        https_proxy: None,
-                        detail: Some(err),
-                    };
+                        Some(err),
+                    );
                 }
             };
             let http = last_value(&values, "http.proxy");
@@ -651,16 +666,14 @@ fn tool_status(
             let content = match read_text_opt(&path) {
                 Ok(content) => content.unwrap_or_default(),
                 Err(err) => {
-                    return CliProxyStatus {
-                        id: tool.to_string(),
-                        state: CliProxyState::External,
-                        supported: true,
+                    return status_without_proxy(
+                        tool,
+                        CliProxyState::External,
+                        true,
                         managed,
                         config_path,
-                        http_proxy: None,
-                        https_proxy: None,
-                        detail: Some(err),
-                    };
+                        Some(err),
+                    );
                 }
             };
             let values = parse_key_values(&content, &NPM_KEYS);
@@ -715,31 +728,27 @@ fn tool_status(
                 .as_ref()
                 .map(|path| path.to_string_lossy().to_string());
             if cfg!(target_os = "windows") || shell.rc_path.is_none() {
-                return CliProxyStatus {
-                    id: tool.to_string(),
-                    state: CliProxyState::Unsupported,
-                    supported: false,
+                return status_without_proxy(
+                    tool,
+                    CliProxyState::Unsupported,
+                    false,
                     managed,
                     config_path,
-                    http_proxy: None,
-                    https_proxy: None,
-                    detail: Some(t!("core.cli_proxy.homebrewUnsupported")),
-                };
+                    Some(t!("core.cli_proxy.homebrewUnsupported")),
+                );
             }
             let path = shell.rc_path.clone().expect("checked above");
             let content = match read_text_opt(&path) {
                 Ok(content) => content.unwrap_or_default(),
                 Err(err) => {
-                    return CliProxyStatus {
-                        id: tool.to_string(),
-                        state: CliProxyState::External,
-                        supported: true,
+                    return status_without_proxy(
+                        tool,
+                        CliProxyState::External,
+                        true,
                         managed,
                         config_path,
-                        http_proxy: None,
-                        https_proxy: None,
-                        detail: Some(err),
-                    };
+                        Some(err),
+                    );
                 }
             };
             let (without_block, block) = strip_managed_block(&content);
@@ -769,16 +778,14 @@ fn tool_status(
                 detail: None,
             }
         }
-        _ => CliProxyStatus {
-            id: tool.to_string(),
-            state: CliProxyState::Unsupported,
-            supported: false,
-            managed: false,
-            config_path: None,
-            http_proxy: None,
-            https_proxy: None,
-            detail: Some(t!("core.cli_proxy.unsupportedTool", tool = tool)),
-        },
+        _ => status_without_proxy(
+            tool,
+            CliProxyState::Unsupported,
+            false,
+            false,
+            None,
+            Some(t!("core.cli_proxy.unsupportedTool", tool = tool)),
+        ),
     }
 }
 
@@ -799,6 +806,30 @@ pub fn cli_statuses(
     (statuses, ownership_error)
 }
 
+fn restore_ownership_entry(
+    ownership: &mut CliProxyOwnership,
+    tool: &str,
+    previous: Option<ToolOwnership>,
+) {
+    match previous {
+        Some(old) => {
+            ownership.entries.insert(tool.to_string(), old);
+        }
+        None => {
+            ownership.entries.remove(tool);
+        }
+    }
+}
+
+fn new_ownership(host: &str, port: u16, url: &str, previous: ToolPrevious) -> ToolOwnership {
+    ToolOwnership {
+        applied_host: host.to_string(),
+        applied_port: port,
+        applied_url: url.to_string(),
+        previous,
+    }
+}
+
 fn commit_ownership<T>(
     root: &Path,
     ownership: &mut CliProxyOwnership,
@@ -808,27 +839,13 @@ fn commit_ownership<T>(
 ) -> Result<T, String> {
     let previous = ownership.entries.insert(tool.to_string(), entry);
     if let Err(err) = save_ownership(root, ownership) {
-        match previous {
-            Some(old) => {
-                ownership.entries.insert(tool.to_string(), old);
-            }
-            None => {
-                ownership.entries.remove(tool);
-            }
-        }
+        restore_ownership_entry(ownership, tool, previous);
         return Err(err);
     }
     match mutate() {
         Ok(value) => Ok(value),
         Err(err) => {
-            match previous {
-                Some(old) => {
-                    ownership.entries.insert(tool.to_string(), old);
-                }
-                None => {
-                    ownership.entries.remove(tool);
-                }
-            }
+            restore_ownership_entry(ownership, tool, previous);
             let _ = save_ownership(root, ownership);
             Err(err)
         }
@@ -846,12 +863,12 @@ fn apply_git(root: &Path, home: &Path, host: &str, port: u16, url: &str) -> Resu
         _ => read_git_values(&path)?,
     };
     let raw = read_text_opt(&path)?;
-    let entry = ToolOwnership {
-        applied_host: host.to_string(),
-        applied_port: port,
-        applied_url: url.to_string(),
-        previous: ToolPrevious::KeyValues { values: previous },
-    };
+    let entry = new_ownership(
+        host,
+        port,
+        url,
+        ToolPrevious::KeyValues { values: previous },
+    );
     commit_ownership(root, &mut ownership, "git", entry, || {
         for key in GIT_KEYS {
             if let Err(err) = git_set_values(&path, key, &[url.to_string()]) {
@@ -898,12 +915,12 @@ fn apply_npm(root: &Path, home: &Path, host: &str, port: u16, url: &str) -> Resu
         }) => values.clone(),
         _ => parse_key_values(&content, &NPM_KEYS),
     };
-    let entry = ToolOwnership {
-        applied_host: host.to_string(),
-        applied_port: port,
-        applied_url: url.to_string(),
-        previous: ToolPrevious::KeyValues { values: previous },
-    };
+    let entry = new_ownership(
+        host,
+        port,
+        url,
+        ToolPrevious::KeyValues { values: previous },
+    );
     commit_ownership(root, &mut ownership, "npm", entry, || {
         let next_values: BTreeMap<String, Vec<String>> = NPM_KEYS
             .iter()
@@ -951,16 +968,16 @@ fn apply_docker(root: &Path, home: &Path, host: &str, port: u16, url: &str) -> R
             (state.default_existed, state.proxies_existed, state.values)
         }
     };
-    let entry = ToolOwnership {
-        applied_host: host.to_string(),
-        applied_port: port,
-        applied_url: url.to_string(),
-        previous: ToolPrevious::Docker {
+    let entry = new_ownership(
+        host,
+        port,
+        url,
+        ToolPrevious::Docker {
             default_existed: previous.0,
             proxies_existed: previous.1,
             values: previous.2,
         },
-    };
+    );
     commit_ownership(root, &mut ownership, "docker", entry, || {
         let mut config = existing.clone().unwrap_or_else(|| serde_json::json!({}));
         let object = config
@@ -1074,14 +1091,14 @@ fn apply_homebrew(
     let content = read_text_opt(&path)?.unwrap_or_default();
     let (base, _) = strip_managed_block(&content);
     let mut ownership = load_ownership(root)?;
-    let entry = ToolOwnership {
-        applied_host: host.to_string(),
-        applied_port: port,
-        applied_url: url.to_string(),
-        previous: ToolPrevious::Block {
+    let entry = new_ownership(
+        host,
+        port,
+        url,
+        ToolPrevious::Block {
             rc_path: path.to_string_lossy().to_string(),
         },
-    };
+    );
     commit_ownership(root, &mut ownership, "homebrew", entry, || {
         let block = build_managed_block(shell.flavor, url);
         let mut next = base.clone();
