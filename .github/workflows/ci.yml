@@ -23,7 +23,6 @@ jobs:
         shell: bash
         run: |
           echo "::add-mask::$HOME"
-          echo "::add-mask::$(id -un)"
           echo "::add-mask::$(hostname)"
           echo "::add-mask::$(hostname -s)"
 
