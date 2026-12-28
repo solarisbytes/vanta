@@ -1,26 +1,28 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronRight, ExternalLink, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ExternalLink, ListPlus, Pencil, Plus, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   Badge,
   Button,
   EmptyState,
   Icon,
+  LIST_GRID_ROW_CLASS,
+  ListHeaderRow,
   Num,
   SearchInput,
   Switch,
   TextButton,
+  Toolbar,
   ToolbarGroup,
 } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { createRuleId, type PolicyDraftCommand } from "@/lib/policyDraft";
 import { orderRulesByEffectivePriority } from "@/lib/policyModel";
 import { ruleTargetLabel, type RuleDraftInput } from "@/lib/ruleMatching";
-import { resolveCompiledTargetName } from "@/lib/ruleRuntime";
+import { resolveCompiledTargetName, targetVariant } from "@/lib/ruleRuntime";
 import type { LocalizedDiagnostic, Policy, PolicyTopology, Rule } from "@/types/vanta";
 import { AddRuleDialog } from "./AddRuleDialog";
-import { RuleTestDialog } from "./RuleTestDialog";
-import { RuleToolbar } from "./RuleToolbar";
+import { RULE_GRID_COLS } from "./ruleGrid";
 
 interface MyRulesEditorProps {
   activeProfileId: string;
@@ -30,9 +32,6 @@ interface MyRulesEditorProps {
   diagnostics: readonly LocalizedDiagnostic[];
   onDispatch: (cmd: PolicyDraftCommand) => void;
   onOpenPolicy: (policyId: string) => void;
-  profileRuleCount: number | null;
-  profileRuleError: boolean;
-  onOpenProfileRules: () => void;
   onOpenTemplates?: () => void;
   onOpenApps?: () => void;
   onOpenMisroute?: () => void;
@@ -47,9 +46,6 @@ export function MyRulesEditor({
   diagnostics,
   onDispatch,
   onOpenPolicy,
-  profileRuleCount,
-  profileRuleError,
-  onOpenProfileRules,
   onOpenTemplates,
   onOpenApps,
   onOpenMisroute,
@@ -57,14 +53,12 @@ export function MyRulesEditor({
 }: MyRulesEditorProps) {
   const { t } = useTranslation();
   const [addOpen, setAddOpen] = useState(false);
-  const [testOpen, setTestOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [editingRule, setEditingRule] = useState<Rule | null>(null);
 
   useEffect(() => {
     setEditingRule(null);
     setAddOpen(false);
-    setTestOpen(false);
     setQuery("");
   }, [activeProfileId]);
 
@@ -164,114 +158,112 @@ export function MyRulesEditor({
     setQuery("");
   };
 
-  let profileRuleSummary: string;
-  if (profileRuleError) {
-    profileRuleSummary = t("rules.myRules.profile.error");
-  } else if (profileRuleCount === null) {
-    profileRuleSummary = t("rules.myRules.profile.loading");
-  } else {
-    profileRuleSummary = t("rules.myRules.profile.count", { count: profileRuleCount });
-  }
-
   return (
-    <div className="flex flex-col gap-3">
-      <RuleToolbar>
-        <div className="flex items-center gap-2">
-          <h2 className="text-xs font-semibold text-fg">{t("rules.myRules.title")}</h2>
-          <Badge variant="neutral" mono>
-            {draftRules.length}
-          </Badge>
-          <span className="text-caption text-fg-muted">{t("rules.myRules.beforeProfile")}</span>
-        </div>
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
+      <Toolbar>
+        <ToolbarGroup>
+          {(draftRules.length > 0 || query.trim().length > 0) && (
+            <SearchInput
+              value={query}
+              onChange={setQuery}
+              ariaLabel={t("rules.myRules.searchAriaLabel")}
+              placeholder={t("rules.myRules.searchPlaceholder")}
+              className="w-60"
+            />
+          )}
+        </ToolbarGroup>
         <ToolbarGroup>
           {onOpenTemplates && (
-            <Button size="sm" variant="secondary" onClick={onOpenTemplates}>
+            <Button size="sm" variant="ghost" onClick={onOpenTemplates}>
               {t("rules.myRules.templates")}
             </Button>
           )}
           {onOpenApps && (
-            <Button size="sm" variant="secondary" onClick={onOpenApps}>
+            <Button size="sm" variant="ghost" onClick={onOpenApps}>
               {t("rules.myRules.appSplit")}
             </Button>
           )}
-          {onOpenMisroute && (
+          {onOpenMisroute && uncoveredMisrouteCount > 0 && (
             <Button size="sm" variant="ghost" onClick={onOpenMisroute}>
               {t("rules.myRules.misroute")}
-              {uncoveredMisrouteCount > 0 && (
-                <Badge variant="warning" mono>
-                  {uncoveredMisrouteCount}
-                </Badge>
-              )}
+              <Badge variant="warning" mono>
+                {uncoveredMisrouteCount}
+              </Badge>
             </Button>
           )}
-          <Button size="sm" variant="secondary" onClick={() => setTestOpen(true)}>
-            {t("rules.test.open")}
-          </Button>
           <Button size="sm" variant="primary" onClick={() => setAddOpen(true)}>
             <Icon icon={Plus} />
             {t("rules.myRules.add")}
           </Button>
         </ToolbarGroup>
-      </RuleToolbar>
+      </Toolbar>
 
-      {(draftRules.length >= 8 || query.trim().length > 0) && (
-        <SearchInput
-          value={query}
-          onChange={setQuery}
-          ariaLabel={t("rules.myRules.searchAriaLabel")}
-          placeholder={t("rules.myRules.searchPlaceholder")}
-          className="w-64"
-        />
-      )}
-
-      <section className="border-b border-line">
+      <div className="flex min-h-0 flex-1 flex-col">
         {visibleRules.length === 0 ? (
-          <EmptyState className="px-3">
-            {draftRules.length === 0 ? t("rules.myRules.empty") : t("rules.myRules.noMatch")}
+          <EmptyState
+            icon={ListPlus}
+            className="min-h-0 flex-1 px-3"
+            action={
+              onOpenTemplates ? (
+                <TextButton tone="accent" onClick={onOpenTemplates}>
+                  {t("rules.myRules.emptyTemplates")} →
+                </TextButton>
+              ) : undefined
+            }
+          >
+            {draftRules.length === 0 ? (
+              <>
+                <p className="text-xs font-medium text-fg">{t("rules.myRules.emptyTitle")}</p>
+                <p className="mt-1 text-caption text-fg-muted">{t("rules.myRules.emptyHint")}</p>
+              </>
+            ) : (
+              t("rules.myRules.noMatch")
+            )}
           </EmptyState>
         ) : (
-          <div className="max-h-[55vh] divide-y divide-line overflow-y-auto">
-            {visibleRules.map((rule) => {
-              const realIndex = indexById.get(rule.id) ?? -1;
-              const isPolicyOwned = rule.target.kind === "policy";
-              const resolvedTarget = resolveCompiledTargetName(rule.target, topology, policies);
-              const targetLabel =
-                resolvedTarget || ruleTargetLabel(rule.target, topology, policies);
-              const rDiags = ruleDiagsById.get(rule.id) ?? [];
-              const siblingInfo = siblingPositionById.get(rule.id);
-              const siblingPos = siblingInfo?.pos ?? -1;
-              const siblingTotal = siblingInfo?.total ?? 0;
+          <>
+            <ListHeaderRow className={cn(RULE_GRID_COLS, "min-h-8")} aria-hidden="true">
+              <span className="text-center">#</span>
+              <span />
+              <span className="text-left">{t("rules.columns.rule")}</span>
+              <span className="text-right">{t("rules.columns.target")}</span>
+              <span />
+            </ListHeaderRow>
+            <ol className="min-h-0 flex-1 overflow-y-auto">
+              {visibleRules.map((rule) => {
+                const realIndex = indexById.get(rule.id) ?? -1;
+                const isPolicyOwned = rule.target.kind === "policy";
+                const resolvedTarget = resolveCompiledTargetName(rule.target, topology, policies);
+                const targetLabel =
+                  resolvedTarget || ruleTargetLabel(rule.target, topology, policies);
+                const rDiags = ruleDiagsById.get(rule.id) ?? [];
+                const siblingInfo = siblingPositionById.get(rule.id);
+                const siblingPos = siblingInfo?.pos ?? -1;
+                const siblingTotal = siblingInfo?.total ?? 0;
 
-              return (
-                <div
-                  key={rule.id}
-                  className={cn(
-                    "flex items-center justify-between gap-2.5 py-2.5 text-xs transition-colors hover:bg-subtle/40",
-                    !rule.enabled && "opacity-55"
-                  )}
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <Num className="w-6 shrink-0 text-right text-caption text-fg-muted">
-                      {realIndex + 1}
-                    </Num>
-                    <Switch
-                      checked={rule.enabled}
-                      label={t("rules.myRules.toggleLabel")}
-                      onCheckedChange={(enabled) =>
-                        onDispatch({ type: "toggleRule", id: rule.id, enabled })
-                      }
-                    />
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                return (
+                  <li
+                    key={rule.id}
+                    className={cn(
+                      LIST_GRID_ROW_CLASS,
+                      RULE_GRID_COLS,
+                      "min-h-11 py-1.5",
+                      !rule.enabled && "opacity-55"
+                    )}
+                  >
+                    <Num className="text-center text-caption text-fg-muted">{realIndex + 1}</Num>
+                    <div className="flex justify-center">
+                      <Switch
+                        checked={rule.enabled}
+                        label={t("rules.myRules.toggleLabel")}
+                        onCheckedChange={(enabled) =>
+                          onDispatch({ type: "toggleRule", id: rule.id, enabled })
+                        }
+                      />
+                    </div>
+                    <div className="flex min-w-0 flex-col gap-0.5">
                       {isPolicyOwned ? (
-                        <Num className="truncate text-fg">
-                          {rule.condition}
-                          {(rule.modifiers ?? []).length > 0 && (
-                            <span className="text-fg-muted">
-                              {" "}
-                              · {(rule.modifiers ?? []).join(",")}
-                            </span>
-                          )}
-                        </Num>
+                        <Num className="truncate text-fg">{rule.condition}</Num>
                       ) : (
                         <TextButton
                           onClick={() => setEditingRule(rule)}
@@ -280,108 +272,101 @@ export function MyRulesEditor({
                           className="truncate text-fg hover:text-accent"
                         >
                           {rule.condition}
-                          {(rule.modifiers ?? []).length > 0 && (
-                            <span className="text-fg-muted">
-                              {" "}
-                              · {(rule.modifiers ?? []).join(",")}
-                            </span>
-                          )}
                         </TextButton>
                       )}
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-caption text-fg-muted">
-                        {isPolicyOwned ? (
-                          <Badge variant="neutral">{targetLabel}</Badge>
-                        ) : (
-                          <Num className="truncate">→ {targetLabel}</Num>
-                        )}
-                        {rule.note?.trim() && (
-                          <span className="truncate text-fg-muted">· {rule.note}</span>
-                        )}
-                      </div>
-                      {rDiags.map((diag, idx) => (
-                        <span
-                          key={`${diag.code}-${idx}`}
-                          className={
-                            diag.severity === "error"
-                              ? "truncate text-caption text-danger"
-                              : "truncate text-caption text-warning"
-                          }
-                        >
-                          {diag.message}
-                        </span>
-                      ))}
+                      {(rule.modifiers ?? []).length > 0 && (
+                        <Num className="truncate text-caption text-fg-muted">
+                          {(rule.modifiers ?? []).join(",")}
+                        </Num>
+                      )}
+                      {(rule.note?.trim() || rDiags.length > 0) && (
+                        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                          {rule.note?.trim() && (
+                            <span className="max-w-full truncate text-caption text-fg-muted">
+                              {rule.note}
+                            </span>
+                          )}
+                          {rDiags.map((diag, idx) => (
+                            <span
+                              key={`${diag.code}-${idx}`}
+                              className={cn(
+                                "max-w-full truncate text-caption",
+                                diag.severity === "error" ? "text-danger" : "text-warning"
+                              )}
+                            >
+                              {diag.message}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      aria-label={t("rules.myRules.moveUp")}
-                      disabled={isFiltered || siblingPos <= 0}
-                      onClick={() => moveWithinBoundary(rule, -1)}
-                    >
-                      <Icon icon={ArrowUp} />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      aria-label={t("rules.myRules.moveDown")}
-                      disabled={isFiltered || siblingPos < 0 || siblingPos >= siblingTotal - 1}
-                      onClick={() => moveWithinBoundary(rule, 1)}
-                    >
-                      <Icon icon={ArrowDown} />
-                    </Button>
-                    {isPolicyOwned && rule.target.kind === "policy" ? (
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        onClick={() => {
-                          if (rule.target.kind === "policy") onOpenPolicy(rule.target.id);
-                        }}
+                    <div className="flex min-w-0 justify-end">
+                      <Badge
+                        variant={targetVariant(targetLabel)}
+                        title={targetLabel}
+                        className="max-w-full shrink-0 truncate"
                       >
-                        <Icon icon={ExternalLink} size="xs" />
-                        {t("policies.rulesLink.goToPolicy")}
+                        {targetLabel}
+                      </Badge>
+                    </div>
+                    <div className="flex items-center justify-end gap-0.5">
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={t("rules.myRules.moveUp")}
+                        disabled={isFiltered || siblingPos <= 0}
+                        onClick={() => moveWithinBoundary(rule, -1)}
+                      >
+                        <Icon icon={ArrowUp} />
                       </Button>
-                    ) : (
-                      <>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        aria-label={t("rules.myRules.moveDown")}
+                        disabled={isFiltered || siblingPos < 0 || siblingPos >= siblingTotal - 1}
+                        onClick={() => moveWithinBoundary(rule, 1)}
+                      >
+                        <Icon icon={ArrowDown} />
+                      </Button>
+                      {isPolicyOwned && rule.target.kind === "policy" ? (
                         <Button
-                          size="icon"
+                          size="xs"
                           variant="ghost"
-                          aria-label={t("rules.myRules.edit")}
-                          onClick={() => setEditingRule(rule)}
+                          onClick={() => {
+                            if (rule.target.kind === "policy") onOpenPolicy(rule.target.id);
+                          }}
                         >
-                          <Icon icon={Pencil} />
+                          <Icon icon={ExternalLink} size="xs" />
+                          {t("policies.rulesLink.goToPolicy")}
                         </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          aria-label={t("rules.myRules.delete")}
-                          onClick={() => onDispatch({ type: "deleteRule", id: rule.id })}
-                        >
-                          <Icon icon={Trash2} className="text-danger" />
-                        </Button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                      ) : (
+                        <>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={t("rules.myRules.edit")}
+                            onClick={() => setEditingRule(rule)}
+                          >
+                            <Icon icon={Pencil} />
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            aria-label={t("rules.myRules.delete")}
+                            onClick={() => onDispatch({ type: "deleteRule", id: rule.id })}
+                          >
+                            <Icon icon={Trash2} className="text-danger" />
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ol>
+          </>
         )}
-      </section>
-
-      {activeProfileId && (
-        <div className="flex items-center justify-between gap-2 text-caption text-fg-muted">
-          <span>{profileRuleSummary}</span>
-          <Button size="sm" variant="ghost" onClick={onOpenProfileRules}>
-            {t("rules.myRules.profile.view")}
-            <Icon icon={ChevronRight} />
-          </Button>
-        </div>
-      )}
-
-      <RuleTestDialog open={testOpen} draftRules={draftRules} onClose={() => setTestOpen(false)} />
+      </div>
 
       <AddRuleDialog
         open={addOpen || editingRule !== null}

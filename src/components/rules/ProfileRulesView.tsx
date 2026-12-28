@@ -10,14 +10,15 @@ import {
   Num,
   SearchInput,
   Select,
+  Toolbar,
+  ToolbarGroup,
   VirtualList,
 } from "@/components/ui";
 import { describeRuleLine, targetVariant } from "@/lib/ruleRuntime";
 import type { PlannedRule, PolicyTopology } from "@/types/vanta";
-import { RuleToolbar } from "./RuleToolbar";
 import { cn } from "@/lib/cn";
+import { RULE_GRID_COLS } from "./ruleGrid";
 
-const GRID_COLS = "grid-cols-[2rem_minmax(0,1fr)_7.5rem] gap-3 px-3";
 const SYNTHETIC_SOURCE_KEY = "__SYNTHETIC__";
 
 interface SourceOption {
@@ -160,18 +161,13 @@ export function ProfileRulesView({
   const hasActiveFilter =
     Boolean(normalizedQuery) || selectedType !== "ALL" || selectedSource !== "ALL";
 
-  let countSummary: string;
-  if (loading && profileRules.length === 0) {
-    countSummary = t("rules.profile.loading");
-  } else if (hasActiveFilter) {
-    countSummary = t("rules.profile.filteredCount", {
-      count: profileRules.length,
-      visible: visibleRows.length,
-      total: profileRules.length,
-    });
-  } else {
-    countSummary = t("rules.profile.count", { count: profileRules.length });
-  }
+  const countSummary = hasActiveFilter
+    ? t("rules.profile.filteredCount", {
+        count: profileRules.length,
+        visible: visibleRows.length,
+        total: profileRules.length,
+      })
+    : null;
 
   function renderContent() {
     if (loading && profileRules.length === 0 && !error) {
@@ -226,10 +222,11 @@ export function ProfileRulesView({
           estimateSize={40}
           overscan={12}
           className="min-h-0 flex-1 overflow-y-auto"
-          rowClassName={cn(LIST_GRID_ROW_CLASS, GRID_COLS)}
+          rowClassName={cn(LIST_GRID_ROW_CLASS, RULE_GRID_COLS)}
           renderItem={(rule) => (
             <>
               <Num className="text-center text-caption text-fg-muted">{rule.sourceIndex + 1}</Num>
+              <span />
               <div className="flex min-w-0 items-center gap-2">
                 <Badge variant="neutral" mono className="max-w-40 shrink-0 truncate justify-start">
                   {rule.type}
@@ -250,6 +247,7 @@ export function ProfileRulesView({
                   {rule.target || "—"}
                 </Badge>
               </span>
+              <span />
             </>
           )}
         />
@@ -259,12 +257,8 @@ export function ProfileRulesView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <RuleToolbar>
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 className="text-xs font-semibold text-fg">{t("rules.profile.title")}</h2>
-          <Badge variant="neutral">{t("rules.profile.readOnly")}</Badge>
-          <Num className="text-caption text-fg-muted">{countSummary}</Num>
-        </div>
+      <Toolbar>
+        <ToolbarGroup className="text-caption text-fg-muted">{countSummary}</ToolbarGroup>
         <div className="flex flex-wrap items-center gap-2">
           <SearchInput
             value={query}
@@ -306,13 +300,15 @@ export function ProfileRulesView({
             ))}
           </Select>
         </div>
-      </RuleToolbar>
+      </Toolbar>
 
       <div className="flex min-h-0 flex-1 flex-col">
-        <ListHeaderRow className={GRID_COLS} aria-hidden="true">
+        <ListHeaderRow className={RULE_GRID_COLS} aria-hidden="true">
           <span className="text-center">#</span>
+          <span />
           <span className="text-left">{t("rules.columns.rule")}</span>
           <span className="text-right">{t("rules.columns.target")}</span>
+          <span />
         </ListHeaderRow>
 
         {renderContent()}

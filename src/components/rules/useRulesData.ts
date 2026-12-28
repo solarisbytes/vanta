@@ -6,12 +6,15 @@ import {
   getMihomoRules,
   getRuleWorkspace,
   isTauriRuntime,
+  listRemoteSources,
+  onRemoteSourcesChanged,
 } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
 import { renderRuleLine } from "@/lib/ruleRuntime";
 import type {
   PlannedRule,
   Policy,
+  RemoteSourceView,
   Rule,
   RuleItem,
   RuleProviderSummary,
@@ -118,6 +121,7 @@ export function useRulesData() {
 
   const [workspace, setWorkspace] = useState<WorkspaceState>(EMPTY_WORKSPACE);
   const [runtime, setRuntime] = useState<RuntimeRulesState>(EMPTY_RUNTIME);
+  const [remoteSourceCount, setRemoteSourceCount] = useState<number | null>(null);
   const { begin: beginWorkspaceRequest, isLatest: isWorkspaceRequestLatest } = useLatestRequest();
   const { begin: beginRuntimeRequest, isLatest: isRuntimeRequestLatest } = useLatestRequest();
 
@@ -138,6 +142,33 @@ export function useRulesData() {
   useEffect(() => {
     void refreshWorkspace();
   }, [activeProfileId, composition, profileUpdatedAt, savedRules, savedPolicies, refreshWorkspace]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | null = null;
+    const requestSeq = { current: 0 };
+    void onRemoteSourcesChanged((rows: RemoteSourceView[]) => {
+      requestSeq.current += 1;
+      if (!cancelled) setRemoteSourceCount(rows.length);
+    })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+    const seq = requestSeq.current;
+    listRemoteSources()
+      .then((rows) => {
+        if (!cancelled && requestSeq.current === seq) setRemoteSourceCount(rows.length);
+      })
+      .catch(() => {
+        if (!cancelled && requestSeq.current === seq) setRemoteSourceCount(null);
+      });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   const refreshRuntime = useCallback(async () => {
     const request = beginRuntimeRequest();
@@ -197,6 +228,7 @@ export function useRulesData() {
   return {
     workspace,
     runtime,
+    remoteSourceCount,
     refreshWorkspace,
     refreshRuntime,
   };

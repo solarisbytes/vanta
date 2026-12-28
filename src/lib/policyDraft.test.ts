@@ -4,6 +4,7 @@ import {
   applyDraftCommand,
   canonicalEqual,
   EMPTY_OVERRIDES_V2,
+  countRuleChanges,
   findPolicyReferrers,
 } from "./policyDraft";
 import {
@@ -289,5 +290,43 @@ describe("canonicalEqual", () => {
     };
 
     expect(canonicalEqual(a, b)).toBe(true);
+  });
+});
+
+describe("countRuleChanges", () => {
+  const base: OverrideFileV2 = {
+    ...EMPTY_OVERRIDES_V2,
+    rules: [makeRule("r1", "DOMAIN-SUFFIX,a.com"), makeRule("r2", "DOMAIN-SUFFIX,b.com")],
+  };
+
+  it("returns 0 for identical drafts", () => {
+    expect(countRuleChanges(base, { ...base, rules: [...base.rules] })).toBe(0);
+  });
+
+  it("counts added, removed and edited rules", () => {
+    const next: OverrideFileV2 = {
+      ...base,
+      rules: [
+        makeRule("r1", "DOMAIN-SUFFIX,a.com"),
+        makeRule("r2", "DOMAIN-SUFFIX,changed.com"),
+        makeRule("r3", "DOMAIN-SUFFIX,c.com"),
+      ],
+    };
+    expect(countRuleChanges(base, next)).toBe(2);
+    expect(countRuleChanges(next, base)).toBe(2);
+  });
+
+  it("ignores key order inside rule targets but tracks toggles and notes", () => {
+    const reordered: OverrideFileV2 = {
+      ...base,
+      rules: [...base.rules, makeRule("r3", "DOMAIN-SUFFIX,c.com", { note: "why" })],
+    };
+    expect(countRuleChanges(base, reordered)).toBe(1);
+
+    const toggled: OverrideFileV2 = {
+      ...base,
+      rules: [makeRule("r1", "DOMAIN-SUFFIX,a.com", { enabled: false }), base.rules[1]],
+    };
+    expect(countRuleChanges(base, toggled)).toBe(1);
   });
 });

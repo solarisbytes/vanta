@@ -506,10 +506,10 @@
         "description": "Applies to plain Selector groups using local health samples with cooldown and hysteresis; native url-test/fallback groups are scheduled by the core."
       },
       "remoteRulesAutoUpdate": {
-        "title": "Auto-update remote rule packs"
+        "title": "Auto-update remote rules"
       },
       "remoteRulesUpdateInterval": {
-        "title": "Remote rule pack update interval"
+        "title": "Remote rules update interval"
       }
     },
     "geodata": {
@@ -1507,15 +1507,35 @@
         "ariaLabel": "Rule views",
         "mine": "My rules",
         "profile": "Profile rules",
-        "remote": "Rule packs",
-        "runtime": "Runtime rules"
+        "remote": "Remote rules",
+        "runtime": "Effective rules"
       },
-      "unsavedNotice": "You have unsaved changes. The runtime is still using the saved rules.",
       "discard": "Discard",
       "apply": "Save and apply",
       "applying": "Validating and reloading…",
       "dismissErrorAria": "Dismiss error",
-      "saveErrorPrefix": "Failed to save; configuration unchanged: "
+      "saveErrorPrefix": "Failed to save; configuration unchanged: ",
+      "rail": {
+        "ariaLabel": "Rule match order",
+        "label": "Match order",
+        "mine": "My rules",
+        "remote": "Remote rules",
+        "profile": "Profile rules",
+        "fallback": "Fallback MATCH",
+        "coreRunning": "Core running",
+        "coreStopped": "Core stopped",
+        "dirtyCount_one": "{{count}} change unsaved",
+        "dirtyCount_other": "{{count}} changes unsaved",
+        "dirtyGeneric": "Unsaved changes",
+        "profileReadonly": "Read-only · from profile",
+        "loaded": "Loaded {{count}} · read at {{time}}",
+        "profileError": "Profile rules unavailable"
+      },
+      "savebar": {
+        "ruleChanges_one": "{{count}} unsaved change. The core still uses the saved rules.",
+        "ruleChanges_other": "{{count}} unsaved changes. The core still uses the saved rules.",
+        "notice": "You have unsaved changes. The core still uses the saved rules."
+      }
     },
     "columns": {
       "source": "Source",
@@ -1523,14 +1543,8 @@
       "target": "Target"
     },
     "test": {
-      "title": "Rule test",
       "subtitle": "Evaluated locally against the current draft rules",
-      "open": "Test rules",
-      "placeholder": "Enter a domain, URL, or IP to see which rule matches",
-      "action": "Test",
-      "testing": "Testing…",
       "targetLabel": "Target",
-      "matchPosition": "Matched rule #{{position}}",
       "noMatch": "No locally evaluable rule matched",
       "approximate_one": "{{count}} earlier rule (GEOIP/GEOSITE/RULE-SET, etc.) cannot be evaluated locally, so the result may be inaccurate",
       "approximate_other": "{{count}} earlier rules (GEOIP/GEOSITE/RULE-SET, etc.) cannot be evaluated locally, so the result may be inaccurate",
@@ -1614,16 +1628,12 @@
       }
     },
     "myRules": {
-      "title": "My rules",
-      "beforeProfile": "Applied before profile rules",
       "templates": "Templates",
       "appSplit": "App routing",
       "misroute": "Misroute check",
       "add": "Add rule",
       "searchAriaLabel": "Search my rules",
       "searchPlaceholder": "Search my rules",
-      "noProfile": "Add and enable a profile on the Profiles page before adding custom rules.",
-      "empty": "No custom rules yet.",
       "noMatch": "No matching rules.",
       "toggleLabel": "Enable rule",
       "editLineTitle": "Click to edit rule",
@@ -1634,16 +1644,11 @@
       "moveDown": "Move down",
       "edit": "Edit",
       "delete": "Delete",
-      "profile": {
-        "error": "Profile rules are temporarily unavailable.",
-        "loading": "Reading profile rules…",
-        "count_one": "The profile also provides {{count}} read-only rule, applied after these.",
-        "count_other": "The profile also provides {{count}} read-only rules, applied after these.",
-        "view": "View profile rules"
-      }
+      "emptyTitle": "No custom rules yet",
+      "emptyHint": "Custom rules are matched before profile rules.",
+      "emptyTemplates": "Start from a template"
     },
     "runtime": {
-      "title": "Runtime rules",
       "searchAriaLabel": "Search runtime rules",
       "searchPlaceholder": "Search type, payload, or target",
       "filterAriaLabel": "Filter runtime rules by source",
@@ -1675,12 +1680,7 @@
       "refreshTitle": "Refresh",
       "hitCount": "Hits {{formatted}}",
       "summary": {
-        "loading": "Loading…",
-        "applied": "In effect",
-        "loaded": "Loaded",
-        "count_one": "{{count}} rule",
-        "count_other": "{{count}} rules",
-        "fetchedAt": "read at {{time}}"
+        "loading": "Loading…"
       },
       "modeWarning": "{{mode}} mode is active. Rules are loaded but not used for routing.",
       "modes": {
@@ -1750,14 +1750,9 @@
       "updateFailed": "Failed to update rule provider"
     },
     "profile": {
-      "title": "Profile rules",
-      "readOnly": "Read-only",
-      "loading": "Loading…",
       "loadingRules": "Reading profile rules…",
       "filteredCount_one": "{{visible}} / {{total}} rule",
       "filteredCount_other": "{{visible}} / {{total}} rules",
-      "count_one": "{{count}} rule",
-      "count_other": "{{count}} rules",
       "searchAriaLabel": "Search profile rules",
       "searchPlaceholder": "Search type, payload, or target",
       "sourceFilterAriaLabel": "Filter rules by profile",
@@ -1782,14 +1777,13 @@
       "unresolvedHint": "Target cannot be resolved; pick another one"
     },
     "remote": {
-      "section": "Remote rule packs",
-      "summary": "{{count}} rule packs",
+      "section": "Remote rules",
       "loading": "Loading…",
       "retry": "Retry",
-      "add": "Add rule pack",
-      "emptyTitle": "No remote rule packs",
-      "emptyHint": "Add an HTTPS manifest URL to subscribe to a remote rule pack",
-      "urlLabel": "Rule pack manifest URL",
+      "add": "Add remote rules",
+      "emptyTitle": "No remote rules",
+      "emptyHint": "Add an HTTPS manifest URL to subscribe to remote rules",
+      "urlLabel": "Remote rules manifest URL",
       "preview": "Preview",
       "previewing": "Fetching…",
       "setCount": "{{count}} rule sets",
@@ -1812,22 +1806,22 @@
         "stale": "Stale",
         "error": "Error"
       },
-      "enableSource": "Enable rule pack {{name}}",
+      "enableSource": "Enable remote rules {{name}}",
       "enableSet": "Enable rule set {{setId}} ({{source}})",
       "refresh": "Refresh {{name}}",
       "delete": "Delete {{name}}",
-      "deleteTitle": "Delete remote rule pack?",
-      "deleteDescription": "This removes the rule pack, local snapshots and bindings. This cannot be undone.",
+      "deleteTitle": "Delete remote rules?",
+      "deleteDescription": "This removes all rules in this source, their local snapshots and bindings. This cannot be undone.",
       "deleteConfirm": "Delete",
       "bindingFor": "Choose local target for slot {{slot}}",
       "confirmAdd": "Add",
       "adding": "Adding…",
       "toasts": {
-        "added": "Remote rule pack added",
+        "added": "Remote rules added",
         "bindingsSaved": "Slot bindings saved"
       },
       "errors": {
-        "desktopOnly": "Remote rule packs are only available in the desktop app"
+        "desktopOnly": "Remote rules are only available in the desktop app"
       },
       "editBindings": "Edit slot bindings for {{name}}",
       "bindingsTitle": "Slot bindings",
@@ -2567,6 +2561,9 @@
       "ipLabel": "Egress IP",
       "asnLabel": "ASN / Org",
       "asnMissing": "ASN.mmdb not installed"
+    },
+    "draft": {
+      "title": "Rule hit (draft)"
     }
   },
   "toolkit": {

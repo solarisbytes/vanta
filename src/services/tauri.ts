@@ -174,7 +174,7 @@ export async function addRemoteSource(
   name?: string | null,
   priority?: number | null
 ): Promise<RemoteSourceView> {
-  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  if (!isTauriRuntime()) throw new Error("Remote rules require the desktop app");
   return invokeCmd<RemoteSourceView>("add_remote_source", {
     url,
     name: name ?? null,
@@ -187,7 +187,7 @@ export async function updateRemoteSource(
   id: string,
   bindings?: Record<string, TargetRef> | null
 ): Promise<RemoteSourceView> {
-  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  if (!isTauriRuntime()) throw new Error("Remote rules require the desktop app");
   return invokeCmd<RemoteSourceView>("update_remote_source", {
     id,
     bindings: bindings ?? null,
@@ -198,7 +198,7 @@ export async function setRemoteSourceBindings(
   id: string,
   bindings: Record<string, TargetRef>
 ): Promise<RemoteSourceView> {
-  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  if (!isTauriRuntime()) throw new Error("Remote rules require the desktop app");
   return invokeCmd<RemoteSourceView>("set_remote_source_bindings", { id, bindings });
 }
 
@@ -206,7 +206,7 @@ export async function setRemoteSourceEnabled(
   id: string,
   enabled: boolean
 ): Promise<RemoteSourceView> {
-  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  if (!isTauriRuntime()) throw new Error("Remote rules require the desktop app");
   return invokeCmd<RemoteSourceView>("set_remote_source_enabled", { id, enabled });
 }
 
@@ -215,7 +215,7 @@ export async function setRemoteSetEnabled(
   setId: string,
   enabled: boolean
 ): Promise<RemoteSourceView> {
-  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  if (!isTauriRuntime()) throw new Error("Remote rules require the desktop app");
   return invokeCmd<RemoteSourceView>("set_remote_set_enabled", { id, setId, enabled });
 }
 
@@ -223,12 +223,12 @@ export async function setRemoteSourcePriority(
   id: string,
   priority: number
 ): Promise<RemoteSourceView> {
-  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  if (!isTauriRuntime()) throw new Error("Remote rules require the desktop app");
   return invokeCmd<RemoteSourceView>("set_remote_source_priority", { id, priority });
 }
 
 export async function removeRemoteSource(id: string): Promise<void> {
-  if (!isTauriRuntime()) throw new Error("Remote rule packs require the desktop app");
+  if (!isTauriRuntime()) throw new Error("Remote rules require the desktop app");
   await invokeCmd<void>("remove_remote_source", { id });
 }
 

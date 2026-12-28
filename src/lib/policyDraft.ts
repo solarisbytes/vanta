@@ -189,6 +189,32 @@ export function canonicalEqual(a: OverrideFileV2, b: OverrideFileV2): boolean {
   return draftFingerprint(a) === draftFingerprint(b);
 }
 
+function ruleSignature(rule: Rule): string {
+  return stableStringify({
+    condition: rule.condition,
+    target: rule.target,
+    modifiers: rule.modifiers ?? [],
+    enabled: rule.enabled,
+    note: rule.note ?? "",
+  });
+}
+
+/** Number of rules that differ between two drafts (added, removed or edited). */
+export function countRuleChanges(a: OverrideFileV2, b: OverrideFileV2): number {
+  if (canonicalEqual(a, b)) return 0;
+  const signaturesA = new Map(a.rules.map((rule) => [rule.id, ruleSignature(rule)]));
+  const signaturesB = new Map(b.rules.map((rule) => [rule.id, ruleSignature(rule)]));
+  let count = 0;
+  for (const [id, signature] of signaturesB) {
+    const previous = signaturesA.get(id);
+    if (previous === undefined || previous !== signature) count += 1;
+  }
+  for (const id of signaturesA.keys()) {
+    if (!signaturesB.has(id)) count += 1;
+  }
+  return count;
+}
+
 export interface PolicyReferrers {
   rules: Rule[];
   placementPolicies: Policy[];

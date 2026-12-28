@@ -103,12 +103,11 @@ describe("RemoteRulesSection", () => {
     const user = userEvent.setup();
     render(<RemoteRulesSection />);
     expect(await screen.findByText("常用规则")).toBeTruthy();
-    expect(screen.getByText("共 1 个规则包")).toBeTruthy();
     expect(screen.getByText("代理 → 主策略组")).toBeTruthy();
     expect(screen.getByText(/YouTube · classical\/yaml · proxy → 主策略组/)).toBeTruthy();
 
     await user.click(screen.getByLabelText("删除 常用规则"));
-    expect(screen.getByText("删除远程规则包？")).toBeTruthy();
+    expect(screen.getByText("删除远程规则？")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "取消" }));
     expect(mocks.remove).not.toHaveBeenCalled();
 
@@ -121,8 +120,8 @@ describe("RemoteRulesSection", () => {
     mocks.isTauri.mockReturnValue(false);
     mocks.list.mockResolvedValue([]);
     render(<RemoteRulesSection />);
-    expect(await screen.findByText("远程规则包仅在桌面应用中可用")).toBeTruthy();
-    expect(screen.getByText("暂无远程规则包")).toBeTruthy();
+    expect(await screen.findByText("远程规则仅在桌面应用中可用")).toBeTruthy();
+    expect(screen.getByText("暂无远程规则")).toBeTruthy();
   });
 
   it("requires explicit binding for custom slots and renders preview sets", async () => {
@@ -165,8 +164,8 @@ describe("RemoteRulesSection", () => {
     });
     render(<RemoteRulesSection />);
     await screen.findByText("常用规则");
-    await user.click(screen.getByRole("button", { name: "添加规则包" }));
-    await user.type(screen.getByLabelText("规则包清单地址"), "https://example.com/media.yaml");
+    await user.click(screen.getByRole("button", { name: "添加远程规则" }));
+    await user.type(screen.getByLabelText("远程规则清单地址"), "https://example.com/media.yaml");
     await user.click(screen.getByRole("button", { name: "预览" }));
     expect(await screen.findByText(/媒体规则/)).toBeTruthy();
     expect(screen.getAllByText(/YouTube · classical\/yaml · proxy/)).toHaveLength(2);
@@ -191,7 +190,7 @@ describe("RemoteRulesSection", () => {
   it("clears a stale preview when the manifest URL changes", async () => {
     const user = userEvent.setup();
     mocks.preview.mockResolvedValue({
-      name: "旧规则包",
+      name: "旧远程规则",
       version: null,
       updatedAt: null,
       slots: [{ id: "proxy", name: "代理" }],
@@ -200,15 +199,15 @@ describe("RemoteRulesSection", () => {
     });
     render(<RemoteRulesSection />);
     await screen.findByText("常用规则");
-    await user.click(screen.getByRole("button", { name: "添加规则包" }));
-    const input = screen.getByLabelText("规则包清单地址");
+    await user.click(screen.getByRole("button", { name: "添加远程规则" }));
+    const input = screen.getByLabelText("远程规则清单地址");
     await user.type(input, "https://example.com/a.yaml");
     await user.click(screen.getByRole("button", { name: "预览" }));
-    expect(await screen.findByText("旧规则包")).toBeTruthy();
+    expect(await screen.findByText("旧远程规则")).toBeTruthy();
 
     await user.clear(input);
     await user.type(input, "https://example.com/b.yaml");
-    expect(screen.queryByText("旧规则包")).toBeNull();
+    expect(screen.queryByText("旧远程规则")).toBeNull();
     expect((screen.getByRole("button", { name: "添加" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -293,9 +292,9 @@ describe("RemoteRulesSection", () => {
     mocks.list.mockRejectedValueOnce(new Error("网络失败")).mockResolvedValueOnce([]);
     render(<RemoteRulesSection />);
     expect(await screen.findByText("网络失败")).toBeTruthy();
-    expect(screen.queryByText("暂无远程规则包")).toBeNull();
+    expect(screen.queryByText("暂无远程规则")).toBeNull();
     await user.click(screen.getByRole("button", { name: "重试" }));
-    expect(await screen.findByText("暂无远程规则包")).toBeTruthy();
+    expect(await screen.findByText("暂无远程规则")).toBeTruthy();
   });
 
   it("keeps restored high priority values selectable", async () => {
@@ -323,7 +322,7 @@ describe("RemoteRulesSection", () => {
 
   it("keeps another source busy until its own action finishes", async () => {
     const user = userEvent.setup();
-    const second = { ...source, id: "src-bbbbbbbbbbbb", name: "第二个规则包" };
+    const second = { ...source, id: "src-bbbbbbbbbbbb", name: "第二个远程规则" };
     mocks.list.mockResolvedValue([source, second]);
     const resolvers: Record<string, (value: unknown) => void> = {};
     mocks.setEnabled.mockImplementation(
@@ -334,10 +333,10 @@ describe("RemoteRulesSection", () => {
     );
     render(<RemoteRulesSection />);
     const switchA = (await screen.findByRole("switch", {
-      name: "启用规则包 常用规则",
+      name: "启用远程规则 常用规则",
     })) as HTMLButtonElement;
     const switchB = screen.getByRole("switch", {
-      name: "启用规则包 第二个规则包",
+      name: "启用远程规则 第二个远程规则",
     }) as HTMLButtonElement;
     await user.click(switchA);
     await user.click(switchB);
