@@ -247,7 +247,6 @@ export function ProfileRulesView({
                   {rule.target || "—"}
                 </Badge>
               </span>
-              <span />
             </>
           )}
         />
@@ -308,7 +307,6 @@ export function ProfileRulesView({
           <span />
           <span className="text-left">{t("rules.columns.rule")}</span>
           <span className="text-right">{t("rules.columns.target")}</span>
-          <span />
         </ListHeaderRow>
 
         {renderContent()}

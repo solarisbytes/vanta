@@ -222,8 +222,13 @@ fn format_tray_group_title(language: Language, group: &TrayGroupSnapshot) -> Str
             .find(|node| node.name == group.now)
             .and_then(|node| node.delay);
         match delay {
-            Some(ms) if ms > 0 => format!("{} · {} {ms}ms", group.name, group.now),
-            Some(0) => format!("{} · {} {}", group.name, group.now, t!("tray.delayTimeout")),
+            Some(ms) if ms > 0 => format!("{} · {} · {ms}ms", group.name, group.now),
+            Some(0) => format!(
+                "{} · {} · {}",
+                group.name,
+                group.now,
+                t!("tray.delayTimeout")
+            ),
             _ => format!("{} · {}", group.name, group.now),
         }
     })
@@ -2935,6 +2940,39 @@ mod tests {
     use crate::core::models::RuntimeStatus;
 
     #[test]
+    fn group_menu_title_separates_latency_and_timeout_from_selected_node() {
+        let mut group = super::TrayGroupSnapshot {
+            name: "PROXY".into(),
+            now: "HK-01".into(),
+            nodes: vec![super::TrayGroupNodeSnapshot {
+                name: "HK-01".into(),
+                delay: Some(42),
+            }],
+        };
+
+        assert_eq!(
+            super::format_tray_group_title(Language::EnUs, &group),
+            "PROXY · HK-01 · 42ms"
+        );
+
+        group.nodes[0].delay = Some(0);
+        assert_eq!(
+            super::format_tray_group_title(Language::EnUs, &group),
+            "PROXY · HK-01 · Timed out"
+        );
+        assert_eq!(
+            super::format_tray_group_title(Language::ZhCn, &group),
+            "PROXY · HK-01 · 超时"
+        );
+
+        group.nodes[0].delay = None;
+        assert_eq!(
+            super::format_tray_group_title(Language::EnUs, &group),
+            "PROXY · HK-01"
+        );
+    }
+
+    #[test]
     fn tray_menu_snapshot_reflects_default_and_active_status() {
         let default_snapshot = TrayMenuSnapshot::from_state(
             None,
@@ -3108,10 +3146,6 @@ mod tests {
         );
         let names: Vec<&str> = selected.iter().map(|g| g.name.as_str()).collect();
         assert_eq!(names, vec!["PROXY", "G1", "G2", "G3"]);
-        assert_eq!(
-            super::format_tray_group_title(Language::EnUs, &selected[0]),
-            "PROXY · HK-01 42ms"
-        );
         assert_eq!(
             super::parse_tray_group_node_id("tray-g7-group-2-node-5"),
             Some((7, 2, 5))

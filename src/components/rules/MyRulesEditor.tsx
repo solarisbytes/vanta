@@ -22,7 +22,7 @@ import { ruleTargetLabel, type RuleDraftInput } from "@/lib/ruleMatching";
 import { resolveCompiledTargetName, targetVariant } from "@/lib/ruleRuntime";
 import type { LocalizedDiagnostic, Policy, PolicyTopology, Rule } from "@/types/vanta";
 import { AddRuleDialog } from "./AddRuleDialog";
-import { RULE_GRID_COLS } from "./ruleGrid";
+import { RULE_GRID_WITH_ACTIONS_COLS } from "./ruleGrid";
 
 interface MyRulesEditorProps {
   activeProfileId: string;
@@ -222,7 +222,10 @@ export function MyRulesEditor({
           </EmptyState>
         ) : (
           <>
-            <ListHeaderRow className={cn(RULE_GRID_COLS, "min-h-8")} aria-hidden="true">
+            <ListHeaderRow
+              className={cn(RULE_GRID_WITH_ACTIONS_COLS, "min-h-8")}
+              aria-hidden="true"
+            >
               <span className="text-center">#</span>
               <span />
               <span className="text-left">{t("rules.columns.rule")}</span>
@@ -246,7 +249,7 @@ export function MyRulesEditor({
                     key={rule.id}
                     className={cn(
                       LIST_GRID_ROW_CLASS,
-                      RULE_GRID_COLS,
+                      RULE_GRID_WITH_ACTIONS_COLS,
                       "min-h-11 py-1.5",
                       !rule.enabled && "opacity-55"
                     )}

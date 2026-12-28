@@ -1515,22 +1515,6 @@
       "applying": "Validating and reloading…",
       "dismissErrorAria": "Dismiss error",
       "saveErrorPrefix": "Failed to save; configuration unchanged: ",
-      "rail": {
-        "ariaLabel": "Rule match order",
-        "label": "Match order",
-        "mine": "My rules",
-        "remote": "Remote rules",
-        "profile": "Profile rules",
-        "fallback": "Fallback MATCH",
-        "coreRunning": "Core running",
-        "coreStopped": "Core stopped",
-        "dirtyCount_one": "{{count}} change unsaved",
-        "dirtyCount_other": "{{count}} changes unsaved",
-        "dirtyGeneric": "Unsaved changes",
-        "profileReadonly": "Read-only · from profile",
-        "loaded": "Loaded {{count}} · read at {{time}}",
-        "profileError": "Profile rules unavailable"
-      },
       "savebar": {
         "ruleChanges_one": "{{count}} unsaved change. The core still uses the saved rules.",
         "ruleChanges_other": "{{count}} unsaved changes. The core still uses the saved rules.",

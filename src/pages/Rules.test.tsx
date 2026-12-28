@@ -5,6 +5,21 @@ import type { ConnectionItem, OverrideFileV2, PolicyWorkspace, RuleItem } from "
 import { useAppStore } from "@/stores/useAppStore";
 import { RulesPage } from "./Rules";
 
+const rulesDataOverride = vi.hoisted(() => ({
+  current: null as null | ReturnType<typeof import("@/components/rules/useRulesData").useRulesData>,
+}));
+
+vi.mock("@/components/rules/useRulesData", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/components/rules/useRulesData")>();
+  return {
+    ...actual,
+    useRulesData: () => {
+      const actualData = actual.useRulesData();
+      return rulesDataOverride.current ?? actualData;
+    },
+  };
+});
+
 const workspace: PolicyWorkspace = {
   topology: {
     mainGroup: "PROXY",
@@ -56,6 +71,7 @@ const initialOverrides: OverrideFileV2 = {
 };
 
 beforeEach(() => {
+  rulesDataOverride.current = null;
   useAppStore.setState({
     activePage: "rules",
     coreRunning: true,
@@ -256,7 +272,7 @@ describe("RulesPage v2 integration", () => {
     expect(screen.getByRole("dialog", { name: "误伤诊断" })).toBeTruthy();
   });
 
-  it("navigates via the order rail and pins the bottom save bar while dirty", async () => {
+  it("pins the bottom save bar while dirty and switches tabs", async () => {
     const user = userEvent.setup();
     const dirtyDraft: OverrideFileV2 = {
       ...initialOverrides,
@@ -274,20 +290,52 @@ describe("RulesPage v2 integration", () => {
     useAppStore.setState({ policySaved: initialOverrides, policyDraft: dirtyDraft });
     render(<RulesPage />);
 
-    expect(screen.getByRole("navigation", { name: "规则匹配顺序" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /我的规则/ }).getAttribute("aria-current")).toBe(
-      "true"
-    );
-    expect(screen.getByText("1 条改动未保存")).toBeTruthy();
+    expect(screen.queryByRole("navigation", { name: "规则匹配顺序" })).toBeNull();
     expect(screen.getByText("有 1 条未保存的更改，运行时仍使用已保存的规则。")).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: /订阅规则/ }));
+    await user.click(screen.getByRole("radio", { name: "订阅规则" }));
     expect(screen.getByRole("radio", { name: "订阅规则" }).getAttribute("aria-checked")).toBe(
       "true"
     );
-    expect(screen.getByRole("button", { name: /订阅规则/ }).getAttribute("aria-current")).toBe(
-      "true"
-    );
+  });
+
+  it("surfaces expected-rule composition errors once on tabs without their own alert", async () => {
+    const user = userEvent.setup();
+    rulesDataOverride.current = {
+      workspace: {
+        data: {
+          profileId: null,
+          profileName: null,
+          profileUpdatedAt: 0,
+          profileRules: [],
+          expectedRules: [],
+          expectedRulesError: "compose failed",
+        },
+        loading: false,
+        error: null,
+      },
+      runtime: {
+        rules: [],
+        providers: [],
+        fetchedAt: Date.now(),
+        providerFetchedAt: null,
+        loading: false,
+        error: null,
+        providerError: null,
+      },
+      refreshWorkspace: vi.fn(),
+      refreshRuntime: vi.fn(),
+    };
+    render(<RulesPage />);
+
+    const message = "无法核验规则来源：compose failed";
+    expect(screen.getAllByText(message)).toHaveLength(1);
+
+    await user.click(screen.getByRole("radio", { name: "订阅规则" }));
+    expect(screen.queryByText(message)).toBeNull();
+
+    await user.click(screen.getByRole("radio", { name: "生效规则" }));
+    expect(screen.getAllByText(message)).toHaveLength(1);
   });
 
   it("hides diagnostics and the save bar when there is nothing to fix or save", () => {

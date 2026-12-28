@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, RotateCcw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -16,18 +16,15 @@ import { MisrouteDiagnosticsDrawer } from "@/components/rules/MisrouteDiagnostic
 import { MyRulesEditor } from "@/components/rules/MyRulesEditor";
 import { ProfileRulesView } from "@/components/rules/ProfileRulesView";
 import { RemoteRulesSection } from "@/components/rules/RemoteRulesSection";
-import { RuleOrderRail, type RuleOrderTab } from "@/components/rules/RuleOrderRail";
 import { RuleTemplatesDrawer } from "@/components/rules/RuleTemplatesDrawer";
 import { RuntimeRules } from "@/components/rules/RuntimeRules";
 import { useRulesData } from "@/components/rules/useRulesData";
 import { analyzeMisroutes } from "@/lib/misrouteHeuristics";
-import { effectiveProfileRuleCount } from "@/lib/ruleRuntime";
 import { canonicalEqual, countRuleChanges, createRuleId } from "@/lib/policyDraft";
 import { validateDraftLocally } from "@/lib/policyModel";
-import { formatClockTime } from "@/lib/format";
 import { useAppStore } from "@/stores/useAppStore";
 
-type RuleTab = RuleOrderTab;
+type RuleTab = "mine" | "profile" | "remote" | "runtime";
 type ActiveRuleDrawer = "templates" | "misroute" | "apps" | null;
 
 export function RulesPage() {
@@ -60,11 +57,9 @@ export function RulesPage() {
   const [tab, setTab] = useState<RuleTab>("mine");
   const [activeDrawer, setActiveDrawer] = useState<ActiveRuleDrawer>(null);
 
-  const { workspace, runtime, remoteSourceCount, refreshWorkspace, refreshRuntime } =
-    useRulesData();
+  const { workspace, runtime, refreshWorkspace, refreshRuntime } = useRulesData();
   const profileRulesError = workspace.error ?? workspace.data?.profileRulesError ?? null;
   const expectedRulesError = workspace.error ?? workspace.data?.expectedRulesError ?? null;
-  const profileRuleCount = expectedRulesError ? null : effectiveProfileRuleCount(workspace.data);
   const enabledProfiles = useMemo(
     () =>
       composition.sources
@@ -187,35 +182,6 @@ export function RulesPage() {
     return t("rules.page.noActiveProfile");
   }, [enabledProfiles, activeProfile, t]);
 
-  const railTrailing = useMemo((): ReactNode => {
-    if (tab === "mine") {
-      if (isDirty) {
-        return (
-          <span className="text-warning">
-            {dirtyRuleCount > 0
-              ? t("rules.page.rail.dirtyCount", { count: dirtyRuleCount })
-              : t("rules.page.rail.dirtyGeneric")}
-          </span>
-        );
-      }
-      if (expectedRulesError) {
-        return <span className="text-warning">{t("rules.page.rail.profileError")}</span>;
-      }
-      return coreRunning ? t("rules.page.rail.coreRunning") : t("rules.page.rail.coreStopped");
-    }
-    if (tab === "profile") return t("rules.page.rail.profileReadonly");
-    if (tab === "runtime") {
-      if (runtime.loading) return t("rules.runtime.summary.loading");
-      if (runtime.fetchedAt !== null && !runtime.error) {
-        return t("rules.page.rail.loaded", {
-          count: runtime.rules.length,
-          time: formatClockTime(new Date(runtime.fetchedAt)),
-        });
-      }
-    }
-    return null;
-  }, [tab, isDirty, dirtyRuleCount, coreRunning, runtime, expectedRulesError, t]);
-
   const savebarNotice = dirtyRuleCount
     ? t("rules.page.savebar.ruleChanges", { count: dirtyRuleCount })
     : t("rules.page.savebar.notice");
@@ -293,14 +259,11 @@ export function RulesPage() {
         </InlineAlert>
       )}
 
-      <RuleOrderRail
-        activeTab={tab}
-        mineCount={policyDraft.rules.length}
-        remoteCount={remoteSourceCount}
-        profileCount={profileRuleCount}
-        onSelectTab={setTab}
-        trailing={railTrailing}
-      />
+      {tab === "mine" && expectedRulesError && (
+        <InlineAlert variant="warning">
+          {t("rules.runtime.errors.workspace", { error: expectedRulesError })}
+        </InlineAlert>
+      )}
 
       <div className="flex min-h-0 flex-1 flex-col">{renderTabContent()}</div>
 
