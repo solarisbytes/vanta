@@ -328,6 +328,37 @@ describe("RuntimeRules hit statistics", () => {
     expect(screen.getByText("legacy.example.com")).toBeTruthy();
   });
 
+  it("keeps the target column right-aligned and matched-only button on the md control scale", async () => {
+    const user = userEvent.setup();
+    render(
+      <RuntimeRules
+        workspace={EMPTY_WORKSPACE}
+        runtime={makeRuntimeState({ rules: sampleRules })}
+        coreRunning
+        mode="rule"
+        onRefresh={vi.fn()}
+      />
+    );
+
+    const targetHeader = screen.getByText("策略");
+    const headerRow = targetHeader.parentElement;
+    expect(headerRow?.children).toHaveLength(4);
+    expect(headerRow?.lastElementChild?.textContent).toBe("策略");
+    expect(headerRow?.lastElementChild?.className).toContain("text-right");
+
+    const sortSelect = screen.getByRole("combobox", { name: "运行时规则排序方式" });
+    const button = screen.getByRole("button", { name: "仅看有命中" });
+    expect(sortSelect.className).toContain("h-8");
+    expect(button.className).toContain("h-8");
+    expect(button.className).toContain("text-body");
+    expect(button.className).toContain("border");
+
+    await user.click(button);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(button.className).toContain("border");
+    expect(button.className).toContain("h-8");
+  });
+
   it("degrades gracefully when hitCount is absent on all rules", () => {
     const rulesWithoutHits: RuleItem[] = [
       { id: 0, type: "DOMAIN-SUFFIX", payload: "example.com", proxy: "PROXY" },

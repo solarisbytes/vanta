@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -10,15 +10,19 @@ vi.mock("@/components/ui", async (importOriginal) => {
     ...actual,
     VirtualList: function MockVirtualList<T>({
       items,
+      rowClassName,
       renderItem,
     }: {
       items: T[];
+      rowClassName?: string;
       renderItem: (item: T, index: number) => ReactNode;
     }) {
       return (
         <div>
           {items.map((item, index) => (
-            <Fragment key={index}>{renderItem(item, index)}</Fragment>
+            <div key={index} className={rowClassName}>
+              {renderItem(item, index)}
+            </div>
           ))}
         </div>
       );
@@ -150,6 +154,31 @@ describe("ProfileRulesView profile filter", () => {
 
     expect(screen.getByText("Proxy")).toBeTruthy();
     expect(screen.queryByText("机场A · Proxy")).toBeNull();
+  });
+
+  it("right-aligns target as the last grid column without an empty trailing track", () => {
+    render(
+      <ProfileRulesView
+        profileRules={sampleRules.slice(0, 1)}
+        loading={false}
+        error={null}
+        topology={sampleTopology}
+        onRetry={vi.fn()}
+      />
+    );
+
+    const targetHeader = screen.getByText("策略");
+    const headerRow = targetHeader.parentElement;
+    expect(headerRow?.children).toHaveLength(4);
+    expect(headerRow?.lastElementChild?.textContent).toBe("策略");
+    expect(headerRow?.lastElementChild?.className).toContain("text-right");
+
+    const targetCell = screen.getByText("Proxy").closest("span.justify-end");
+    expect(targetCell).toBeTruthy();
+    const rowGrid = targetCell?.parentElement;
+    expect(rowGrid?.children).toHaveLength(4);
+    expect(rowGrid?.lastElementChild).toBe(targetCell);
+    expect(rowGrid?.className).toContain("grid-cols-[2rem_5.25rem_minmax(0,1fr)_7.5rem]");
   });
 
   it("keeps readable raw rules visible when another source read failed", () => {

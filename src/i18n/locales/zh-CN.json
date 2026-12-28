@@ -1515,22 +1515,6 @@
       "applying": "校验并重载中…",
       "dismissErrorAria": "关闭错误提示",
       "saveErrorPrefix": "保存失败，配置未更改：",
-      "rail": {
-        "ariaLabel": "规则匹配顺序",
-        "label": "匹配顺序",
-        "mine": "我的规则",
-        "remote": "远程规则",
-        "profile": "订阅规则",
-        "fallback": "兜底 MATCH",
-        "coreRunning": "内核运行中",
-        "coreStopped": "内核未运行",
-        "dirtyCount_one": "{{count}} 条改动未保存",
-        "dirtyCount_other": "{{count}} 条改动未保存",
-        "dirtyGeneric": "有未保存的改动",
-        "profileReadonly": "只读 · 来自订阅",
-        "loaded": "已载入 {{count}} 条 · 读取于 {{time}}",
-        "profileError": "订阅规则读取失败"
-      },
       "savebar": {
         "ruleChanges_one": "有 {{count}} 条未保存的更改，运行时仍使用已保存的规则。",
         "ruleChanges_other": "有 {{count}} 条未保存的更改，运行时仍使用已保存的规则。",

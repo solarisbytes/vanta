@@ -22,7 +22,6 @@ import {
   SearchInput,
   Select,
   TextButton,
-  ToggleChip,
   Toolbar,
   ToolbarGroup,
   VirtualList,
@@ -259,7 +258,6 @@ export function RuntimeRules({
           <span className="text-center">{t("rules.columns.source")}</span>
           <span className="text-left">{t("rules.columns.rule")}</span>
           <span className="text-right">{t("rules.columns.target")}</span>
-          <span />
         </ListHeaderRow>
         <VirtualList
           items={visibleRows}
@@ -343,7 +341,6 @@ export function RuntimeRules({
                 >
                   {rule.proxy || "—"}
                 </Badge>
-                <span />
               </>
             );
           }}
@@ -386,13 +383,17 @@ export function RuntimeRules({
                 <option value="order">{t("rules.runtime.sort.order")}</option>
                 <option value="hits">{t("rules.runtime.sort.hits")}</option>
               </Select>
-              <ToggleChip
-                active={matchedOnly}
+              <Button
+                size="md"
+                variant="secondary"
+                aria-pressed={matchedOnly}
+                className={cn(
+                  matchedOnly && "border-accent/60 bg-accent-soft text-accent hover:bg-accent-soft"
+                )}
                 onClick={() => setMatchedOnly((current) => !current)}
-                className="shrink-0"
               >
                 {t("rules.runtime.filter.matchedOnly")}
-              </ToggleChip>
+              </Button>
             </>
           )}
           <Button
