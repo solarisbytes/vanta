@@ -506,10 +506,10 @@
         "description": "Applies to plain Selector groups using local health samples with cooldown and hysteresis; native url-test/fallback groups are scheduled by the core."
       },
       "remoteRulesAutoUpdate": {
-        "title": "Auto-update remote rule packs"
+        "title": "Auto-update remote rules"
       },
       "remoteRulesUpdateInterval": {
-        "title": "Remote rule pack update interval"
+        "title": "Remote rules update interval"
       }
     },
     "geodata": {
@@ -1507,7 +1507,7 @@
         "ariaLabel": "Rule views",
         "mine": "My rules",
         "profile": "Profile rules",
-        "remote": "Rule packs",
+        "remote": "Remote rules",
         "runtime": "Runtime rules"
       },
       "unsavedNotice": "You have unsaved changes. The runtime is still using the saved rules.",
@@ -1782,14 +1782,14 @@
       "unresolvedHint": "Target cannot be resolved; pick another one"
     },
     "remote": {
-      "section": "Remote rule packs",
-      "summary": "{{count}} rule packs",
+      "section": "Remote rules",
+      "summary": "{{count}} sources",
       "loading": "Loading…",
       "retry": "Retry",
-      "add": "Add rule pack",
-      "emptyTitle": "No remote rule packs",
-      "emptyHint": "Add an HTTPS manifest URL to subscribe to a remote rule pack",
-      "urlLabel": "Rule pack manifest URL",
+      "add": "Add remote rules",
+      "emptyTitle": "No remote rules",
+      "emptyHint": "Add an HTTPS manifest URL to subscribe to remote rules",
+      "urlLabel": "Remote rules manifest URL",
       "preview": "Preview",
       "previewing": "Fetching…",
       "setCount": "{{count}} rule sets",
@@ -1812,22 +1812,22 @@
         "stale": "Stale",
         "error": "Error"
       },
-      "enableSource": "Enable rule pack {{name}}",
+      "enableSource": "Enable remote rules {{name}}",
       "enableSet": "Enable rule set {{setId}} ({{source}})",
       "refresh": "Refresh {{name}}",
       "delete": "Delete {{name}}",
-      "deleteTitle": "Delete remote rule pack?",
-      "deleteDescription": "This removes the rule pack, local snapshots and bindings. This cannot be undone.",
+      "deleteTitle": "Delete remote rules?",
+      "deleteDescription": "This removes all rules in this source, their local snapshots and bindings. This cannot be undone.",
       "deleteConfirm": "Delete",
       "bindingFor": "Choose local target for slot {{slot}}",
       "confirmAdd": "Add",
       "adding": "Adding…",
       "toasts": {
-        "added": "Remote rule pack added",
+        "added": "Remote rules added",
         "bindingsSaved": "Slot bindings saved"
       },
       "errors": {
-        "desktopOnly": "Remote rule packs are only available in the desktop app"
+        "desktopOnly": "Remote rules are only available in the desktop app"
       },
       "editBindings": "Edit slot bindings for {{name}}",
       "bindingsTitle": "Slot bindings",

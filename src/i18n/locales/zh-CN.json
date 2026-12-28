@@ -506,10 +506,10 @@
         "description": "仅对普通 Selector 组生效，按本地健康采样结果切换，带冷却与防抖；原生 url-test/fallback 组由内核自行调度。"
       },
       "remoteRulesAutoUpdate": {
-        "title": "自动更新远程规则包"
+        "title": "自动更新远程规则"
       },
       "remoteRulesUpdateInterval": {
-        "title": "远程规则包更新间隔"
+        "title": "远程规则更新间隔"
       }
     },
     "geodata": {
@@ -1507,7 +1507,7 @@
         "ariaLabel": "规则视图",
         "mine": "我的规则",
         "profile": "订阅规则",
-        "remote": "规则包",
+        "remote": "远程规则",
         "runtime": "运行规则"
       },
       "unsavedNotice": "有未保存的更改。运行时仍使用已保存的规则。",
@@ -1782,14 +1782,14 @@
       "unresolvedHint": "目标无法解析，请重新选择"
     },
     "remote": {
-      "section": "远程规则包",
-      "summary": "共 {{count}} 个规则包",
+      "section": "远程规则",
+      "summary": "共 {{count}} 个来源",
       "loading": "加载中…",
       "retry": "重试",
-      "add": "添加规则包",
-      "emptyTitle": "暂无远程规则包",
-      "emptyHint": "添加一个 HTTPS 清单地址即可订阅远程规则包",
-      "urlLabel": "规则包清单地址",
+      "add": "添加远程规则",
+      "emptyTitle": "暂无远程规则",
+      "emptyHint": "添加一个 HTTPS 清单地址即可订阅远程规则",
+      "urlLabel": "远程规则清单地址",
       "preview": "预览",
       "previewing": "获取中…",
       "setCount": "共 {{count}} 个规则集",
@@ -1812,22 +1812,22 @@
         "stale": "已过期",
         "error": "错误"
       },
-      "enableSource": "启用规则包 {{name}}",
+      "enableSource": "启用远程规则 {{name}}",
       "enableSet": "启用规则集 {{setId}}（{{source}}）",
       "refresh": "刷新 {{name}}",
       "delete": "删除 {{name}}",
-      "deleteTitle": "删除远程规则包？",
-      "deleteDescription": "将删除该规则包、本地快照和规则绑定，无法撤销。",
+      "deleteTitle": "删除远程规则？",
+      "deleteDescription": "将删除该来源的全部规则、本地快照与绑定，无法撤销。",
       "deleteConfirm": "删除",
       "bindingFor": "为槽位 {{slot}} 选择本地目标",
       "confirmAdd": "添加",
       "adding": "添加中…",
       "toasts": {
-        "added": "已添加远程规则包",
+        "added": "已添加远程规则",
         "bindingsSaved": "已保存槽位绑定"
       },
       "errors": {
-        "desktopOnly": "远程规则包仅在桌面应用中可用"
+        "desktopOnly": "远程规则仅在桌面应用中可用"
       },
       "editBindings": "编辑 {{name}} 的槽位绑定",
       "bindingsTitle": "槽位绑定",

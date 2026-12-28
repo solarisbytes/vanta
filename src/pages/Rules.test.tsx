@@ -142,14 +142,14 @@ describe("RulesPage v2 integration", () => {
     ]);
   });
 
-  it("switches to the rule packs view from the rules segment control", async () => {
+  it("switches to the remote rules view from the rules segment control", async () => {
     const user = userEvent.setup();
     render(<RulesPage />);
 
-    await user.click(screen.getByRole("radio", { name: "规则包" }));
+    await user.click(screen.getByRole("radio", { name: "远程规则" }));
 
-    expect(await screen.findByText("暂无远程规则包")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "添加规则包" })).toBeTruthy();
+    expect(await screen.findByText("暂无远程规则")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "添加远程规则" })).toBeTruthy();
     expect(screen.queryByText("DOMAIN-SUFFIX,openai.com")).toBeNull();
   });
 
