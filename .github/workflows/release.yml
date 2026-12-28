@@ -190,10 +190,20 @@ jobs:
             range="${prev}..${TAG}"
           fi
           echo "Generating release notes for ${range}"
-          raw_file="$RUNNER_TEMP/vanta-release-log.txt"
+          log_file="$RUNNER_TEMP/vanta-release-log.txt"
           body_file="$RUNNER_TEMP/vanta-release-notes.md"
-          git log --no-merges --reverse --pretty=format:'- %s (%h)' "$range" > "$raw_file"
-          grep -v '^- chore(release):' "$raw_file" > "$body_file" || true
+          git log --no-merges --reverse --pretty=format:'%h%x09%s' "$range" > "$log_file"
+          : > "$body_file"
+          while IFS=$'\t' read -r short_sha subject || [[ -n "$subject" ]]; do
+            [[ -z "$subject" ]] && continue
+            if [[ "$subject" == chore\(release\):* ]]; then
+              git log -1 --pretty=format:'%b' "$short_sha" |
+                grep -E '^- (feat|fix|perf)(\([^)]*\))?!?: ' |
+                sed -E 's/[[:space:]]+\(#PR\)$//' >> "$body_file" || true
+            else
+              printf -- '- %s (%s)\n' "$subject" "$short_sha" >> "$body_file"
+            fi
+          done < "$log_file"
           if [ ! -s "$body_file" ]; then
             echo "::error::No release-note commits found for ${range}"
             exit 1
