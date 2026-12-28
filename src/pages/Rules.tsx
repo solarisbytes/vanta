@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, RotateCcw, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
@@ -16,16 +16,18 @@ import { MisrouteDiagnosticsDrawer } from "@/components/rules/MisrouteDiagnostic
 import { MyRulesEditor } from "@/components/rules/MyRulesEditor";
 import { ProfileRulesView } from "@/components/rules/ProfileRulesView";
 import { RemoteRulesSection } from "@/components/rules/RemoteRulesSection";
+import { RuleOrderRail, type RuleOrderTab } from "@/components/rules/RuleOrderRail";
 import { RuleTemplatesDrawer } from "@/components/rules/RuleTemplatesDrawer";
 import { RuntimeRules } from "@/components/rules/RuntimeRules";
 import { useRulesData } from "@/components/rules/useRulesData";
 import { analyzeMisroutes } from "@/lib/misrouteHeuristics";
 import { effectiveProfileRuleCount } from "@/lib/ruleRuntime";
-import { canonicalEqual, createRuleId } from "@/lib/policyDraft";
+import { canonicalEqual, countRuleChanges, createRuleId } from "@/lib/policyDraft";
 import { validateDraftLocally } from "@/lib/policyModel";
+import { formatClockTime } from "@/lib/format";
 import { useAppStore } from "@/stores/useAppStore";
 
-type RuleTab = "mine" | "profile" | "remote" | "runtime";
+type RuleTab = RuleOrderTab;
 type ActiveRuleDrawer = "templates" | "misroute" | "apps" | null;
 
 export function RulesPage() {
@@ -58,7 +60,8 @@ export function RulesPage() {
   const [tab, setTab] = useState<RuleTab>("mine");
   const [activeDrawer, setActiveDrawer] = useState<ActiveRuleDrawer>(null);
 
-  const { workspace, runtime, refreshWorkspace, refreshRuntime } = useRulesData();
+  const { workspace, runtime, remoteSourceCount, refreshWorkspace, refreshRuntime } =
+    useRulesData();
   const profileRulesError = workspace.error ?? workspace.data?.profileRulesError ?? null;
   const expectedRulesError = workspace.error ?? workspace.data?.expectedRulesError ?? null;
   const profileRuleCount = expectedRulesError ? null : effectiveProfileRuleCount(workspace.data);
@@ -104,6 +107,10 @@ export function RulesPage() {
     () => !canonicalEqual(policyDraft, policySaved),
     [policyDraft, policySaved]
   );
+  const dirtyRuleCount = useMemo(
+    () => (isDirty ? countRuleChanges(policySaved, policyDraft) : 0),
+    [isDirty, policySaved, policyDraft]
+  );
 
   const topology = policyWorkspace?.topology ?? null;
   const diagnostics = useMemo(() => {
@@ -139,9 +146,6 @@ export function RulesPage() {
             diagnostics={diagnostics}
             onDispatch={dispatchPolicyDraft}
             onOpenPolicy={(id) => openPolicy(id)}
-            profileRuleCount={profileRuleCount}
-            profileRuleError={Boolean(expectedRulesError)}
-            onOpenProfileRules={() => setTab("profile")}
             onOpenTemplates={() => setActiveDrawer("templates")}
             onOpenApps={() => setActiveDrawer("apps")}
             onOpenMisroute={() => setActiveDrawer("misroute")}
@@ -182,6 +186,39 @@ export function RulesPage() {
     if (activeProfile) return activeProfile.name;
     return t("rules.page.noActiveProfile");
   }, [enabledProfiles, activeProfile, t]);
+
+  const railTrailing = useMemo((): ReactNode => {
+    if (tab === "mine") {
+      if (isDirty) {
+        return (
+          <span className="text-warning">
+            {dirtyRuleCount > 0
+              ? t("rules.page.rail.dirtyCount", { count: dirtyRuleCount })
+              : t("rules.page.rail.dirtyGeneric")}
+          </span>
+        );
+      }
+      if (expectedRulesError) {
+        return <span className="text-warning">{t("rules.page.rail.profileError")}</span>;
+      }
+      return coreRunning ? t("rules.page.rail.coreRunning") : t("rules.page.rail.coreStopped");
+    }
+    if (tab === "profile") return t("rules.page.rail.profileReadonly");
+    if (tab === "runtime") {
+      if (runtime.loading) return t("rules.runtime.summary.loading");
+      if (runtime.fetchedAt !== null && !runtime.error) {
+        return t("rules.page.rail.loaded", {
+          count: runtime.rules.length,
+          time: formatClockTime(new Date(runtime.fetchedAt)),
+        });
+      }
+    }
+    return null;
+  }, [tab, isDirty, dirtyRuleCount, coreRunning, runtime, expectedRulesError, t]);
+
+  const savebarNotice = dirtyRuleCount
+    ? t("rules.page.savebar.ruleChanges", { count: dirtyRuleCount })
+    : t("rules.page.savebar.notice");
 
   return (
     <PageContainer className="flex h-full min-h-0 flex-col gap-3">
@@ -237,34 +274,6 @@ export function RulesPage() {
         </InlineAlert>
       )}
 
-      {isDirty && (
-        <InlineAlert
-          variant="info"
-          icon={false}
-          role="status"
-          className="items-center border-line-strong bg-card"
-          action={
-            <ToolbarGroup className="shrink-0">
-              <Button size="sm" variant="ghost" disabled={saving} onClick={discardPolicyDraft}>
-                <Icon icon={RotateCcw} />
-                {t("rules.page.discard")}
-              </Button>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={saving}
-                onClick={() => void handleApply()}
-              >
-                <Icon icon={Check} />
-                {saving ? t("rules.page.applying") : t("rules.page.apply")}
-              </Button>
-            </ToolbarGroup>
-          }
-        >
-          {t("rules.page.unsavedNotice")}
-        </InlineAlert>
-      )}
-
       {runtimeError && (
         <InlineAlert
           variant="error"
@@ -284,7 +293,37 @@ export function RulesPage() {
         </InlineAlert>
       )}
 
-      {renderTabContent()}
+      <RuleOrderRail
+        activeTab={tab}
+        mineCount={policyDraft.rules.length}
+        remoteCount={remoteSourceCount}
+        profileCount={profileRuleCount}
+        onSelectTab={setTab}
+        trailing={railTrailing}
+      />
+
+      <div className="flex min-h-0 flex-1 flex-col">{renderTabContent()}</div>
+
+      {isDirty && (
+        <div className="sticky bottom-0 mt-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border border-line-strong bg-card px-3 py-2">
+          <span className="min-w-0 text-xs text-fg-secondary">{savebarNotice}</span>
+          <ToolbarGroup className="shrink-0">
+            <Button size="sm" variant="ghost" disabled={saving} onClick={discardPolicyDraft}>
+              <Icon icon={RotateCcw} />
+              {t("rules.page.discard")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={saving}
+              onClick={() => void handleApply()}
+            >
+              <Icon icon={Check} />
+              {saving ? t("rules.page.applying") : t("rules.page.apply")}
+            </Button>
+          </ToolbarGroup>
+        </div>
+      )}
 
       <RuleTemplatesDrawer
         open={activeDrawer === "templates"}

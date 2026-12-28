@@ -1,0 +1,983 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Vanta · 分流规则页 UX 重设计视觉稿</title>
+    <style>
+      /* ── 设计令牌（与 src/styles/globals.css 保持一致） ───────────────────── */
+      :root {
+        --surface-canvas: #f5f5f7;
+        --surface-sidebar: rgba(240, 240, 244, 0.96);
+        --surface-card: #ffffff;
+        --surface-subtle: #ededf0;
+        --surface-input: #f4f4f6;
+        --border-subtle: rgba(0, 0, 0, 0.07);
+        --border-strong: rgba(0, 0, 0, 0.14);
+        --text-primary: #111113;
+        --text-secondary: #52525b;
+        --text-muted: #63636e;
+        --primary-bg: #18181b;
+        --primary-fg: #ffffff;
+        --accent: #007aff;
+        --accent-soft: rgba(0, 122, 255, 0.1);
+        --warning: #b45309;
+        --danger: #e11d48;
+        --segment-thumb: #ffffff;
+        --segment-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+        --font:
+          -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei",
+          sans-serif;
+        --mono: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+
+      [data-theme="dark"] {
+        --surface-canvas: #0f1012;
+        --surface-sidebar: rgba(12, 12, 14, 0.72);
+        --surface-card: #16171a;
+        --surface-subtle: #202226;
+        --surface-input: #131417;
+        --border-subtle: rgba(255, 255, 255, 0.075);
+        --border-strong: rgba(255, 255, 255, 0.14);
+        --text-primary: #f4f4f5;
+        --text-secondary: #a1a1aa;
+        --text-muted: #8b8b93;
+        --primary-bg: #f4f4f5;
+        --primary-fg: #111113;
+        --accent: #0a84ff;
+        --accent-soft: rgba(10, 132, 255, 0.14);
+        --warning: #fbbf24;
+        --danger: #fb7185;
+        --segment-thumb: #3a3d45;
+        --segment-thumb-shadow: 0 1px 2px rgba(0, 0, 0, 0.32);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 40px 32px 96px;
+        background: var(--surface-canvas);
+        color: var(--text-primary);
+        font-family: var(--font);
+        font-size: 13px;
+        line-height: 1.4;
+        -webkit-font-smoothing: antialiased;
+      }
+      .mono {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+      }
+      .caption {
+        font-size: 11px;
+        line-height: 1rem;
+      }
+      .xs {
+        font-size: 12px;
+      }
+      .muted {
+        color: var(--text-muted);
+      }
+      .secondary {
+        color: var(--text-secondary);
+      }
+
+      /* ── 文档外壳 ────────────────────────────────────────────────────────── */
+      .doc-head {
+        max-width: 1180px;
+        margin: 0 auto 32px;
+      }
+      .doc-head h1 {
+        margin: 0 0 4px;
+        font-size: 20px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .doc-head p {
+        margin: 0;
+        color: var(--text-muted);
+        font-size: 13px;
+      }
+      .doc-controls {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-top: 16px;
+      }
+      .doc-controls button {
+        font: inherit;
+        font-size: 12px;
+        padding: 6px 12px;
+        border-radius: 6px;
+        border: 1px solid var(--border-strong);
+        background: var(--surface-card);
+        color: var(--text-primary);
+        cursor: pointer;
+      }
+      .frame {
+        max-width: 1180px;
+        margin: 0 auto 48px;
+      }
+      .frame > h2 {
+        font-size: 14px;
+        font-weight: 600;
+        margin: 0 0 4px;
+      }
+      .frame > h2 small {
+        font-weight: 400;
+        color: var(--text-muted);
+        margin-left: 8px;
+      }
+      .frame > .lead {
+        margin: 0 0 16px;
+        color: var(--text-secondary);
+        font-size: 12px;
+        max-width: 900px;
+      }
+      .notes {
+        margin: 16px 0 0;
+        padding-left: 18px;
+        color: var(--text-secondary);
+        font-size: 12px;
+        display: grid;
+        gap: 4px;
+      }
+      .notes b {
+        color: var(--text-primary);
+        font-weight: 600;
+      }
+
+      /* ── 应用窗口 ────────────────────────────────────────────────────────── */
+      .window {
+        border: 1px solid var(--border-strong);
+        border-radius: 10px;
+        overflow: hidden;
+        background: var(--surface-canvas);
+        display: grid;
+        grid-template-columns: 208px 1fr;
+        min-height: 460px;
+      }
+      .sidebar {
+        background: var(--surface-sidebar);
+        border-right: 1px solid var(--border-subtle);
+        padding: 40px 10px 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .nav-item {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 8px;
+        border-radius: 6px;
+        color: var(--text-secondary);
+        font-size: 12px;
+      }
+      .nav-item .dot {
+        width: 13px;
+        height: 13px;
+        border-radius: 3px;
+        background: var(--border-strong);
+        opacity: 0.55;
+      }
+      .nav-item.active {
+        background: rgba(125, 125, 135, 0.16);
+        color: var(--text-primary);
+        font-weight: 500;
+      }
+      .main {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+      }
+
+      /* 标题栏 */
+      .titlebar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        height: 46px;
+        padding: 0 16px;
+        border-bottom: 1px solid var(--border-subtle);
+        background: var(--surface-canvas);
+      }
+      .titlebar-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .lights {
+        display: flex;
+        gap: 7px;
+        margin-right: 6px;
+      }
+      .lights i {
+        width: 11px;
+        height: 11px;
+        border-radius: 50%;
+        background: var(--border-strong);
+      }
+      .page-title {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .chip {
+        font-size: 11px;
+        color: var(--text-muted);
+        padding: 1px 7px;
+        border: 1px solid var(--border-subtle);
+        border-radius: 999px;
+      }
+      .titlebar-right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      /* 分段控件 */
+      .segmented {
+        display: inline-grid;
+        grid-auto-flow: column;
+        position: relative;
+        border: 1px solid var(--border-subtle);
+        background: var(--surface-subtle);
+        border-radius: 6px;
+        padding: 2px;
+      }
+      .segmented span {
+        position: relative;
+        z-index: 1;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        white-space: nowrap;
+      }
+      .segmented span.active {
+        color: var(--text-primary);
+      }
+      .segmented .thumb {
+        position: absolute;
+        z-index: 0;
+        inset: 2px auto 2px 2px;
+        width: calc((100% - 4px) / 4);
+        border-radius: 4px;
+        background: var(--segment-thumb);
+        box-shadow: var(--segment-thumb-shadow);
+      }
+
+      .btn {
+        font-size: 12px;
+        padding: 4px 10px;
+        border-radius: 6px;
+        border: 1px solid var(--border-strong);
+        background: var(--surface-card);
+        color: var(--text-primary);
+        white-space: nowrap;
+      }
+      .btn.primary {
+        background: var(--primary-bg);
+        color: var(--primary-fg);
+        border-color: transparent;
+      }
+      .btn.ghost {
+        border-color: transparent;
+        background: transparent;
+        color: var(--text-secondary);
+        padding: 4px 6px;
+      }
+      .btn.icon {
+        padding: 4px 7px;
+      }
+
+      /* 上下文条（匹配顺序） */
+      .rail {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 7px 16px;
+        border-bottom: 1px solid var(--border-subtle);
+        font-size: 11px;
+        color: var(--text-muted);
+      }
+      .rail-chain {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .rail-label {
+        color: var(--text-muted);
+        margin-right: 2px;
+      }
+      .rail-step {
+        color: var(--text-secondary);
+        cursor: pointer;
+        border-bottom: 1px solid transparent;
+      }
+      .rail-step.current {
+        color: var(--text-primary);
+        font-weight: 500;
+      }
+      .rail-step .n {
+        color: var(--text-muted);
+        margin-left: 4px;
+      }
+      .rail-arrow {
+        color: var(--border-strong);
+      }
+      .rail-side {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      /* 视图工具条 */
+      .toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 8px 16px;
+        border-bottom: 1px solid var(--border-subtle);
+      }
+      .toolbar-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .search {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        height: 24px;
+        padding: 0 8px;
+        min-width: 200px;
+        border: 1px solid var(--border-subtle);
+        border-radius: 6px;
+        background: var(--surface-input);
+        color: var(--text-muted);
+        font-size: 12px;
+      }
+
+      /* 规则表 */
+      .table {
+        flex: 1;
+        min-height: 0;
+      }
+      .thead,
+      .row {
+        display: grid;
+        grid-template-columns: 32px 84px minmax(0, 1fr) 120px 152px;
+        align-items: center;
+        gap: 10px;
+        padding: 0 16px;
+      }
+      .thead {
+        height: 28px;
+        font-size: 11px;
+        color: var(--text-muted);
+        border-bottom: 1px solid var(--border-subtle);
+        background: color-mix(in srgb, var(--surface-subtle) 40%, transparent);
+      }
+      .row {
+        min-height: 46px;
+        border-bottom: 1px solid var(--border-subtle);
+        font-size: 12px;
+      }
+      .row:hover {
+        background: color-mix(in srgb, var(--surface-subtle) 40%, transparent);
+      }
+      .row .num {
+        text-align: center;
+        color: var(--text-muted);
+        font-size: 11px;
+      }
+      .rule-main {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .rule-cond {
+        font-family: var(--mono);
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .rule-note {
+        font-size: 11px;
+        color: var(--text-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .badge {
+        display: inline-block;
+        max-width: 100%;
+        padding: 1px 7px;
+        border-radius: 5px;
+        border: 1px solid var(--border-subtle);
+        background: var(--surface-subtle);
+        color: var(--text-secondary);
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .badge.warn {
+        color: var(--warning);
+        border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+        background: color-mix(in srgb, var(--warning) 12%, transparent);
+      }
+      .thead > :nth-child(4),
+      .row > :nth-child(4) {
+        justify-self: end;
+        text-align: right;
+      }
+      .actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 2px;
+        color: var(--text-muted);
+      }
+      .actions i {
+        width: 16px;
+        height: 16px;
+        border-radius: 4px;
+        background: var(--border-subtle);
+      }
+      .actions i.danger {
+        background: color-mix(in srgb, var(--danger) 45%, transparent);
+      }
+      .switch {
+        width: 22px;
+        height: 13px;
+        border-radius: 999px;
+        background: var(--border-strong);
+        position: relative;
+      }
+      .switch.on {
+        background: var(--accent);
+      }
+      .switch::after {
+        content: "";
+        position: absolute;
+        top: 1.5px;
+        left: 1.5px;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        background: #fff;
+      }
+      .switch.on::after {
+        left: 10.5px;
+      }
+
+      /* 空状态 */
+      .empty {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 48px 16px;
+        text-align: center;
+        color: var(--text-muted);
+      }
+      .empty .glyph {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        border: 1px solid var(--border-subtle);
+        background: var(--surface-subtle);
+      }
+      .empty .t {
+        font-size: 13px;
+        color: var(--text-secondary);
+      }
+      .empty .d {
+        font-size: 12px;
+        max-width: 320px;
+      }
+      .empty .link {
+        font-size: 12px;
+        color: var(--accent);
+      }
+
+      /* 底部保存条 */
+      .savebar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 9px 16px;
+        border-top: 1px solid var(--border-strong);
+        background: var(--surface-card);
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+      .savebar .actions {
+        gap: 8px;
+      }
+      .savebar .btn {
+        padding: 4px 12px;
+      }
+      .savebar .btn.primary {
+        padding: 4px 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="doc-head">
+      <h1>分流规则页 · UX 重设计视觉稿</h1>
+      <p>
+        提案 v1 · 配套说明见 <span class="mono">docs/ux/rules-page-redesign.md</span> ·
+        颜色、字号取自 <span class="mono">src/styles/globals.css</span> 的设计令牌
+      </p>
+      <div class="doc-controls">
+        <button id="theme-toggle">切换浅色 / 深色</button>
+        <span class="caption muted">仅视觉稿，不改动应用代码</span>
+      </div>
+    </header>
+
+    <!-- ① 我的规则 · 空状态 -->
+    <section class="frame">
+      <h2>① 我的规则 · 空状态<small>对应你贴的截图，问题最集中的一屏</small></h2>
+      <p class="lead">
+        取消了「我的规则 0 排在配置规则之前」这一行重复标题、孤立的「645
+        条只读规则」尾注，以及一排等权重的按钮；匹配顺序被提到页面上方成为唯一的上下文条。
+      </p>
+      <div class="window">
+        <aside class="sidebar">
+          <div class="nav-item"><i class="dot"></i>概览</div>
+          <div class="nav-item"><i class="dot"></i>代理</div>
+          <div class="nav-item"><i class="dot"></i>策略</div>
+          <div class="nav-item active"><i class="dot"></i>规则</div>
+          <div class="nav-item"><i class="dot"></i>订阅</div>
+          <div class="nav-item"><i class="dot"></i>连接</div>
+          <div class="nav-item"><i class="dot"></i>流量</div>
+          <div class="nav-item"><i class="dot"></i>日志</div>
+          <div class="nav-item"><i class="dot"></i>设置</div>
+        </aside>
+        <div class="main">
+          <div class="titlebar">
+            <div class="titlebar-left">
+              <div class="lights"><i></i><i></i><i></i></div>
+              <span class="page-title">分流规则</span>
+              <span class="chip mono">s2.trojanflare.one</span>
+            </div>
+            <div class="titlebar-right">
+              <span class="btn ghost">目标诊断</span>
+              <div class="segmented">
+                <span class="thumb"></span>
+                <span class="active">我的规则</span>
+                <span>订阅规则</span>
+                <span>远程规则</span>
+                <span>生效规则</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="rail">
+            <div class="rail-chain">
+              <span class="rail-label">匹配顺序</span>
+              <span class="rail-step current">我的规则<span class="n mono">0</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step">远程规则<span class="n mono">0</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step">订阅规则<span class="n mono">645</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step">兜底 MATCH</span>
+            </div>
+            <div class="rail-side">
+              <span class="caption">内核运行中</span>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="toolbar-right" style="width: 100%; justify-content: flex-end">
+              <span class="btn ghost">场景模板</span>
+              <span class="btn ghost">按应用分流</span>
+              <span class="btn primary">＋ 添加规则</span>
+            </div>
+          </div>
+
+          <div class="empty">
+            <div class="glyph"></div>
+            <div class="t">还没有自定义规则</div>
+            <div class="d">自定义规则排在订阅规则之前，优先匹配。</div>
+            <div class="link">从场景模板开始 →</div>
+          </div>
+        </div>
+      </div>
+      <ul class="notes">
+        <li>
+          <b>匹配顺序条</b>取代了原来两处碎文案（「排在配置规则之前」+「另有 645
+          条只读规则」），并把顺序变成可点击的导航。
+        </li>
+        <li>
+          <b>场景模板 / 按应用分流</b>降级为文字按钮，只留一个实心主操作「添加规则」，按钮墙消失。
+        </li>
+        <li>
+          <b>误伤诊断 / 测试规则</b
+          >不再常驻：误伤诊断只在真有疑似项时出现（带角标），规则测试并入「目标诊断」抽屉。
+        </li>
+        <li>空状态只解释语义（谁先谁后），动作统一在工具条，避免同一屏出现两套 CTA。</li>
+      </ul>
+    </section>
+
+    <!-- ② 我的规则 · 有规则 + 未保存 -->
+    <section class="frame">
+      <h2>② 我的规则 · 有规则且有未保存改动</h2>
+      <p class="lead">
+        列表改成与「订阅规则 / 生效规则」完全一致的列语法（# / 规则 /
+        目标），切换标签页视线不用重新定位；未保存提示从顶部横幅改为底部保存条，不再把内容顶下去。
+      </p>
+      <div class="window">
+        <aside class="sidebar">
+          <div class="nav-item"><i class="dot"></i>概览</div>
+          <div class="nav-item"><i class="dot"></i>代理</div>
+          <div class="nav-item"><i class="dot"></i>策略</div>
+          <div class="nav-item active"><i class="dot"></i>规则</div>
+          <div class="nav-item"><i class="dot"></i>订阅</div>
+          <div class="nav-item"><i class="dot"></i>连接</div>
+          <div class="nav-item"><i class="dot"></i>流量</div>
+          <div class="nav-item"><i class="dot"></i>日志</div>
+          <div class="nav-item"><i class="dot"></i>设置</div>
+        </aside>
+        <div class="main">
+          <div class="titlebar">
+            <div class="titlebar-left">
+              <div class="lights"><i></i><i></i><i></i></div>
+              <span class="page-title">分流规则</span>
+              <span class="chip mono">s2.trojanflare.one</span>
+            </div>
+            <div class="titlebar-right">
+              <span class="btn ghost">目标诊断</span>
+              <div class="segmented">
+                <span class="thumb"></span>
+                <span class="active">我的规则</span>
+                <span>订阅规则</span>
+                <span>远程规则</span>
+                <span>生效规则</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="rail">
+            <div class="rail-chain">
+              <span class="rail-label">匹配顺序</span>
+              <span class="rail-step current">我的规则<span class="n mono">3</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step">远程规则<span class="n mono">1</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step">订阅规则<span class="n mono">645</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step">兜底 MATCH</span>
+            </div>
+            <div class="rail-side">
+              <span class="caption" style="color: var(--warning)">2 条改动未保存</span>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="toolbar-right" style="width: 100%; justify-content: flex-end">
+              <span class="search">⌕ 搜索我的规则</span>
+              <span class="btn ghost">场景模板</span>
+              <span class="btn ghost">按应用分流</span>
+              <span class="btn ghost"
+                >误伤诊断 <span class="badge warn" style="margin-left: 4px">2</span></span
+              >
+              <span class="btn primary">＋ 添加规则</span>
+            </div>
+          </div>
+
+          <div class="table">
+            <div class="thead">
+              <span class="num">#</span>
+              <span></span>
+              <span>规则</span>
+              <span>策略</span>
+              <span></span>
+            </div>
+            <div class="row">
+              <span class="num mono">1</span>
+              <span class="switch on" style="justify-self: center"></span>
+              <span class="rule-main">
+                <span class="rule-cond">DOMAIN-SUFFIX,openai.com</span>
+                <span class="rule-note">手动添加 · 早于订阅规则命中</span>
+              </span>
+              <span><span class="badge">AI 服务</span></span>
+              <span class="actions"><i></i><i></i><i></i><i class="danger"></i></span>
+            </div>
+            <div class="row">
+              <span class="num mono">2</span>
+              <span class="switch on"></span>
+              <span class="rule-main">
+                <span class="rule-cond">PROCESS-NAME,Discord</span>
+                <span class="rule-note">按应用分流</span>
+              </span>
+              <span><span class="badge">AI 服务</span></span>
+              <span class="actions"><i></i><i></i><i></i><i class="danger"></i></span>
+            </div>
+            <div class="row" style="opacity: 0.55">
+              <span class="num mono">3</span>
+              <span class="switch"></span>
+              <span class="rule-main">
+                <span class="rule-cond">DOMAIN-SUFFIX,api.github.com</span>
+                <span class="rule-note">已停用</span>
+              </span>
+              <span><span class="badge">DIRECT</span></span>
+              <span class="actions"><i></i><i></i><i></i><i class="danger"></i></span>
+            </div>
+          </div>
+
+          <div class="savebar">
+            <span>有 <span class="mono">2</span> 条未保存的更改，运行时仍使用已保存的规则。</span>
+            <span class="actions">
+              <span class="btn">放弃</span>
+              <span class="btn primary">保存并应用</span>
+            </span>
+          </div>
+        </div>
+      </div>
+      <ul class="notes">
+        <li>
+          <b>列语法统一</b>：我的规则 / 订阅规则 / 生效规则统一为「# / 规则 /
+          目标」，目标固定右对齐成列，不再有的在第二行、有的在右侧。
+        </li>
+        <li>
+          <b>误伤诊断按需出现</b>：只有存在疑似误伤时才在工具条出现（带角标），其余时候完全不占位。
+        </li>
+        <li>
+          <b>保存条吸底</b
+          >：草稿存在时常驻底部，主操作「保存并应用」永远在拇指位置，且不再因横幅插入而改变列表高度。
+        </li>
+        <li>
+          行内操作（上下移 / 编辑 / 删除）维持常驻可见，不做 hover 才出现，避免键盘与触屏不可达。
+        </li>
+      </ul>
+    </section>
+
+    <!-- ③ 订阅规则 -->
+    <section class="frame">
+      <h2>③ 订阅规则 · 只读</h2>
+      <p class="lead">
+        只读属性从「徽章」升级为整列语义：目标列右侧固定显示只读标识，工具条只保留筛选，不再有标题行重复标签页名。
+      </p>
+      <div class="window">
+        <aside class="sidebar">
+          <div class="nav-item"><i class="dot"></i>概览</div>
+          <div class="nav-item"><i class="dot"></i>代理</div>
+          <div class="nav-item"><i class="dot"></i>策略</div>
+          <div class="nav-item active"><i class="dot"></i>规则</div>
+          <div class="nav-item"><i class="dot"></i>订阅</div>
+          <div class="nav-item"><i class="dot"></i>连接</div>
+          <div class="nav-item"><i class="dot"></i>流量</div>
+          <div class="nav-item"><i class="dot"></i>日志</div>
+          <div class="nav-item"><i class="dot"></i>设置</div>
+        </aside>
+        <div class="main">
+          <div class="titlebar">
+            <div class="titlebar-left">
+              <div class="lights"><i></i><i></i><i></i></div>
+              <span class="page-title">分流规则</span>
+              <span class="chip mono">s2.trojanflare.one</span>
+            </div>
+            <div class="titlebar-right">
+              <span class="btn ghost">目标诊断</span>
+              <div class="segmented">
+                <span class="thumb" style="transform: translateX(100%)"></span>
+                <span>我的规则</span>
+                <span class="active">订阅规则</span>
+                <span>远程规则</span>
+                <span>生效规则</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="rail">
+            <div class="rail-chain">
+              <span class="rail-label">匹配顺序</span>
+              <span class="rail-step">我的规则<span class="n mono">3</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step">远程规则<span class="n mono">1</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step current">订阅规则<span class="n mono">645</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step">兜底 MATCH</span>
+            </div>
+            <div class="rail-side">
+              <span class="caption">只读 · 来自订阅</span>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="toolbar-right" style="width: 100%; justify-content: flex-end">
+              <span class="search">⌕ 搜索规则类型、内容或策略</span>
+              <span class="btn">全部来源 · 1</span>
+              <span class="btn">全部类型 · 8</span>
+            </div>
+          </div>
+
+          <div class="table">
+            <div class="thead">
+              <span class="num">#</span>
+              <span></span>
+              <span>规则</span>
+              <span>策略</span>
+              <span></span>
+            </div>
+            <div class="row">
+              <span class="num mono">1</span>
+              <span></span>
+              <span class="rule-main">
+                <span class="rule-cond">DOMAIN-SUFFIX,taobao.com</span>
+                <span class="rule-note">来自 s2.trojanflare.one</span>
+              </span>
+              <span><span class="badge">DIRECT</span></span>
+              <span class="actions"></span>
+            </div>
+            <div class="row">
+              <span class="num mono">2</span>
+              <span></span>
+              <span class="rule-main">
+                <span class="rule-cond">GEOIP,CN</span>
+                <span class="rule-note">来自 s2.trojanflare.one</span>
+              </span>
+              <span><span class="badge">DIRECT</span></span>
+              <span class="actions"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <ul class="notes">
+        <li>
+          <b>不再重复「订阅规则 / 只读 / 645 条」标题行</b
+          >：标签页已说明视图，匹配顺序条已给出条数，只读属性在右上角常量位提示。
+        </li>
+        <li>筛选器（来源 / 类型）与搜索统一右对齐，与其他标签页同一节奏。</li>
+      </ul>
+    </section>
+
+    <!-- ④ 生效规则 -->
+    <section class="frame">
+      <h2>④ 生效规则 · 内核已载入</h2>
+      <p class="lead">
+        保留命中统计与「来源」列，但把匹配顺序条的定位改为「计划顺序」，运行时若与计划不一致用角标提示差异，而不是另起一条警告横幅。
+      </p>
+      <div class="window">
+        <aside class="sidebar">
+          <div class="nav-item"><i class="dot"></i>概览</div>
+          <div class="nav-item"><i class="dot"></i>代理</div>
+          <div class="nav-item"><i class="dot"></i>策略</div>
+          <div class="nav-item active"><i class="dot"></i>规则</div>
+          <div class="nav-item"><i class="dot"></i>订阅</div>
+          <div class="nav-item"><i class="dot"></i>连接</div>
+          <div class="nav-item"><i class="dot"></i>流量</div>
+          <div class="nav-item"><i class="dot"></i>日志</div>
+          <div class="nav-item"><i class="dot"></i>设置</div>
+        </aside>
+        <div class="main">
+          <div class="titlebar">
+            <div class="titlebar-left">
+              <div class="lights"><i></i><i></i><i></i></div>
+              <span class="page-title">分流规则</span>
+              <span class="chip mono">s2.trojanflare.one</span>
+            </div>
+            <div class="titlebar-right">
+              <span class="btn ghost">目标诊断</span>
+              <div class="segmented">
+                <span class="thumb" style="transform: translateX(300%)"></span>
+                <span>我的规则</span>
+                <span>订阅规则</span>
+                <span>远程规则</span>
+                <span class="active">生效规则</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="rail">
+            <div class="rail-chain">
+              <span class="rail-label">匹配顺序</span>
+              <span class="rail-step">我的规则<span class="n mono">3</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step">远程规则<span class="n mono">1</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step">订阅规则<span class="n mono">645</span></span>
+              <span class="rail-arrow">→</span>
+              <span class="rail-step">兜底 MATCH</span>
+            </div>
+            <div class="rail-side">
+              <span class="caption">已载入 <span class="mono">650</span> 条 · 读取于 12:31</span>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <div class="toolbar-right" style="width: 100%; justify-content: flex-end">
+              <span class="search">⌕ 搜索类型、内容或策略</span>
+              <span class="btn">全部来源</span>
+              <span class="btn">按匹配顺序</span>
+              <span class="btn icon">↻</span>
+            </div>
+          </div>
+
+          <div class="table">
+            <div class="thead">
+              <span class="num">#</span>
+              <span style="text-align: center">来源</span>
+              <span>规则</span>
+              <span>目标</span>
+              <span></span>
+            </div>
+            <div class="row">
+              <span class="num mono">1</span>
+              <span class="caption secondary" style="text-align: center">我的规则</span>
+              <span class="rule-main">
+                <span class="rule-cond">DOMAIN-SUFFIX,openai.com</span>
+                <span class="rule-note">命中 128 次</span>
+              </span>
+              <span><span class="badge">AI 服务</span></span>
+              <span class="actions"></span>
+            </div>
+            <div class="row">
+              <span class="num mono">2</span>
+              <span class="caption secondary" style="text-align: center">订阅</span>
+              <span class="rule-main">
+                <span class="rule-cond">DOMAIN-SUFFIX,taobao.com</span>
+                <span class="rule-note">命中 42 次</span>
+              </span>
+              <span><span class="badge">DIRECT</span></span>
+              <span class="actions"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <ul class="notes">
+        <li>
+          <b>计划顺序 vs 实际载入</b
+          >：顺序条始终描述「计划」，运行时条数与差异放在右侧常量位，避免两条互相打架的说明。
+        </li>
+        <li>命中统计沿用现有实现，不在本次改动范围内。</li>
+      </ul>
+    </section>
+
+    <script>
+      const toggle = document.getElementById("theme-toggle");
+      toggle.addEventListener("click", () => {
+        const root = document.documentElement;
+        root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+      });
+    </script>
+  </body>
+</html>

@@ -251,9 +251,73 @@ describe("RulesPage v2 integration", () => {
     expect(screen.queryByRole("dialog", { name: "误伤诊断" })).toBeNull();
     expect(useAppStore.getState().openTargetDiagnostics).toHaveBeenCalledWith("item.jd.com");
 
-    await user.click(screen.getByRole("radio", { name: "运行规则" }));
+    await user.click(screen.getByRole("radio", { name: "生效规则" }));
     await user.click(await screen.findByRole("button", { name: "排查误伤" }));
     expect(screen.getByRole("dialog", { name: "误伤诊断" })).toBeTruthy();
+  });
+
+  it("navigates via the order rail and pins the bottom save bar while dirty", async () => {
+    const user = userEvent.setup();
+    const dirtyDraft: OverrideFileV2 = {
+      ...initialOverrides,
+      rules: [
+        ...initialOverrides.rules,
+        {
+          id: "r-new",
+          condition: "DOMAIN-SUFFIX,new.test",
+          target: { kind: "builtin", name: "DIRECT" },
+          modifiers: [],
+          enabled: true,
+        },
+      ],
+    };
+    useAppStore.setState({ policySaved: initialOverrides, policyDraft: dirtyDraft });
+    render(<RulesPage />);
+
+    expect(screen.getByRole("navigation", { name: "规则匹配顺序" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /我的规则/ }).getAttribute("aria-current")).toBe(
+      "true"
+    );
+    expect(screen.getByText("1 条改动未保存")).toBeTruthy();
+    expect(screen.getByText("有 1 条未保存的更改，运行时仍使用已保存的规则。")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /订阅规则/ }));
+    expect(screen.getByRole("radio", { name: "订阅规则" }).getAttribute("aria-checked")).toBe(
+      "true"
+    );
+    expect(screen.getByRole("button", { name: /订阅规则/ }).getAttribute("aria-current")).toBe(
+      "true"
+    );
+  });
+
+  it("hides diagnostics and the save bar when there is nothing to fix or save", () => {
+    render(<RulesPage />);
+
+    expect(screen.queryByRole("button", { name: /误伤诊断/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "保存并应用" })).toBeNull();
+    expect(screen.queryByText(/未保存的更改/)).toBeNull();
+  });
+
+  it("explains the match order in the empty state and links to the templates", async () => {
+    const user = userEvent.setup();
+    useAppStore.setState({
+      policySaved: { ...initialOverrides, rules: [] },
+      policyDraft: { ...initialOverrides, rules: [] },
+    });
+    render(<RulesPage />);
+
+    expect(screen.getByText("还没有自定义规则")).toBeTruthy();
+    expect(screen.getByText("自定义规则排在订阅规则之前，优先匹配。")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: /从场景模板开始/ }));
+    expect(screen.getByRole("dialog", { name: "规则场景模板" })).toBeTruthy();
+  });
+
+  it("renders a shared column header for the rule list", () => {
+    render(<RulesPage />);
+
+    expect(screen.getByText("规则")).toBeTruthy();
+    expect(screen.getByText("策略")).toBeTruthy();
   });
 
   it("opens app split routing drawer and adds a manual process rule into draft", async () => {

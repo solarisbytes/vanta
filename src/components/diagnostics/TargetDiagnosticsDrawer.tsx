@@ -14,14 +14,17 @@ import {
   RightDrawer,
 } from "@/components/ui";
 import { showErrorToast } from "@/lib/toast";
+import { canonicalEqual } from "@/lib/policyDraft";
 import { resolveEffectiveRoute } from "@/lib/proxyGroupGraph";
-import { runEgressDiagnostics, runNetworkDiagnostics } from "@/services/tauri";
+import { targetVariant } from "@/lib/ruleRuntime";
+import { runEgressDiagnostics, runNetworkDiagnostics, testRuleMatch } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
 import type {
   DiagnosticEgressIpStage,
   NetworkDiagnosticsReport,
   ProxyGroup,
   ProxyMode,
+  RuleTestResult,
 } from "@/types/vanta";
 
 const NON_PROBEABLE_DIAGNOSTIC_TARGETS = new Set(["", "GLOBAL", "REJECT", "REJECT-DROP"]);
@@ -84,24 +87,35 @@ export function TargetDiagnosticsDrawer() {
   const close = useAppStore((s) => s.closeTargetDiagnostics);
   const coreRunning = useAppStore((s) => s.coreRunning);
   const pushToast = useAppStore((s) => s.pushToast);
+  const policyDraft = useAppStore((s) => s.policyDraft);
+  const policySaved = useAppStore((s) => s.policySaved);
+  const draftDirty = !canonicalEqual(policyDraft, policySaved);
 
   const [input, setInput] = useState("");
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<NetworkDiagnosticsReport | null>(null);
+  const [draftMatch, setDraftMatch] = useState<RuleTestResult | null>(null);
+  const [draftMatchError, setDraftMatchError] = useState<string | null>(null);
+  const [draftTesting, setDraftTesting] = useState(false);
   const [egress, setEgress] = useState<DiagnosticEgressIpStage | null>(null);
   const [egressLoading, setEgressLoading] = useState(false);
   const lastAutoKeyRef = useRef<string | null>(null);
   const runSeqRef = useRef(0);
+  const draftSeqRef = useRef(0);
   const egressSeqRef = useRef(0);
   const runTargetRef = useRef<string | null>(null);
 
   const resetResults = useCallback(() => {
     runSeqRef.current += 1;
+    draftSeqRef.current += 1;
     egressSeqRef.current += 1;
     runTargetRef.current = null;
     setRunning(false);
+    setDraftTesting(false);
     setEgressLoading(false);
     setReport(null);
+    setDraftMatch(null);
+    setDraftMatchError(null);
     setEgress(null);
   }, []);
 
@@ -168,6 +182,35 @@ export function TargetDiagnosticsDrawer() {
     [pushToast, t]
   );
 
+  const runDraftRuleTest = useCallback(
+    async (rawTarget: string) => {
+      const trimmed = rawTarget.trim();
+      if (!trimmed) {
+        setDraftMatch(null);
+        setDraftMatchError(null);
+        return;
+      }
+      const seq = ++draftSeqRef.current;
+      setDraftTesting(true);
+      setDraftMatch(null);
+      setDraftMatchError(null);
+      try {
+        const result = await testRuleMatch(trimmed, useAppStore.getState().policyDraft.rules);
+        if (seq !== draftSeqRef.current) return;
+        if (!result) throw new Error(t("rules.test.unavailable"));
+        setDraftMatch(result);
+      } catch (err) {
+        if (seq !== draftSeqRef.current) return;
+        setDraftMatchError(
+          err instanceof Error ? err.message : t("rules.test.error", { error: String(err) })
+        );
+      } finally {
+        if (seq === draftSeqRef.current) setDraftTesting(false);
+      }
+    },
+    [t]
+  );
+
   const runEgressLookup = async () => {
     const seq = ++egressSeqRef.current;
     setEgress(null);
@@ -201,13 +244,15 @@ export function TargetDiagnosticsDrawer() {
     if (lastAutoKeyRef.current !== key) {
       lastAutoKeyRef.current = key;
       void runDiagnosis(trimmed, state.probeNode);
+      void runDraftRuleTest(trimmed);
     }
-  }, [state.open, state.target, state.probeNode, runDiagnosis, resetResults]);
+  }, [state.open, state.target, state.probeNode, runDiagnosis, runDraftRuleTest, resetResults]);
 
   const dns = report?.dns;
   const rule = report?.ruleMatch;
   const connectivity = report?.connectivity;
   const routeChain = report?.routeChain ?? [];
+  const hasTarget = input.trim().length > 0;
 
   function renderDnsContent() {
     if (!dns) {
@@ -245,6 +290,48 @@ export function TargetDiagnosticsDrawer() {
     );
   }
 
+  function renderDraftSection() {
+    return (
+      <DrawerSection
+        title={t("targetDiagnostics.draft.title")}
+        description={t("rules.test.subtitle")}
+      >
+        {draftTesting ? (
+          <p className="text-xs text-fg-muted">{t("rules.runtime.summary.loading")}</p>
+        ) : draftMatchError ? (
+          <p role="alert" className="text-xs break-words text-danger">
+            {draftMatchError}
+          </p>
+        ) : draftMatch?.matched ? (
+          <div className="space-y-1 rounded-md border border-line bg-subtle/30 p-2.5">
+            <div className="flex flex-wrap items-center gap-2 text-caption text-fg-muted">
+              <Num>#{draftMatch.matched.position}</Num>
+              <Badge variant="neutral">
+                {t(`rules.runtime.sources.${draftMatch.matched.source}`)}
+              </Badge>
+              <span>
+                {t("rules.test.targetLabel")}：
+                <Badge variant={targetVariant(draftMatch.matched.target)} mono>
+                  {draftMatch.matched.target}
+                </Badge>
+              </span>
+            </div>
+            <Num as="code" className="block break-all text-caption text-fg-secondary">
+              {draftMatch.matched.line}
+            </Num>
+            {draftMatch.approximate && (
+              <p className="text-caption text-warning">
+                {t("rules.test.approximate", { count: draftMatch.skippedUnsupported })}
+              </p>
+            )}
+          </div>
+        ) : (
+          <p className="text-xs text-fg-muted">{draftMatch ? t("rules.test.noMatch") : "—"}</p>
+        )}
+      </DrawerSection>
+    );
+  }
+
   return (
     <RightDrawer
       open={state.open}
@@ -259,6 +346,7 @@ export function TargetDiagnosticsDrawer() {
           onSubmit={(e) => {
             e.preventDefault();
             void runDiagnosis(input, null);
+            void runDraftRuleTest(input);
           }}
         >
           <Input
@@ -326,6 +414,8 @@ export function TargetDiagnosticsDrawer() {
               )}
             </DrawerSection>
 
+            {draftDirty && hasTarget && renderDraftSection()}
+
             <DrawerSection title={t("targetDiagnostics.route.title")}>
               {routeChain.length === 0 ? (
                 <p className="text-xs text-fg-muted">{t("targetDiagnostics.route.none")}</p>
@@ -370,6 +460,8 @@ export function TargetDiagnosticsDrawer() {
             </DrawerSection>
           </>
         )}
+
+        {!report && hasTarget && renderDraftSection()}
 
         <DrawerSection
           title={t("targetDiagnostics.egress.title")}

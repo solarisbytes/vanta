@@ -557,10 +557,7 @@ export function RemoteRulesSection() {
 
   return (
     <section className="flex flex-col gap-2" aria-label={t("rules.remote.section")}>
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-caption text-fg-muted">
-          {!loading && t("rules.remote.summary", { count: sources.length })}
-        </div>
+      <div className="flex items-center justify-end gap-2">
         <Button size="sm" variant="secondary" disabled={!desktop} onClick={openAddModal}>
           <Icon icon={Plus} />
           {t("rules.remote.add")}

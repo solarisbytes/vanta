@@ -9,7 +9,7 @@ import {
   type RuntimeRuleSource,
 } from "@/lib/ruleRuntime";
 import { cn } from "@/lib/cn";
-import { formatClockTime, formatRelativeTime } from "@/lib/format";
+import { formatRelativeTime } from "@/lib/format";
 import {
   Badge,
   Button,
@@ -29,10 +29,8 @@ import {
 } from "@/components/ui";
 import type { ProxyMode, RuleItem, RuleProviderSummary } from "@/types/vanta";
 import { RuleProviderDrawer } from "./RuleProviderDrawer";
-import { RuleToolbar } from "./RuleToolbar";
+import { RULE_GRID_COLS } from "./ruleGrid";
 import type { RuntimeRulesState, WorkspaceState } from "./useRulesData";
-
-const GRID_COLS = "grid-cols-[2rem_5.25rem_minmax(0,1fr)_7.5rem] gap-3 px-3";
 
 const SOURCE_LABEL_KEY: Record<
   RuntimeRuleSource,
@@ -91,33 +89,6 @@ function providerSummary(
   });
 }
 
-function formatRuntimeSummary(
-  t: TFunction,
-  runtime: RuntimeRulesState,
-  workspaceReady: boolean,
-  converged: boolean,
-  mode: ProxyMode
-): string | null {
-  if (runtime.loading) return t("rules.runtime.summary.loading");
-  if (runtime.fetchedAt === null || runtime.error) return null;
-
-  let statusPart: string | null = null;
-  if (workspaceReady && converged) {
-    statusPart =
-      mode === "rule" ? t("rules.runtime.summary.applied") : t("rules.runtime.summary.loaded");
-  }
-
-  return [
-    statusPart,
-    t("rules.runtime.summary.count", { count: runtime.rules.length }),
-    t("rules.runtime.summary.fetchedAt", {
-      time: formatClockTime(new Date(runtime.fetchedAt)),
-    }),
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
 export function RuntimeRules({
   workspace,
   runtime,
@@ -146,7 +117,6 @@ export function RuntimeRules({
     () => alignRuntimeRules(workspace.data?.expectedRules ?? [], runtime.rules),
     [workspace.data, runtime.rules]
   );
-  const summary = formatRuntimeSummary(t, runtime, workspaceReady, alignment.converged, mode);
 
   const takenOverRules = useMemo(() => {
     const byRuleId = new Map<string, string>();
@@ -284,18 +254,19 @@ export function RuntimeRules({
             </Toolbar>
           </section>
         )}
-        <ListHeaderRow className={GRID_COLS} aria-hidden="true">
+        <ListHeaderRow className={RULE_GRID_COLS} aria-hidden="true">
           <span className="text-center">#</span>
           <span className="text-center">{t("rules.columns.source")}</span>
           <span className="text-left">{t("rules.columns.rule")}</span>
           <span className="text-right">{t("rules.columns.target")}</span>
+          <span />
         </ListHeaderRow>
         <VirtualList
           items={visibleRows}
           estimateSize={46}
           overscan={12}
           className="min-h-0 flex-1 overflow-y-auto"
-          rowClassName={cn(LIST_GRID_ROW_CLASS, GRID_COLS)}
+          rowClassName={cn(LIST_GRID_ROW_CLASS, RULE_GRID_COLS)}
           empty={
             <EmptyState className="px-3">
               {runtime.rules.length === 0
@@ -372,6 +343,7 @@ export function RuntimeRules({
                 >
                   {rule.proxy || "—"}
                 </Badge>
+                <span />
               </>
             );
           }}
@@ -382,11 +354,7 @@ export function RuntimeRules({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      <RuleToolbar>
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 className="text-xs font-semibold text-fg">{t("rules.runtime.title")}</h2>
-          {summary && <Num className="text-caption text-fg-muted">{summary}</Num>}
-        </div>
+      <Toolbar className="justify-end">
         <ToolbarGroup>
           <SearchInput
             value={query}
@@ -438,7 +406,7 @@ export function RuntimeRules({
             <Icon icon={RefreshCw} className={cn(runtime.loading && "animate-spin")} />
           </Button>
         </ToolbarGroup>
-      </RuleToolbar>
+      </Toolbar>
 
       {coreRunning && mode !== "rule" && (
         <InlineAlert variant="warning">

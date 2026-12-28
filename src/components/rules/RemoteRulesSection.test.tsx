@@ -103,7 +103,6 @@ describe("RemoteRulesSection", () => {
     const user = userEvent.setup();
     render(<RemoteRulesSection />);
     expect(await screen.findByText("常用规则")).toBeTruthy();
-    expect(screen.getByText("共 1 个来源")).toBeTruthy();
     expect(screen.getByText("代理 → 主策略组")).toBeTruthy();
     expect(screen.getByText(/YouTube · classical\/yaml · proxy → 主策略组/)).toBeTruthy();
 

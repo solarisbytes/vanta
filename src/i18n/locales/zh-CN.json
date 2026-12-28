@@ -1508,14 +1508,34 @@
         "mine": "我的规则",
         "profile": "订阅规则",
         "remote": "远程规则",
-        "runtime": "运行规则"
+        "runtime": "生效规则"
       },
-      "unsavedNotice": "有未保存的更改。运行时仍使用已保存的规则。",
       "discard": "放弃",
       "apply": "保存并应用",
       "applying": "校验并重载中…",
       "dismissErrorAria": "关闭错误提示",
-      "saveErrorPrefix": "保存失败，配置未更改："
+      "saveErrorPrefix": "保存失败，配置未更改：",
+      "rail": {
+        "ariaLabel": "规则匹配顺序",
+        "label": "匹配顺序",
+        "mine": "我的规则",
+        "remote": "远程规则",
+        "profile": "订阅规则",
+        "fallback": "兜底 MATCH",
+        "coreRunning": "内核运行中",
+        "coreStopped": "内核未运行",
+        "dirtyCount_one": "{{count}} 条改动未保存",
+        "dirtyCount_other": "{{count}} 条改动未保存",
+        "dirtyGeneric": "有未保存的改动",
+        "profileReadonly": "只读 · 来自订阅",
+        "loaded": "已载入 {{count}} 条 · 读取于 {{time}}",
+        "profileError": "订阅规则读取失败"
+      },
+      "savebar": {
+        "ruleChanges_one": "有 {{count}} 条未保存的更改，运行时仍使用已保存的规则。",
+        "ruleChanges_other": "有 {{count}} 条未保存的更改，运行时仍使用已保存的规则。",
+        "notice": "有未保存的更改，运行时仍使用已保存的规则。"
+      }
     },
     "columns": {
       "source": "来源",
@@ -1523,14 +1543,8 @@
       "target": "策略"
     },
     "test": {
-      "title": "规则测试",
       "subtitle": "基于当前草稿规则在本地求值",
-      "open": "测试规则",
-      "placeholder": "输入域名、URL 或 IP，查看命中的规则",
-      "action": "测试",
-      "testing": "测试中…",
       "targetLabel": "出口",
-      "matchPosition": "命中第 {{position}} 条",
       "noMatch": "未命中任何可本地求值的规则",
       "approximate_one": "前面有 {{count}} 条规则（GEOIP/GEOSITE/RULE-SET 等）无法本地求值，结果可能不准确。",
       "approximate_other": "前面有 {{count}} 条规则（GEOIP/GEOSITE/RULE-SET 等）无法本地求值，结果可能不准确。",
@@ -1614,16 +1628,12 @@
       }
     },
     "myRules": {
-      "title": "我的规则",
-      "beforeProfile": "排在配置规则之前",
       "templates": "场景模板",
       "appSplit": "按应用分流",
       "misroute": "误伤诊断",
       "add": "添加规则",
       "searchAriaLabel": "搜索我的规则",
       "searchPlaceholder": "搜索我的规则",
-      "noProfile": "请先在「订阅」页添加并启用配置，再添加自定义规则。",
-      "empty": "还没有自定义规则。",
       "noMatch": "没有匹配的规则。",
       "toggleLabel": "启用规则",
       "editLineTitle": "点击编辑规则行",
@@ -1634,16 +1644,11 @@
       "moveDown": "下移",
       "edit": "编辑",
       "delete": "删除",
-      "profile": {
-        "error": "配置规则暂时无法读取。",
-        "loading": "正在读取配置规则…",
-        "count_one": "当前配置另有 {{count}} 条只读规则，排在自定义规则之后。",
-        "count_other": "当前配置另有 {{count}} 条只读规则，排在自定义规则之后。",
-        "view": "查看配置规则"
-      }
+      "emptyTitle": "还没有自定义规则",
+      "emptyHint": "自定义规则排在订阅规则之前，优先匹配。",
+      "emptyTemplates": "从场景模板开始"
     },
     "runtime": {
-      "title": "运行时规则",
       "searchAriaLabel": "搜索运行时规则",
       "searchPlaceholder": "搜索类型、内容或策略",
       "filterAriaLabel": "筛选运行时规则来源",
@@ -1675,12 +1680,7 @@
       "refreshTitle": "刷新",
       "hitCount": "命中 {{formatted}}",
       "summary": {
-        "loading": "读取中…",
-        "applied": "已生效",
-        "loaded": "已加载",
-        "count_one": "{{count}} 条",
-        "count_other": "{{count}} 条",
-        "fetchedAt": "读取于 {{time}}"
+        "loading": "读取中…"
       },
       "modeWarning": "当前为{{mode}}模式，规则已加载，但不会参与分流。",
       "modes": {
@@ -1750,14 +1750,9 @@
       "updateFailed": "更新规则集失败"
     },
     "profile": {
-      "title": "订阅规则",
-      "readOnly": "只读",
-      "loading": "读取中…",
       "loadingRules": "正在读取订阅规则…",
       "filteredCount_one": "{{visible}} / {{total}} 条",
       "filteredCount_other": "{{visible}} / {{total}} 条",
-      "count_one": "{{count}} 条",
-      "count_other": "{{count}} 条",
       "searchAriaLabel": "搜索订阅规则",
       "searchPlaceholder": "搜索规则类型、内容或策略",
       "sourceFilterAriaLabel": "按订阅筛选规则",
@@ -1783,7 +1778,6 @@
     },
     "remote": {
       "section": "远程规则",
-      "summary": "共 {{count}} 个来源",
       "loading": "加载中…",
       "retry": "重试",
       "add": "添加远程规则",
@@ -2567,6 +2561,9 @@
       "ipLabel": "出口 IP",
       "asnLabel": "ASN / 归属",
       "asnMissing": "未安装 ASN.mmdb"
+    },
+    "draft": {
+      "title": "规则命中（草稿）"
     }
   },
   "toolkit": {

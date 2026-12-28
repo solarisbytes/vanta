@@ -2,11 +2,12 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useAppStore } from "@/stores/useAppStore";
-import type { NetworkDiagnosticsReport } from "@/types/vanta";
+import type { NetworkDiagnosticsReport, OverrideFileV2, Rule, RuleTestResult } from "@/types/vanta";
 import { TargetDiagnosticsDrawer } from "./TargetDiagnosticsDrawer";
 
 const runNetworkDiagnosticsMock = vi.fn();
 const runEgressDiagnosticsMock = vi.fn();
+const testRuleMatchMock = vi.fn();
 
 vi.mock("@/services/tauri", async () => {
   const actual = await vi.importActual<typeof import("@/services/tauri")>("@/services/tauri");
@@ -14,6 +15,7 @@ vi.mock("@/services/tauri", async () => {
     ...actual,
     runNetworkDiagnostics: (params: unknown) => runNetworkDiagnosticsMock(params),
     runEgressDiagnostics: () => runEgressDiagnosticsMock(),
+    testRuleMatch: (input: string, rules?: Rule[]) => testRuleMatchMock(input, rules),
   };
 });
 
@@ -21,6 +23,7 @@ describe("TargetDiagnosticsDrawer", () => {
   beforeEach(() => {
     runNetworkDiagnosticsMock.mockReset();
     runEgressDiagnosticsMock.mockReset();
+    testRuleMatchMock.mockReset().mockResolvedValue(null);
     useAppStore.setState({
       coreRunning: true,
       mode: "rule",
@@ -277,5 +280,114 @@ describe("TargetDiagnosticsDrawer", () => {
     // Reopened blank: the stale report must not reappear.
     expect(screen.queryByText("Fake-IP 映射")).toBeNull();
     expect(screen.queryByText("HK-01")).toBeNull();
+  });
+
+  it("hides the draft section when the draft matches the saved overrides", async () => {
+    runNetworkDiagnosticsMock.mockResolvedValueOnce({
+      target: "example.com",
+      normalizedHost: "example.com",
+      kind: "domain",
+      coreRunning: true,
+      mode: "rule",
+      routeChain: [],
+      dns: null,
+      ruleMatch: null,
+      connectivity: null,
+    });
+
+    render(<TargetDiagnosticsDrawer />);
+
+    await waitFor(() => expect(screen.getByText("DNS 解析")).toBeTruthy());
+    expect(screen.queryByText("规则命中（草稿）")).toBeNull();
+  });
+
+  it("shows the draft hit when the draft differs from the saved overrides", async () => {
+    const user = userEvent.setup();
+    const saved: OverrideFileV2 = { version: 2, policies: [], rules: [] };
+    const draft: OverrideFileV2 = {
+      ...saved,
+      rules: [
+        {
+          id: "r1",
+          condition: "DOMAIN-SUFFIX,example.com",
+          target: { kind: "builtin", name: "REJECT" },
+          modifiers: [],
+          enabled: true,
+        },
+      ],
+    };
+    useAppStore.setState({ policySaved: saved, policyDraft: draft });
+    runNetworkDiagnosticsMock.mockResolvedValueOnce({
+      target: "example.com",
+      normalizedHost: "example.com",
+      kind: "domain",
+      coreRunning: true,
+      mode: "rule",
+      routeChain: [],
+      dns: null,
+      ruleMatch: null,
+      connectivity: null,
+    });
+    const draftMatch: RuleTestResult = {
+      input: "example.com",
+      kind: "domain",
+      matched: {
+        position: 1,
+        ruleId: "custom:r1",
+        line: "DOMAIN-SUFFIX,example.com,REJECT",
+        source: "custom",
+        ruleType: "DOMAIN-SUFFIX",
+        payload: "example.com",
+        target: "REJECT",
+      },
+      skippedUnsupported: 0,
+      approximate: false,
+    };
+    testRuleMatchMock.mockResolvedValue(draftMatch);
+
+    render(<TargetDiagnosticsDrawer />);
+
+    expect(await screen.findByText("规则命中（草稿）")).toBeTruthy();
+    expect(await screen.findByText("DOMAIN-SUFFIX,example.com,REJECT")).toBeTruthy();
+    expect(screen.getByText("出口：")).toBeTruthy();
+    expect(screen.getByText("#1")).toBeTruthy();
+
+    testRuleMatchMock.mockClear();
+    const input = screen.getByLabelText("诊断目标地址");
+    await user.clear(input);
+    await user.type(input, "fresh.example");
+    await user.click(screen.getByRole("button", { name: "诊断" }));
+    await waitFor(() =>
+      expect(testRuleMatchMock).toHaveBeenCalledWith(
+        "fresh.example",
+        useAppStore.getState().policyDraft.rules
+      )
+    );
+  });
+
+  it("keeps the draft evaluation available when the core is stopped and no report exists", async () => {
+    runNetworkDiagnosticsMock.mockRejectedValue(new Error("core stopped"));
+    testRuleMatchMock.mockResolvedValue({
+      input: "example.com",
+      kind: "domain",
+      matched: {
+        position: 1,
+        ruleId: "custom:r1",
+        line: "DOMAIN-SUFFIX,example.com,REJECT",
+        source: "custom",
+        ruleType: "DOMAIN-SUFFIX",
+        payload: "example.com",
+        target: "REJECT",
+      },
+      skippedUnsupported: 0,
+      approximate: false,
+    });
+    useAppStore.setState({ coreRunning: false });
+
+    render(<TargetDiagnosticsDrawer />);
+
+    expect(await screen.findByText("规则命中（草稿）")).toBeTruthy();
+    expect(screen.getByText("DOMAIN-SUFFIX,example.com,REJECT")).toBeTruthy();
+    expect(screen.queryByText("DNS 解析")).toBeNull();
   });
 });
