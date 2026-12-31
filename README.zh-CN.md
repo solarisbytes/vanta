@@ -76,4 +76,4 @@ Vanta 不提供代理服务、节点、订阅源或推荐；用户自行导入�
 
 ## 贡献与安全
 
-参与贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)，架构与约定见 [AGENTS.md](AGENTS.md)；安全问题请按 [SECURITY.md](SECURITY.md) 私下报告，数据处理方式见 [PRIVACY.md](PRIVACY.md)。
+参与贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)，命令、致命禁区与验收入口见 [AGENTS.md](AGENTS.md)；安全问题请按 [SECURITY.md](SECURITY.md) 私下报告，数据处理方式见 [PRIVACY.md](PRIVACY.md)。

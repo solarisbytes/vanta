@@ -19,6 +19,10 @@
     "format": "prettier --write . && cargo fmt --manifest-path src-tauri/Cargo.toml",
     "format:check": "prettier --check . && cargo fmt --manifest-path src-tauri/Cargo.toml -- --check",
     "lint:comments": "node scripts/check-comments.mjs",
+    "lint:arch": "node scripts/check-architecture.mjs",
+    "verify": "pnpm typecheck && pnpm lint:arch && pnpm lint:comments && vitest run --exclude \"**/*.test.tsx\" --bail=1",
+    "verify:rust": "bash ./scripts/verify-rust.sh",
+    "verify:all": "pnpm verify && pnpm build && pnpm test && pnpm verify:rust && pnpm format:check",
     "prepare": "husky"
   },
   "dependencies": {

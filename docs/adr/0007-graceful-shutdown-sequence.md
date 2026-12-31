@@ -26,4 +26,4 @@ safety net. The shutdown gate makes repeated requests idempotent.
 
 - `src-tauri/src/lib.rs`
 - `src-tauri/src/core/manager.rs`
-- `AGENTS.md` — Clean lifecycle
+- `AGENTS.md` — Fatal Red Lines

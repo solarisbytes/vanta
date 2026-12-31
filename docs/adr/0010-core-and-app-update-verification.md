@@ -33,4 +33,4 @@ working one, and updates must not require writing inside the signed app bundle.
 - `src-tauri/src/core/core_updater.rs`
 - `src-tauri/src/core/app_updater.rs`
 - `src-tauri/src/core/manager.rs`
-- `AGENTS.md` — Core provisioning & auto-update / Desktop app updates
+- `AGENTS.md` — Fatal Red Lines

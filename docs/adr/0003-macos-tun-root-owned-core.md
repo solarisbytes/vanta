@@ -31,4 +31,4 @@ enabled again.
 - `src-tauri/src/platform/service.rs`
 - `src-tauri/src/core/core_updater.rs`
 - `src-tauri/src/core/manager.rs`
-- `AGENTS.md` — Core provisioning & auto-update
+- `AGENTS.md` — Fatal Red Lines

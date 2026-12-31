@@ -25,4 +25,4 @@ validates it with `mihomo -t`, then atomically swaps and hot-reloads it.
 
 - `src-tauri/src/core/config_engine.rs`
 - `src-tauri/src/core/composer.rs`
-- `AGENTS.md` — Architectural Invariants
+- `AGENTS.md` — Fatal Red Lines

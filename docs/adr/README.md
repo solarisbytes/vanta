@@ -25,7 +25,7 @@ leave the code self-explanatory.
 ## Adding an ADR
 
 1. Copy the format below into the next numbered file.
-2. Link it from the index and, when it changes an invariant, from `AGENTS.md`.
+2. Link it from the index.
 3. Keep it short: context, decision, consequences, and the code paths it constrains.
 4. Remove the corresponding narrative comment from the code once the ADR exists.
 

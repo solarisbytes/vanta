@@ -26,4 +26,3 @@ configuration. Missing ASN data keeps working GEOIP/GEOSITE rules intact.
 
 - `src-tauri/src/core/geodata.rs`
 - `src-tauri/src/core/manager.rs`
-- `AGENTS.md` — Geo databases
