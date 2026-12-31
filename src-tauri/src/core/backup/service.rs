@@ -506,7 +506,7 @@ async fn list_snapshots_from_store(
             encrypted: info.encrypted,
         })
         .collect();
-    snapshots.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+    snapshots.sort_by_key(|snapshot| std::cmp::Reverse(snapshot.created_at));
     Ok(snapshots)
 }
 
@@ -815,6 +815,7 @@ pub async fn restore_snapshot(
     )
     .await?;
 
+    let _apply_gate = core.settings_apply_lock.lock().await;
     let gate = core.state_lock.lock().await;
     let preview =
         snapshot::build_restore_preview(&core.paths, &file_name, &payload, overwrite_existing);

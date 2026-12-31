@@ -565,7 +565,7 @@ mod macos {
         {
             let _ = script;
             PRIVILEGED_SHELL_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            return Err("test harness: privileged shell execution disabled".to_string());
+            Err("test harness: privileged shell execution disabled".to_string())
         }
         #[cfg(not(test))]
         {

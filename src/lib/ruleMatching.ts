@@ -9,7 +9,13 @@ import type {
   TargetRef,
 } from "@/types/vanta";
 import { parse as parseTld } from "tldts";
-import { describeCondition, describeRuleLine, splitTopLevel } from "@/lib/ruleRuntime";
+import {
+  describeCondition,
+  describeRuleLine,
+  normalizeRulePayload as normalizePayload,
+  normalizeRuleType,
+  splitTopLevel,
+} from "@/lib/ruleRuntime";
 
 export type RuleCandidateKind =
   | "domainSuffix"
@@ -39,21 +45,6 @@ export interface RulePreflight {
 }
 
 export type RuleConditionError = "unsupportedChars" | "invalidCidr" | "invalidDomain";
-
-function normalizeRuleType(type: string): string {
-  let normalized = type
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "");
-  if (normalized === "final") normalized = "match";
-  if (normalized === "ipcidr6") normalized = "ipcidr";
-  if (normalized === "srcipcidr6") normalized = "srcipcidr";
-  return normalized;
-}
-
-function normalizePayload(payload: string): string {
-  return payload.trim().replace(/\s+/g, " ");
-}
 
 /** Strip a trailing `:port` from an address as formatted by the connection snapshot. */
 export function stripHostPort(value: string): string {

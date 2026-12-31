@@ -194,6 +194,7 @@ pub fn verify_snapshot(
     Ok(())
 }
 
+#[allow(clippy::result_large_err)]
 pub fn validate_set_snapshot(
     paths: &AppPaths,
     source_id: &str,

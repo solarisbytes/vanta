@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ChartNoAxesColumn,
@@ -47,9 +47,12 @@ export function CommandPalette() {
   const setOnboardingOpen = useAppStore((s) => s.setOnboardingOpen);
 
   const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     if (!open) setQuery("");
+    setActiveIndex(0);
   }, [open]);
 
   const actions = useMemo<CommandAction[]>(
@@ -202,10 +205,27 @@ export function CommandPalette() {
     if (!normalizedQuery) return actions;
     return actions.filter(
       (a) =>
+        a.id.toLowerCase().includes(normalizedQuery) ||
         a.label.toLowerCase().includes(normalizedQuery) ||
         a.group.toLowerCase().includes(normalizedQuery)
     );
   }, [actions, query]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  const boundedIndex = Math.min(activeIndex, Math.max(0, filtered.length - 1));
+
+  useEffect(() => {
+    itemRefs.current[boundedIndex]?.scrollIntoView?.({ block: "nearest" });
+  }, [boundedIndex]);
+
+  const runAction = (item: CommandAction | undefined) => {
+    if (!item) return;
+    item.run();
+    setOpen(false);
+  };
 
   return (
     <Modal
@@ -222,10 +242,25 @@ export function CommandPalette() {
           aria-label={t("commandPalette.searchLabel")}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
+          aria-activedescendant={
+            filtered[boundedIndex] ? `command-action-${filtered[boundedIndex].id}` : undefined
+          }
           onKeyDown={(e) => {
-            if (e.key === "Enter" && filtered[0]) {
-              filtered[0].run();
-              setOpen(false);
+            if (e.key === "ArrowDown" && filtered.length > 0) {
+              e.preventDefault();
+              setActiveIndex((boundedIndex + 1) % filtered.length);
+            } else if (e.key === "ArrowUp" && filtered.length > 0) {
+              e.preventDefault();
+              setActiveIndex(boundedIndex <= 0 ? filtered.length - 1 : boundedIndex - 1);
+            } else if (e.key === "Home" && filtered.length > 0) {
+              e.preventDefault();
+              setActiveIndex(0);
+            } else if (e.key === "End" && filtered.length > 0) {
+              e.preventDefault();
+              setActiveIndex(filtered.length - 1);
+            } else if (e.key === "Enter" && filtered[boundedIndex]) {
+              e.preventDefault();
+              runAction(filtered[boundedIndex]);
             }
           }}
           placeholder={t("commandPalette.placeholder")}
@@ -242,18 +277,22 @@ export function CommandPalette() {
             {t("commandPalette.empty")}
           </div>
         ) : (
-          filtered.map((item) => {
+          filtered.map((item, index) => {
             const ItemIcon = item.icon;
+            const active = index === boundedIndex;
             return (
               <button
                 key={item.id}
-                type="button"
-                onClick={() => {
-                  item.run();
-                  setOpen(false);
+                id={`command-action-${item.id}`}
+                ref={(el) => {
+                  itemRefs.current[index] = el;
                 }}
+                type="button"
+                onMouseEnter={() => setActiveIndex(index)}
+                onClick={() => runAction(item)}
                 className={cn(
                   "flex w-full cursor-pointer items-center justify-between rounded-md px-3 py-2 text-left text-xs text-fg-secondary transition hover:bg-subtle hover:text-fg",
+                  active && "bg-subtle text-fg",
                   FOCUS_RING_CLASS
                 )}
               >

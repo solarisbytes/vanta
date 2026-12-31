@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProfileMeta, RuntimeStatus } from "@/types/vanta";
@@ -197,7 +197,7 @@ beforeEach(async () => {
   });
 });
 
-describe("App onboarding auto-open and modal suspension", () => {
+describe("App onboarding auto-open and modal stacking", () => {
   it("auto-opens OnboardingWizardModal once for a brand-new desktop user even when coreRunning is true", async () => {
     render(<App />);
 
@@ -260,7 +260,7 @@ describe("App onboarding auto-open and modal suspension", () => {
     expect(screen.queryByRole("dialog", { name: "快速上手" })).toBeNull();
   });
 
-  it("suspends OnboardingWizardModal while TargetDiagnosticsDrawer or CommandPalette is open and resumes on close", async () => {
+  it("stacks TargetDiagnosticsDrawer and CommandPalette above OnboardingWizardModal and closes topmost on Escape", async () => {
     render(<App />);
 
     await waitFor(() => {
@@ -272,39 +272,27 @@ describe("App onboarding auto-open and modal suspension", () => {
     });
 
     await waitFor(() => {
-      const dialogs = screen.getAllByRole("dialog");
-      expect(dialogs).toHaveLength(1);
-      expect(screen.queryByRole("dialog", { name: "快速上手" })).toBeNull();
+      expect(screen.getAllByRole("dialog")).toHaveLength(2);
+      expect(screen.getByRole("dialog", { name: "快速上手" })).toBeTruthy();
     });
-
-    act(() => {
-      useAppStore.getState().closeTargetDiagnostics();
-    });
-
+    fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
-      const dialogs = screen.getAllByRole("dialog");
-      expect(dialogs).toHaveLength(1);
+      expect(useAppStore.getState().targetDiagnostics.open).toBe(false);
+      expect(screen.getAllByRole("dialog")).toHaveLength(1);
       expect(screen.getByRole("dialog", { name: "快速上手" })).toBeTruthy();
     });
 
     act(() => {
       useAppStore.getState().setCommandOpen(true);
     });
-
     await waitFor(() => {
-      const dialogs = screen.getAllByRole("dialog");
-      expect(dialogs).toHaveLength(1);
+      expect(screen.getAllByRole("dialog")).toHaveLength(2);
       expect(screen.getByRole("dialog", { name: "快速命令" })).toBeTruthy();
-      expect(screen.queryByRole("dialog", { name: "快速上手" })).toBeNull();
     });
-
-    act(() => {
-      useAppStore.getState().setCommandOpen(false);
-    });
-
+    fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
-      const dialogs = screen.getAllByRole("dialog");
-      expect(dialogs).toHaveLength(1);
+      expect(useAppStore.getState().commandOpen).toBe(false);
+      expect(screen.getAllByRole("dialog")).toHaveLength(1);
       expect(screen.getByRole("dialog", { name: "快速上手" })).toBeTruthy();
     });
   });

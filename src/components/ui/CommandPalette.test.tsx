@@ -41,3 +41,21 @@ describe("CommandPalette", () => {
     expect(useAppStore.getState().onboardingOpen).toBe(false);
   });
 });
+
+describe("CommandPalette keyboard navigation", () => {
+  it("supports ArrowUp/ArrowDown and Enter without only running the first item", async () => {
+    const user = userEvent.setup();
+    useAppStore.setState({ commandOpen: true, activePage: "dashboard" });
+    render(<CommandPalette />);
+
+    const input = screen.getByRole("textbox", { name: "搜索命令" });
+    await user.type(input, "命令导航测试不会匹配");
+    await user.clear(input);
+
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    await user.keyboard("{Enter}");
+
+    expect(useAppStore.getState().activePage).not.toBe("dashboard");
+    expect(useAppStore.getState().commandOpen).toBe(false);
+  });
+});

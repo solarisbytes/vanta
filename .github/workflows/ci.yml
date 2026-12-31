@@ -94,7 +94,7 @@ jobs:
           target: x86_64-apple-darwin
 
       - name: Clippy concurrency lint
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D clippy::await_holding_lock
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D clippy::all
 
       - name: Check backend (release profile)
         env:

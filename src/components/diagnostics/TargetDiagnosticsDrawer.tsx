@@ -81,10 +81,16 @@ function formatAsnLabel(egress: DiagnosticEgressIpStage, missingLabel: string): 
   return `AS${egress.asn}`;
 }
 
-export function TargetDiagnosticsDrawer() {
+export function TargetDiagnosticsPanel({
+  open,
+  target = "",
+  probeNode = null,
+}: {
+  open: boolean;
+  target?: string;
+  probeNode?: string | null;
+}) {
   const { t } = useTranslation();
-  const state = useAppStore((s) => s.targetDiagnostics);
-  const close = useAppStore((s) => s.closeTargetDiagnostics);
   const coreRunning = useAppStore((s) => s.coreRunning);
   const pushToast = useAppStore((s) => s.pushToast);
   const policyDraft = useAppStore((s) => s.policyDraft);
@@ -228,25 +234,25 @@ export function TargetDiagnosticsDrawer() {
   };
 
   useEffect(() => {
-    if (!state.open) {
+    if (!open) {
       lastAutoKeyRef.current = null;
       resetResults();
       setInput("");
       return;
     }
-    setInput(state.target);
-    const trimmed = state.target.trim();
+    setInput(target);
+    const trimmed = target.trim();
     if (!trimmed) {
       if (runTargetRef.current !== null) resetResults();
       return;
     }
-    const key = `${trimmed}\u0000${state.probeNode ?? ""}`;
+    const key = `${trimmed}\u0000${probeNode ?? ""}`;
     if (lastAutoKeyRef.current !== key) {
       lastAutoKeyRef.current = key;
-      void runDiagnosis(trimmed, state.probeNode);
+      void runDiagnosis(trimmed, probeNode);
       void runDraftRuleTest(trimmed);
     }
-  }, [state.open, state.target, state.probeNode, runDiagnosis, runDraftRuleTest, resetResults]);
+  }, [open, target, probeNode, runDiagnosis, runDraftRuleTest, resetResults]);
 
   const dns = report?.dns;
   const rule = report?.ruleMatch;
@@ -333,6 +339,176 @@ export function TargetDiagnosticsDrawer() {
   }
 
   return (
+    <DrawerSections>
+      <form
+        className="flex items-center gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void runDiagnosis(input, null);
+          void runDraftRuleTest(input);
+        }}
+      >
+        <Input
+          size="sm"
+          mono
+          value={input}
+          placeholder={t("targetDiagnostics.placeholder")}
+          aria-label={t("targetDiagnostics.inputAria")}
+          onChange={(e) => {
+            const value = e.target.value;
+            setInput(value);
+            // Results describe the last run target; editing it invalidates
+            // both the shown report and any in-flight request for the old one.
+            if (value.trim() !== (runTargetRef.current ?? "")) resetResults();
+          }}
+        />
+        <Button
+          type="submit"
+          size="sm"
+          variant="primary"
+          disabled={running || !input.trim()}
+          className="shrink-0"
+        >
+          <Icon
+            icon={running ? Loader2 : Search}
+            className={running ? "animate-spin" : undefined}
+          />
+          {running ? t("targetDiagnostics.running") : t("targetDiagnostics.run")}
+        </Button>
+      </form>
+
+      {report && (
+        <>
+          <DrawerSection title={t("targetDiagnostics.dns.title")}>
+            {renderDnsContent()}
+          </DrawerSection>
+
+          <DrawerSection title={t("targetDiagnostics.rule.title")}>
+            {!rule ? (
+              <p className="text-xs text-fg-muted">—</p>
+            ) : (
+              <div className="space-y-2 text-xs">
+                {rule.matched ? (
+                  <div className="space-y-1 rounded-md border border-line bg-subtle/30 p-2.5">
+                    <Num className="block break-all font-medium text-fg">{rule.matched.line}</Num>
+                    <div className="flex flex-wrap items-center gap-2 text-caption text-fg-muted">
+                      <Num>#{rule.matched.position}</Num>
+                      <Badge variant="neutral">{rule.matched.source}</Badge>
+                      <span>
+                        {t("targetDiagnostics.rule.target", { target: rule.matched.target })}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-fg-muted">{t("targetDiagnostics.rule.noMatch")}</p>
+                )}
+                {(rule.approximate || rule.skippedUnsupported > 0) && (
+                  <InlineAlert variant="warning">
+                    {t("targetDiagnostics.rule.approximateWarning", {
+                      count: rule.skippedUnsupported,
+                    })}
+                  </InlineAlert>
+                )}
+              </div>
+            )}
+          </DrawerSection>
+
+          {draftDirty && hasTarget && renderDraftSection()}
+
+          <DrawerSection title={t("targetDiagnostics.route.title")}>
+            {routeChain.length === 0 ? (
+              <p className="text-xs text-fg-muted">{t("targetDiagnostics.route.none")}</p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {routeChain.map((step, idx) => (
+                  <span key={`${step}-${idx}`} className="inline-flex items-center gap-1.5">
+                    {idx > 0 && <Icon icon={ArrowRight} size="xs" className="text-fg-muted" />}
+                    <Badge variant={idx === routeChain.length - 1 ? "accent" : "neutral"}>
+                      {step}
+                    </Badge>
+                  </span>
+                ))}
+              </div>
+            )}
+          </DrawerSection>
+
+          <DrawerSection title={t("targetDiagnostics.probe.title")}>
+            {!connectivity ? (
+              <p className="text-xs text-fg-muted">{t("targetDiagnostics.probe.skipped")}</p>
+            ) : (
+              <div className="space-y-1.5 rounded-md border border-line bg-subtle/30 p-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium text-fg">{connectivity.nodeName}</span>
+                  {connectivity.reachable && connectivity.delayMs !== null ? (
+                    <LatencyValue
+                      delay={connectivity.delayMs}
+                      timeoutLabel={t("targetDiagnostics.probe.timeout")}
+                    />
+                  ) : (
+                    <Badge variant="danger">{t("targetDiagnostics.probe.unreachable")}</Badge>
+                  )}
+                </div>
+                <Num className="block break-all text-caption text-fg-muted">
+                  {connectivity.targetUrl}
+                </Num>
+                {connectivity.error && (
+                  <p className="text-caption text-danger">{connectivity.error}</p>
+                )}
+              </div>
+            )}
+          </DrawerSection>
+        </>
+      )}
+
+      {!report && hasTarget && renderDraftSection()}
+
+      <DrawerSection
+        title={t("targetDiagnostics.egress.title")}
+        description={t("targetDiagnostics.egress.privacyNote")}
+      >
+        <div className="space-y-2">
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={egressLoading || !coreRunning}
+            onClick={() => void runEgressLookup()}
+          >
+            <Icon
+              icon={egressLoading ? Loader2 : Globe}
+              className={egressLoading ? "animate-spin" : undefined}
+            />
+            {egressLoading
+              ? t("targetDiagnostics.egress.querying")
+              : t("targetDiagnostics.egress.button")}
+          </Button>
+          {egress &&
+            (egress.error ? (
+              <InlineAlert variant="warning">{egress.error}</InlineAlert>
+            ) : (
+              <div className="space-y-1 rounded-md border border-line bg-subtle/30 p-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-fg-muted">{t("targetDiagnostics.egress.ipLabel")}</span>
+                  <Num className="font-medium text-fg">{egress.ip ?? "—"}</Num>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-fg-muted">{t("targetDiagnostics.egress.asnLabel")}</span>
+                  <Num className="text-fg">
+                    {formatAsnLabel(egress, t("targetDiagnostics.egress.asnMissing"))}
+                  </Num>
+                </div>
+              </div>
+            ))}
+        </div>
+      </DrawerSection>
+    </DrawerSections>
+  );
+}
+
+export function TargetDiagnosticsDrawer() {
+  const { t } = useTranslation();
+  const state = useAppStore((s) => s.targetDiagnostics);
+  const close = useAppStore((s) => s.closeTargetDiagnostics);
+  return (
     <RightDrawer
       open={state.open}
       onClose={close}
@@ -340,168 +516,7 @@ export function TargetDiagnosticsDrawer() {
       closeLabel={t("targetDiagnostics.closeLabel")}
       className="max-w-md"
     >
-      <DrawerSections>
-        <form
-          className="flex items-center gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void runDiagnosis(input, null);
-            void runDraftRuleTest(input);
-          }}
-        >
-          <Input
-            size="sm"
-            mono
-            value={input}
-            placeholder={t("targetDiagnostics.placeholder")}
-            aria-label={t("targetDiagnostics.inputAria")}
-            onChange={(e) => {
-              const value = e.target.value;
-              setInput(value);
-              // Results describe the last run target; editing it invalidates
-              // both the shown report and any in-flight request for the old one.
-              if (value.trim() !== (runTargetRef.current ?? "")) resetResults();
-            }}
-          />
-          <Button
-            type="submit"
-            size="sm"
-            variant="primary"
-            disabled={running || !input.trim()}
-            className="shrink-0"
-          >
-            <Icon
-              icon={running ? Loader2 : Search}
-              className={running ? "animate-spin" : undefined}
-            />
-            {running ? t("targetDiagnostics.running") : t("targetDiagnostics.run")}
-          </Button>
-        </form>
-
-        {report && (
-          <>
-            <DrawerSection title={t("targetDiagnostics.dns.title")}>
-              {renderDnsContent()}
-            </DrawerSection>
-
-            <DrawerSection title={t("targetDiagnostics.rule.title")}>
-              {!rule ? (
-                <p className="text-xs text-fg-muted">—</p>
-              ) : (
-                <div className="space-y-2 text-xs">
-                  {rule.matched ? (
-                    <div className="space-y-1 rounded-md border border-line bg-subtle/30 p-2.5">
-                      <Num className="block break-all font-medium text-fg">{rule.matched.line}</Num>
-                      <div className="flex flex-wrap items-center gap-2 text-caption text-fg-muted">
-                        <Num>#{rule.matched.position}</Num>
-                        <Badge variant="neutral">{rule.matched.source}</Badge>
-                        <span>
-                          {t("targetDiagnostics.rule.target", { target: rule.matched.target })}
-                        </span>
-                      </div>
-                    </div>
-                  ) : (
-                    <p className="text-fg-muted">{t("targetDiagnostics.rule.noMatch")}</p>
-                  )}
-                  {(rule.approximate || rule.skippedUnsupported > 0) && (
-                    <InlineAlert variant="warning">
-                      {t("targetDiagnostics.rule.approximateWarning", {
-                        count: rule.skippedUnsupported,
-                      })}
-                    </InlineAlert>
-                  )}
-                </div>
-              )}
-            </DrawerSection>
-
-            {draftDirty && hasTarget && renderDraftSection()}
-
-            <DrawerSection title={t("targetDiagnostics.route.title")}>
-              {routeChain.length === 0 ? (
-                <p className="text-xs text-fg-muted">{t("targetDiagnostics.route.none")}</p>
-              ) : (
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  {routeChain.map((step, idx) => (
-                    <span key={`${step}-${idx}`} className="inline-flex items-center gap-1.5">
-                      {idx > 0 && <Icon icon={ArrowRight} size="xs" className="text-fg-muted" />}
-                      <Badge variant={idx === routeChain.length - 1 ? "accent" : "neutral"}>
-                        {step}
-                      </Badge>
-                    </span>
-                  ))}
-                </div>
-              )}
-            </DrawerSection>
-
-            <DrawerSection title={t("targetDiagnostics.probe.title")}>
-              {!connectivity ? (
-                <p className="text-xs text-fg-muted">{t("targetDiagnostics.probe.skipped")}</p>
-              ) : (
-                <div className="space-y-1.5 rounded-md border border-line bg-subtle/30 p-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-medium text-fg">{connectivity.nodeName}</span>
-                    {connectivity.reachable && connectivity.delayMs !== null ? (
-                      <LatencyValue
-                        delay={connectivity.delayMs}
-                        timeoutLabel={t("targetDiagnostics.probe.timeout")}
-                      />
-                    ) : (
-                      <Badge variant="danger">{t("targetDiagnostics.probe.unreachable")}</Badge>
-                    )}
-                  </div>
-                  <Num className="block break-all text-caption text-fg-muted">
-                    {connectivity.targetUrl}
-                  </Num>
-                  {connectivity.error && (
-                    <p className="text-caption text-danger">{connectivity.error}</p>
-                  )}
-                </div>
-              )}
-            </DrawerSection>
-          </>
-        )}
-
-        {!report && hasTarget && renderDraftSection()}
-
-        <DrawerSection
-          title={t("targetDiagnostics.egress.title")}
-          description={t("targetDiagnostics.egress.privacyNote")}
-        >
-          <div className="space-y-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={egressLoading || !coreRunning}
-              onClick={() => void runEgressLookup()}
-            >
-              <Icon
-                icon={egressLoading ? Loader2 : Globe}
-                className={egressLoading ? "animate-spin" : undefined}
-              />
-              {egressLoading
-                ? t("targetDiagnostics.egress.querying")
-                : t("targetDiagnostics.egress.button")}
-            </Button>
-            {egress &&
-              (egress.error ? (
-                <InlineAlert variant="warning">{egress.error}</InlineAlert>
-              ) : (
-                <div className="space-y-1 rounded-md border border-line bg-subtle/30 p-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-fg-muted">{t("targetDiagnostics.egress.ipLabel")}</span>
-                    <Num className="font-medium text-fg">{egress.ip ?? "—"}</Num>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-fg-muted">{t("targetDiagnostics.egress.asnLabel")}</span>
-                    <Num className="text-fg">
-                      {formatAsnLabel(egress, t("targetDiagnostics.egress.asnMissing"))}
-                    </Num>
-                  </div>
-                </div>
-              ))}
-          </div>
-        </DrawerSection>
-      </DrawerSections>
+      <TargetDiagnosticsPanel open={state.open} target={state.target} probeNode={state.probeNode} />
     </RightDrawer>
   );
 }

@@ -1360,12 +1360,8 @@ mod tests {
             let matching: Vec<_> = guard
                 .files
                 .iter()
-                .filter(|file| {
-                    parent
-                        .as_deref()
-                        .map_or(true, |value| file.parents == value)
-                })
-                .filter(|file| name.as_deref().map_or(true, |value| file.name == value))
+                .filter(|file| parent.as_deref().is_none_or(|value| file.parents == value))
+                .filter(|file| name.as_deref().is_none_or(|value| file.name == value))
                 .collect();
             let mut response = serde_json::json!({ "files": Vec::<serde_json::Value>::new() });
             if name.is_none() {
@@ -1429,7 +1425,7 @@ mod tests {
         }
         if request.method == "GET"
             && path.starts_with("/drive/v3/files/")
-            && query_param(request, "alt").map_or(false, |value| value == "media")
+            && (query_param(request, "alt") == Some("media"))
         {
             let id = path.trim_start_matches("/drive/v3/files/");
             if let Some(file) = guard.files.iter().find(|file| file.id == id) {

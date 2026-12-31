@@ -10,11 +10,12 @@ use crate::core::node_parser;
 use crate::core::profile_store::{validate_remote_url, MAX_PROFILE_BYTES};
 use crate::t;
 use serde_yaml_ng::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const MAX_DEEP_LINK_NAME_LEN: usize = 128;
 
@@ -61,27 +62,119 @@ const MAX_PENDING_IMPORTS: usize = 4;
 /// or URL tokens, so it stays in Rust and is referenced only by the opaque
 /// token returned in [`ImportPreview::import_token`]. `ImportPreview::kind`
 /// tells consumers how to interpret the stored value.
+const PENDING_IMPORT_TTL: Duration = Duration::from_secs(30 * 60);
+
+struct PendingImportEntry {
+    token: String,
+    input: String,
+    created_at: Instant,
+    claimed: bool,
+}
+
 #[derive(Default)]
-pub struct PendingNodeImportSlot(Mutex<std::collections::HashMap<String, String>>);
+pub struct PendingNodeImportSlot(Arc<Mutex<VecDeque<PendingImportEntry>>>);
 
 impl PendingNodeImportSlot {
     pub fn set(&self, token: String, input: String) {
         let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
-        if guard.len() >= MAX_PENDING_IMPORTS && !guard.contains_key(&token) {
-            guard.clear();
+        purge_expired_imports(&mut guard);
+        guard.retain(|entry| entry.token != token);
+        while guard.len() >= MAX_PENDING_IMPORTS {
+            guard.pop_front();
         }
-        guard.insert(token, input);
+        guard.push_back(PendingImportEntry {
+            token,
+            input,
+            created_at: Instant::now(),
+            claimed: false,
+        });
     }
 
-    pub fn take(&self, token: &str) -> Option<String> {
-        let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
-        guard.remove(token)
+    pub fn claim_guard(&self, token: &str) -> Option<PendingImportClaim> {
+        let input = {
+            let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
+            purge_expired_imports(&mut guard);
+            let entry = guard.iter_mut().find(|entry| entry.token == token)?;
+            if entry.claimed {
+                return None;
+            }
+            entry.claimed = true;
+            entry.input.clone()
+        };
+        Some(PendingImportClaim {
+            entries: Arc::clone(&self.0),
+            token: token.to_string(),
+            input,
+            committed: false,
+        })
     }
 
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.0.lock().unwrap_or_else(|err| err.into_inner()).len()
+        let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        purge_expired_imports(&mut guard);
+        guard.len()
     }
+}
+
+pub struct PendingImportClaim {
+    entries: Arc<Mutex<VecDeque<PendingImportEntry>>>,
+    token: String,
+    input: String,
+    committed: bool,
+}
+
+impl PendingImportClaim {
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    pub fn finish(mut self) {
+        let _ = take_pending_entry(&self.entries, &self.token);
+        self.committed = true;
+    }
+}
+
+impl Drop for PendingImportClaim {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        let mut guard = self.entries.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(entry) = guard.iter_mut().find(|entry| entry.token == self.token) {
+            entry.claimed = false;
+        }
+    }
+}
+
+fn take_pending_entry(
+    entries: &Arc<Mutex<VecDeque<PendingImportEntry>>>,
+    token: &str,
+) -> Option<String> {
+    let mut guard = entries.lock().unwrap_or_else(|err| err.into_inner());
+    purge_expired_imports(&mut guard);
+    let index = guard.iter().position(|entry| entry.token == token)?;
+    guard.remove(index).map(|entry| entry.input)
+}
+
+#[cfg(test)]
+impl PendingNodeImportSlot {
+    pub fn peek(&self, token: &str) -> Option<String> {
+        let mut guard = self.0.lock().unwrap_or_else(|err| err.into_inner());
+        purge_expired_imports(&mut guard);
+        guard
+            .iter()
+            .find(|entry| entry.token == token)
+            .map(|entry| entry.input.clone())
+    }
+
+    pub fn take(&self, token: &str) -> Option<String> {
+        take_pending_entry(&self.0, token)
+    }
+}
+
+fn purge_expired_imports(entries: &mut VecDeque<PendingImportEntry>) {
+    entries.retain(|entry| entry.created_at.elapsed() < PENDING_IMPORT_TTL);
 }
 
 /// Return `scheme://host[:port]` without credentials, path tokens, or query parameters.
@@ -683,7 +776,7 @@ rules:
 
     #[test]
     fn bounded_reader_never_reads_past_the_limit() {
-        let data = vec![b'a'; 64];
+        let data = [b'a'; 64];
         let bytes = read_up_to_limit(std::io::Cursor::new(&data[..]), 8).unwrap();
         assert_eq!(bytes.len(), 9);
         assert_eq!(bytes, data[..9]);
@@ -763,18 +856,41 @@ rules:
     }
 
     #[test]
-    fn pending_node_import_slot_is_one_shot_and_bounded() {
+    fn pending_node_import_slot_peek_is_retryable_and_eviction_keeps_other_tokens() {
         let slot = PendingNodeImportSlot::default();
         for index in 0..MAX_PENDING_IMPORTS {
             slot.set(format!("token-{index}"), format!("input-{index}"));
         }
         assert_eq!(slot.len(), MAX_PENDING_IMPORTS);
-        assert_eq!(slot.take("token-0").as_deref(), Some("input-0"));
-        assert!(slot.take("token-0").is_none());
+        assert_eq!(slot.peek("token-1").as_deref(), Some("input-1"));
+        assert_eq!(slot.peek("token-1").as_deref(), Some("input-1"));
+        let claim = slot.claim_guard("token-1").unwrap();
+        assert_eq!(claim.input(), "input-1");
+        assert!(
+            slot.claim_guard("token-1").is_none(),
+            "concurrent claim must fail"
+        );
+        drop(claim);
+        let retry = slot.claim_guard("token-1").unwrap();
+        retry.finish();
+        assert!(slot.take("token-1").is_none());
 
+        slot.set("token-extra".to_string(), "extra".to_string());
         slot.set("token-new".to_string(), "input-new".to_string());
-        let guard = slot.0.lock().unwrap();
-        assert!(guard.len() <= MAX_PENDING_IMPORTS);
-        assert!(guard.contains_key("token-new"));
+        assert_eq!(slot.len(), MAX_PENDING_IMPORTS);
+        assert!(
+            slot.peek("token-0").is_none(),
+            "only the oldest token is evicted"
+        );
+        assert!(
+            slot.peek("token-2").is_some(),
+            "eviction must not clear unrelated tokens"
+        );
+        assert!(slot.peek("token-new").is_some());
+
+        slot.0.lock().unwrap().front_mut().unwrap().created_at =
+            Instant::now() - PENDING_IMPORT_TTL - Duration::from_secs(1);
+        let expired_token = slot.0.lock().unwrap().front().unwrap().token.clone();
+        assert!(slot.peek(&expired_token).is_none());
     }
 }

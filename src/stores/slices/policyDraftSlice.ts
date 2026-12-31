@@ -196,7 +196,11 @@ export const createPolicyDraftSlice: StateCreator<AppState, [], [], PolicyDraftS
     const requestId = ++workspaceRequestId;
     set({ policyWorkspaceLoading: true, policyWorkspaceError: null });
     try {
-      const workspace = await ipcGetPolicyWorkspace();
+      const workspace = await ipcGetPolicyWorkspace({
+        rules: get().rules,
+        profiles: get().profiles,
+        activeProfileId: get().activeProfileId,
+      });
       if (requestId !== workspaceRequestId) return;
       if (workspace) {
         set({

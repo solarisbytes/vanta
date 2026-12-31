@@ -89,17 +89,17 @@ beforeEach(() => {
 });
 
 describe("OnboardingWizardModal", () => {
-  it("guides through 3 steps, opens AddProfileModal, and preserves step across suspension", async () => {
+  it("guides through 3 steps, opens AddProfileModal, and preserves step on rerender", async () => {
     const user = userEvent.setup();
     const openAddProfileModal = vi.fn();
     const onClose = vi.fn();
     useAppStore.setState({ openAddProfileModal });
 
-    const { rerender } = render(<OnboardingWizardModal open suspended={false} onClose={onClose} />);
-
+    const { rerender } = render(<OnboardingWizardModal open onClose={onClose} />);
     expect(screen.getByText("第 1 / 3 步")).toBeTruthy();
-    const nextBtn = screen.getByRole("button", { name: "下一步" });
-    expect((nextBtn as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "下一步" }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
 
     await user.click(screen.getByRole("button", { name: "导入订阅配置" }));
     expect(openAddProfileModal).toHaveBeenCalledTimes(1);
@@ -108,18 +108,14 @@ describe("OnboardingWizardModal", () => {
       profiles: [SAMPLE_PROFILE],
       activeProfileId: SAMPLE_PROFILE.id,
     });
-    rerender(<OnboardingWizardModal open suspended onClose={onClose} />);
-    expect(screen.queryByRole("dialog")).toBeNull();
-
-    rerender(<OnboardingWizardModal open suspended={false} onClose={onClose} />);
+    rerender(<OnboardingWizardModal open onClose={onClose} />);
     expect(screen.getByText("第 1 / 3 步")).toBeTruthy();
     expect(screen.getByText("已导入 1 个配置")).toBeTruthy();
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     expect(screen.getByText("第 2 / 3 步")).toBeTruthy();
 
-    rerender(<OnboardingWizardModal open suspended onClose={onClose} />);
-    rerender(<OnboardingWizardModal open suspended={false} onClose={onClose} />);
+    rerender(<OnboardingWizardModal open onClose={onClose} />);
     expect(screen.getByText("第 2 / 3 步")).toBeTruthy();
   });
 
@@ -153,7 +149,7 @@ describe("OnboardingWizardModal", () => {
       setOnboardingCompleted,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={onClose} />);
+    render(<OnboardingWizardModal open onClose={onClose} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     expect(screen.getByText("第 2 / 3 步")).toBeTruthy();
@@ -206,7 +202,7 @@ describe("OnboardingWizardModal", () => {
       commitPolicyOverrides,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: /游戏加速/ }));
@@ -239,7 +235,7 @@ describe("OnboardingWizardModal", () => {
       toggleTun,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: "下一步" }));
@@ -269,7 +265,7 @@ describe("OnboardingWizardModal", () => {
       toggleTun,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: "下一步" }));
@@ -298,7 +294,7 @@ describe("OnboardingWizardModal", () => {
       toggleTun,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: /增强模式（TUN）/ }));
@@ -326,7 +322,7 @@ describe("OnboardingWizardModal", () => {
       toggleSystemProxy,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: "下一步" }));
@@ -358,7 +354,7 @@ describe("OnboardingWizardModal", () => {
       toggleSystemProxy,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: "下一步" }));
@@ -387,7 +383,7 @@ describe("OnboardingWizardModal", () => {
       toggleTun,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: /增强模式（TUN）/ }));
@@ -448,7 +444,7 @@ describe("OnboardingWizardModal", () => {
       toggleSystemProxy,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: /流媒体/ }));
@@ -478,7 +474,7 @@ describe("OnboardingWizardModal", () => {
       commitPolicyOverrides,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: /游戏加速/ }));
@@ -521,7 +517,7 @@ describe("OnboardingWizardModal", () => {
       commitPolicyOverrides,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: /游戏加速/ }));
@@ -563,7 +559,7 @@ describe("OnboardingWizardModal", () => {
       commitPolicyOverrides,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
     await user.click(screen.getByRole("button", { name: /游戏加速/ }));
@@ -581,7 +577,7 @@ describe("OnboardingWizardModal", () => {
     const onClose = vi.fn();
     useAppStore.setState({ setOnboardingCompleted });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={onClose} />);
+    render(<OnboardingWizardModal open onClose={onClose} />);
 
     await user.click(screen.getByRole("button", { name: "稍后设置" }));
     expect(setOnboardingCompleted).toHaveBeenCalledWith(true);
@@ -609,7 +605,7 @@ describe("OnboardingWizardModal", () => {
       commitPolicyOverrides,
     });
 
-    render(<OnboardingWizardModal open suspended={false} onClose={vi.fn()} />);
+    render(<OnboardingWizardModal open onClose={vi.fn()} />);
 
     await user.click(screen.getByRole("button", { name: "下一步" }));
 

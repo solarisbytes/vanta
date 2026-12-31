@@ -218,8 +218,8 @@ pub fn evaluate_profile_alerts(
                 } else {
                     soon_key.clone()
                 };
-                if !state.sent.contains_key(&dedup_key) {
-                    state.sent.insert(dedup_key, now_ms);
+                if let std::collections::hash_map::Entry::Vacant(e) = state.sent.entry(dedup_key) {
+                    e.insert(now_ms);
                     if is_recent_expired {
                         // The "soon" stage is superseded by "expired".
                         state.sent.remove(&soon_key);
@@ -288,8 +288,8 @@ pub fn evaluate_remote_source_alerts(
         state
             .sent
             .retain(|existing, _| !existing.starts_with(&prefix) || existing == &key);
-        if !state.sent.contains_key(&key) {
-            state.sent.insert(key, now_ms);
+        if let std::collections::hash_map::Entry::Vacant(e) = state.sent.entry(key) {
+            e.insert(now_ms);
             let message = source
                 .last_error
                 .as_ref()

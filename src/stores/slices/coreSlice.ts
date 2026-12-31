@@ -1,4 +1,5 @@
 import type { StateCreator } from "zustand";
+import { desktopActionAvailable } from "@/stores/runtimeGuards";
 import i18n from "@/i18n";
 import { DEFAULT_DELAY_TEST_URL } from "@/lib/defaults";
 import { showErrorToast } from "@/lib/toast";
@@ -34,17 +35,6 @@ function serviceReady(state: AppState): boolean {
     state.serviceCompatible &&
     !state.serviceCoreOutdated
   );
-}
-
-/**
- * Core mutations require the Tauri desktop runtime. The plain-browser Vite dev
- * demo may still simulate success, but a production web bundle must not report
- * fake success for actions that never reached a backend.
- */
-function desktopActionAvailable(get: () => AppState): boolean {
-  if (isTauriRuntime() || import.meta.env.DEV) return true;
-  get().pushToast({ title: i18n.t("rules.test.unavailable"), variant: "error" });
-  return false;
 }
 
 // Track the newest updateSettings request per field so a slow failure from an

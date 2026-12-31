@@ -146,47 +146,24 @@ afterEach(() => {
   useAppStore.setState(initialStoreState);
 });
 
-describe("ProxiesPage drawer mutual exclusion", () => {
-  it("mutually excludes DiagnosticsDrawer, NodeHealthDrawer, and TargetDiagnosticsDrawer", async () => {
+describe("ProxiesPage unified diagnostics drawer", () => {
+  it("opens one diagnostics drawer with target and policy-group tabs and switches cleanly to node health", async () => {
     render(<ProxiesPage />);
 
-    fireEvent.click(screen.getByRole("button", { name: /^路由诊断/ }));
-    expect(screen.getByRole("dialog", { name: "路由诊断" })).toBeTruthy();
-    expect(useAppStore.getState().targetDiagnostics.open).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: /^诊断/ }));
+    expect(screen.getByRole("dialog", { name: "诊断" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "诊断目标地址" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("radio", { name: "策略组" }));
+    expect(screen.queryByRole("textbox", { name: "诊断目标地址" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /^节点健康/ }));
-    expect(screen.queryByRole("dialog", { name: "路由诊断" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "诊断" })).toBeNull();
     expect(await screen.findByRole("dialog", { name: "节点健康" })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "目标诊断" }));
+    fireEvent.click(screen.getByRole("button", { name: /^诊断/ }));
+    expect(screen.getByRole("dialog", { name: "诊断" })).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "节点健康" })).toBeNull();
-    expect(screen.queryByRole("dialog", { name: "路由诊断" })).toBeNull();
-    expect(useAppStore.getState().targetDiagnostics.open).toBe(true);
-
-    fireEvent.click(screen.getByRole("button", { name: /^路由诊断/ }));
-    expect(screen.getByRole("dialog", { name: "路由诊断" })).toBeTruthy();
-    expect(useAppStore.getState().targetDiagnostics.open).toBe(false);
-
-    fireEvent.click(screen.getByRole("button", { name: "目标诊断" }));
-    expect(screen.queryByRole("dialog", { name: "路由诊断" })).toBeNull();
-    expect(useAppStore.getState().targetDiagnostics.open).toBe(true);
-
-    fireEvent.click(screen.getByRole("button", { name: /^节点健康/ }));
-    expect(await screen.findByRole("dialog", { name: "节点健康" })).toBeTruthy();
-    expect(useAppStore.getState().targetDiagnostics.open).toBe(false);
-
-    act(() => {
-      useAppStore.getState().openTargetDiagnostics("example.com");
-    });
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "节点健康" })).toBeNull());
-    expect(useAppStore.getState().targetDiagnostics.open).toBe(true);
-
-    fireEvent.click(screen.getByRole("button", { name: /^路由诊断/ }));
-    expect(screen.getByRole("dialog", { name: "路由诊断" })).toBeTruthy();
-    act(() => {
-      useAppStore.getState().openTargetDiagnostics("example.org");
-    });
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "路由诊断" })).toBeNull());
   });
 });
 

@@ -331,6 +331,7 @@ fn build_compose_cache_key(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compose_sources_with_mode(
     paths: &AppPaths,
     composition: &ProfileComposition,
@@ -430,6 +431,9 @@ fn render_startup_warnings(warnings: &[StartupWarning]) -> Option<String> {
     Some(parts.join(&t!("core.leak.semicolonSeparator")))
 }
 
+type ServiceCorePromoter = dyn Fn(&Path, &str) -> Result<(), String> + Send + Sync;
+type ServiceCoreRollback = dyn Fn() -> Result<(), String> + Send + Sync;
+
 pub struct CoreManager {
     pub paths: AppPaths,
     pub logs: Arc<LogStore>,
@@ -473,9 +477,9 @@ pub struct CoreManager {
     service_core_cache: Mutex<Option<(Instant, bool)>>,
     /// Promotes a verified core binary to the root-owned service copy. Injectable so
     /// the update orchestration can be tested without an administrator prompt.
-    service_core_promoter: Arc<dyn Fn(&Path, &str) -> Result<(), String> + Send + Sync>,
+    service_core_promoter: Arc<ServiceCorePromoter>,
     /// Restores the previous root-owned service copy after a failed update.
-    service_core_rollback: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
+    service_core_rollback: Arc<ServiceCoreRollback>,
     service_log_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// True when the user explicitly stopped the core; suppresses auto-recovery.
     user_stopped: AtomicBool,
@@ -2973,6 +2977,17 @@ impl CoreManager {
         self.logs.record("info", "app", "core stopped by user");
     }
 
+    pub async fn clear_service_runtime_state(&self) {
+        let was_via_service = std::mem::replace(&mut *self.running_via_service.lock().await, false);
+        if was_via_service {
+            if let Some(task) = self.service_log_task.lock().await.take() {
+                task.abort();
+            }
+            *self.core_started_at.lock().await = None;
+            let _ = fs::remove_file(&self.paths.pid_file);
+        }
+    }
+
     async fn stop_unlocked(&self) {
         if let Some(task) = self.service_log_task.lock().await.take() {
             task.abort();
@@ -3028,87 +3043,149 @@ impl CoreManager {
         if self.is_shutting_down() {
             return Err(shutdown_cancelled());
         }
-        let previous_runtime = fs::read(&self.paths.runtime_yaml).ok();
-        let needs_geodata_bootstrap = self.build_and_validate_runtime().await?;
-        let _ = app.emit("geodata-updated", &self.geodata_status().await);
 
-        let current = self.status().await;
-        if !current.core_running {
-            // Never fight an explicit user stop: a config change validates the
-            // runtime but does not silently restart a core the user stopped.
-            if !self.is_user_stopped() && current.binary_found {
-                return self.start_auto(app).await;
-            }
-            let _ = app.emit("runtime-status-changed", &current);
-            return Ok(current);
+        enum ReloadStep {
+            Finished(Result<RuntimeStatus, String>),
+            StartIfStopped(RuntimeStatus),
+            RestartAfterFailure {
+                previous_runtime: Option<Vec<u8>>,
+                via_service: bool,
+            },
         }
 
-        let via_service = *self.running_via_service.lock().await;
-        let reload_path = if via_service {
-            let user_runtime = self.paths.runtime_yaml.clone();
-            tokio::task::spawn_blocking(move || service::sync_root_runtime(&user_runtime))
-                .await
-                .map_err(|e| t!("core.manager.serviceStartTaskFailed", err = e))??;
-            service::root_runtime_path()
-        } else {
-            self.paths.runtime_yaml.clone()
-        };
-
-        let url = format!("http://{}/configs?force=true", current.controller_addr);
-        let body = serde_json::json!({
-            "path": reload_path.to_string_lossy().to_string()
-        });
-
-        let response = self
-            .http_client
-            .put(&url)
-            .timeout(std::time::Duration::from_secs(5))
-            .bearer_auth(&current.controller_secret)
-            .json(&body)
-            .send()
-            .await;
-
-        match response {
-            Ok(r) if r.status().is_success() => {
-                let status = self.publish_status(app).await;
-                if needs_geodata_bootstrap {
-                    Self::spawn_post_connect_geodata_bootstrap(app, current.mixed_port);
-                }
-                Ok(status)
+        let lifecycle = self.lifecycle_lock.lock().await;
+        let step: ReloadStep = async {
+            if self.is_shutting_down() {
+                return ReloadStep::Finished(Err(shutdown_cancelled()));
             }
-            Ok(r) => {
-                let msg = format!(
-                    "{}: HTTP {}",
-                    t!("core.manager.candidateConfigInvalid"),
-                    r.status()
-                );
-                *self.last_error.lock().await = Some(msg.clone());
-                Err(msg)
+            let previous_runtime = fs::read(&self.paths.runtime_yaml).ok();
+            let needs_geodata_bootstrap = match self.build_and_validate_runtime().await {
+                Ok(needs) => needs,
+                Err(err) => return ReloadStep::Finished(Err(err)),
+            };
+            let _ = app.emit("geodata-updated", &self.geodata_status().await);
+
+            let current = self.status().await;
+            if !current.core_running {
+                return ReloadStep::StartIfStopped(current);
             }
-            Err(err) => {
-                // Re-check user-stopped so a concurrent stop_core cannot be undone by fallback restart.
-                if self.is_user_stopped() {
-                    return Ok(self.publish_status(app).await);
+
+            let via_service = *self.running_via_service.lock().await;
+            let reload_path = if via_service {
+                let user_runtime = self.paths.runtime_yaml.clone();
+                match tokio::task::spawn_blocking(move || service::sync_root_runtime(&user_runtime))
+                    .await
+                {
+                    Ok(Ok(())) => service::root_runtime_path(),
+                    Ok(Err(err)) => {
+                        self.restore_previous_runtime(previous_runtime, false).await;
+                        return ReloadStep::Finished(Err(err));
+                    }
+                    Err(err) => {
+                        self.restore_previous_runtime(previous_runtime, false).await;
+                        return ReloadStep::Finished(Err(t!(
+                            "core.manager.serviceStartTaskFailed",
+                            err = err
+                        )));
+                    }
                 }
-                // Do not tear down a still-healthy core just because the
-                // controller call failed transiently. Only restart when the
-                // core is actually gone (and never override an explicit stop).
-                let health = self.status().await;
-                if health.core_running {
-                    let msg = format!("{}: {err}", t!("core.manager.candidateConfigInvalid"));
+            } else {
+                self.paths.runtime_yaml.clone()
+            };
+
+            let url = format!("http://{}/configs?force=true", current.controller_addr);
+            let body = serde_json::json!({
+                "path": reload_path.to_string_lossy().to_string()
+            });
+            let response = self
+                .http_client
+                .put(&url)
+                .timeout(std::time::Duration::from_secs(5))
+                .bearer_auth(&current.controller_secret)
+                .json(&body)
+                .send()
+                .await;
+
+            match response {
+                Ok(r) if r.status().is_success() => {
+                    let status = self.publish_status(app).await;
+                    if needs_geodata_bootstrap {
+                        Self::spawn_post_connect_geodata_bootstrap(app, current.mixed_port);
+                    }
+                    ReloadStep::Finished(Ok(status))
+                }
+                Ok(r) => {
+                    let msg = format!(
+                        "{}: HTTP {}",
+                        t!("core.manager.candidateConfigInvalid"),
+                        r.status()
+                    );
+                    self.restore_previous_runtime(previous_runtime, via_service)
+                        .await;
                     *self.last_error.lock().await = Some(msg.clone());
-                    return Err(msg);
+                    ReloadStep::Finished(Err(msg))
                 }
+                Err(err) => {
+                    if self.is_user_stopped() {
+                        self.restore_previous_runtime(previous_runtime, via_service)
+                            .await;
+                        return ReloadStep::Finished(Ok(self.publish_status(app).await));
+                    }
+                    let health = self.status().await;
+                    if health.core_running {
+                        self.restore_previous_runtime(previous_runtime, via_service)
+                            .await;
+                        let msg = format!("{}: {err}", t!("core.manager.candidateConfigInvalid"));
+                        *self.last_error.lock().await = Some(msg.clone());
+                        return ReloadStep::Finished(Err(msg));
+                    }
+                    ReloadStep::RestartAfterFailure {
+                        previous_runtime,
+                        via_service,
+                    }
+                }
+            }
+        }
+        .await;
+        drop(lifecycle);
+
+        match step {
+            ReloadStep::Finished(result) => result,
+            ReloadStep::StartIfStopped(current) => {
+                if !self.is_user_stopped() && current.binary_found {
+                    return self.start_auto(app).await;
+                }
+                let _ = app.emit("runtime-status-changed", &current);
+                Ok(current)
+            }
+            ReloadStep::RestartAfterFailure {
+                previous_runtime,
+                via_service,
+            } => {
                 let result = self.start_auto(app).await;
                 if result.is_err() {
-                    if let Some(previous) = previous_runtime {
-                        if let Ok(previous) = String::from_utf8(previous) {
-                            let _ = write_private_config(&self.paths.runtime_yaml, &previous);
-                        }
-                    }
+                    self.restore_previous_runtime(previous_runtime, via_service)
+                        .await;
                 }
                 result
             }
+        }
+    }
+
+    async fn restore_previous_runtime(&self, previous_runtime: Option<Vec<u8>>, via_service: bool) {
+        let Some(bytes) = previous_runtime else {
+            return;
+        };
+        let Ok(text) = String::from_utf8(bytes) else {
+            return;
+        };
+        if crate::core::storage::atomic_write_text(&self.paths.runtime_yaml, &text, true).is_err() {
+            return;
+        }
+        if via_service {
+            let user_runtime = self.paths.runtime_yaml.clone();
+            let _ = tokio::task::spawn_blocking(move || service::sync_root_runtime(&user_runtime))
+                .await;
         }
     }
 
@@ -3719,6 +3796,26 @@ mod validation_tests {
             Some(service::SERVICE_PROTOCOL_VERSION),
             false
         ));
+    }
+
+    #[tokio::test]
+    async fn clear_service_runtime_state_preserves_sidecar_session_clock() {
+        let root = std::env::temp_dir().join(format!(
+            "vanta-service-clear-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let paths = crate::core::paths::AppPaths::resolve(root.clone()).unwrap();
+        let core = CoreManager::new(paths);
+        *core.running_via_service.lock().await = true;
+        *core.core_started_at.lock().await = Some(123);
+        core.clear_service_runtime_state().await;
+        assert!(!*core.running_via_service.lock().await);
+        assert_eq!(*core.core_started_at.lock().await, None);
+
+        *core.core_started_at.lock().await = Some(456);
+        core.clear_service_runtime_state().await;
+        assert_eq!(*core.core_started_at.lock().await, Some(456));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[tokio::test]

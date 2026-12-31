@@ -549,10 +549,9 @@ pub fn parse_snapshot_file_name(name: &str) -> Option<SnapshotFileInfo> {
         .or_else(|| name.strip_prefix(LEGACY_SNAPSHOT_FILE_PREFIX))?;
     let (stripped, encrypted) = if let Some(s) = without_prefix.strip_suffix(".vantaenc") {
         (s, true)
-    } else if let Some(s) = without_prefix.strip_suffix(".json") {
-        (s, false)
     } else {
-        return None;
+        let s = without_prefix.strip_suffix(".json")?;
+        (s, false)
     };
     // Device IDs may contain underscores; timestamp and revision never do.
     let (rest, revision) = stripped.rsplit_once('_')?;
@@ -1497,8 +1496,10 @@ mod tests {
         };
         profile_store::write_profile_yaml(&paths, "prof-old", &old_profile.yaml).unwrap();
         profile_store::save_profiles(&paths, &[snapshot_profile_to_meta(&old_profile)]).unwrap();
-        let mut settings = crate::core::models::AppSettings::default();
-        settings.mixed_port = 19999;
+        let mut settings = crate::core::models::AppSettings {
+            mixed_port: 19999,
+            ..Default::default()
+        };
         settings.set_composition(old_composition.clone());
         profile_store::save_settings(&paths, &settings).unwrap();
 

@@ -28,11 +28,11 @@ const MAX_SERIES_FAILURES: i64 = 20;
 fn open_db(root: &Path) -> Result<Connection, String> {
     let conn = Connection::open(root.join(DB_FILE))
         .map_err(|e| t!("core.nodeHealth.openDbFailed", e = e))?;
-    conn.busy_timeout(Duration::from_secs(2))
+    conn.busy_timeout(Duration::from_secs(5))
         .map_err(|e| t!("core.nodeHealth.openDbFailed", e = e))?;
+    enable_wal_with_retry(&conn)?;
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
+        "PRAGMA synchronous = NORMAL;
          CREATE TABLE IF NOT EXISTS node_health_sample (
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              ts INTEGER NOT NULL,
@@ -55,6 +55,26 @@ fn open_db(root: &Path) -> Result<Connection, String> {
     .map_err(|e| t!("core.nodeHealth.initDbFailed", e = e))?;
     migrate_source_column(&conn)?;
     Ok(conn)
+}
+
+fn enable_wal_with_retry(conn: &Connection) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match conn.query_row("PRAGMA journal_mode = WAL;", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            Ok(_) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(code, _))
+                if matches!(
+                    code.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(err) => return Err(t!("core.nodeHealth.initDbFailed", e = err)),
+        }
+    }
 }
 
 fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
@@ -272,7 +292,8 @@ fn sort_summaries(summaries: &mut [NodeHealthSummary]) {
 
 #[cfg(test)]
 pub fn summarize_from_rows(rows: &[(String, String, Option<u32>, bool)]) -> Vec<NodeHealthSummary> {
-    let mut grouped: BTreeMap<(String, String), Vec<(Option<u32>, bool)>> = BTreeMap::new();
+    type GroupedDelays = BTreeMap<(String, String), Vec<(Option<u32>, bool)>>;
+    let mut grouped: GroupedDelays = BTreeMap::new();
     for (group, node, delay, ok) in rows {
         grouped
             .entry((group.clone(), node.clone()))
@@ -506,7 +527,7 @@ pub fn series(
         let mut index = 0u64;
         for row in rows {
             let sample = row.map_err(|e| t!("core.nodeHealth.queryFailed", e = e))?;
-            if index % step == 0 {
+            if index.is_multiple_of(step) {
                 samples.push(sample);
             }
             index = index.saturating_add(1);
@@ -785,7 +806,7 @@ pub async fn sample_and_maybe_failover(
             &core.paths.root,
             &group.name,
             &samples,
-            &probe_url,
+            probe_url,
             now,
             NodeHealthSource::Scheduled,
         ) {

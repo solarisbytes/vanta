@@ -36,7 +36,7 @@
     "quickCommand": "快速命令",
     "quickCommandTitle": "快速命令 (⌘K)",
     "updateAvailable": "有可用更新",
-    "policies": "策略"
+    "policies": "策略组"
   },
   "settings": {
     "pageTitle": "应用设置",
@@ -1163,15 +1163,17 @@
       "healthcheckAria": "健康检查代理集合 {{name}}"
     },
     "diagnostics": {
-      "button": "路由诊断",
-      "title": "路由诊断",
-      "subtitle": "查看未接入策略组、规则分布与自动测速组策略",
+      "button": "诊断",
+      "title": "诊断",
+      "subtitle": "按目标探测连通与命中，或查看策略组覆盖与自动组状态",
       "closeLabel": "关闭路由诊断",
       "noOrphans": "所有策略组均已被规则或父级组引用。",
       "ruleDistributionTitle": "入口组规则分布",
       "noRuleDistribution": "暂无直接命中策略组的规则。",
       "autoGroupsTitle": "自动策略组说明",
-      "noAutoGroups": "当前配置没有自动选择类策略组。"
+      "noAutoGroups": "当前配置没有自动选择类策略组。",
+      "targetTab": "目标",
+      "routeTab": "策略组"
     },
     "directModeNotice": "当前处于 <strong>直连模式 (Direct)</strong>，所有流量将绕过代理节点直接发出。",
     "actions": {
@@ -1967,7 +1969,7 @@
       "rules": "前往分流规则",
       "logs": "前往实时日志",
       "settings": "前往应用设置",
-      "policies": "前往策略"
+      "policies": "前往策略组"
     },
     "checkAppUpdate": "检查应用更新",
     "openOnboarding": "打开上手向导",
@@ -2240,7 +2242,7 @@
   },
   "policies": {
     "page": {
-      "title": "策略",
+      "title": "策略组",
       "unsavedNotice": "有未应用的策略或规则修改",
       "discard": "放弃",
       "apply": "应用",

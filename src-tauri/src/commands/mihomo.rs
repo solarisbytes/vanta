@@ -133,7 +133,7 @@ pub async fn test_mihomo_node_delay(
         &core.paths.root,
         "manual",
         &[(node_name, sample)],
-        &url,
+        url,
         chrono::Utc::now().timestamp_millis(),
         crate::core::models::NodeHealthSource::Manual,
     );
@@ -162,7 +162,7 @@ pub async fn test_mihomo_group_delay(
         &core.paths.root,
         &group_name,
         &samples,
-        &url,
+        url,
         chrono::Utc::now().timestamp_millis(),
         crate::core::models::NodeHealthSource::Group,
     );

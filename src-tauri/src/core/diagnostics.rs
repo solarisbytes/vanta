@@ -478,7 +478,7 @@ mod tests {
         // Production `controller::fetch_proxies` exposes GLOBAL only as a node,
         // never in `groups` (see its unit test). The backend must not expand a
         // policy chain from that partial map, especially not by inventing GLOBAL.
-        let production_shaped_groups = vec![crate::core::models::ProxyGroupView {
+        let production_shaped_groups = [crate::core::models::ProxyGroupView {
             name: "PROXY".to_string(),
             group_type: "Selector".to_string(),
             now: "HK-01".to_string(),

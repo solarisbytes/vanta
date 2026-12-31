@@ -92,6 +92,17 @@ describe("SettingsPage", () => {
     expect(screen.queryByText("没有找到匹配的设置项")).toBeNull();
   });
 
+  it("focuses the deep-linked settings row after clearing an active filter", async () => {
+    render(<SettingsPage />);
+    searchSettings("外观");
+    await waitFor(() => expect(getSection("常规与内核").hidden).toBe(true));
+
+    useAppStore.getState().openSettingsSection("find-process-mode");
+
+    const select = screen.getByRole("combobox", { name: "进程识别模式", hidden: true });
+    await waitFor(() => expect(document.activeElement).toBe(select));
+  });
+
   it("focuses the deep-linked settings row", () => {
     useAppStore.setState({ settingsSectionFocus: "find-process-mode" });
     render(<SettingsPage />);

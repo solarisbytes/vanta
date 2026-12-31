@@ -1706,15 +1706,17 @@ fn inject_source_dialer_proxy(bucket: &mut SourceBucket, target: &str) -> usize 
     overwritten
 }
 
+type DialerTopologyMaps = (
+    BTreeMap<String, String>,
+    BTreeMap<String, String>,
+    BTreeMap<String, Vec<String>>,
+);
+
 fn extract_dialer_proxy_topology(
     proxies: &[Value],
     proxy_providers: &Mapping,
     groups: &[Value],
-) -> (
-    BTreeMap<String, String>,
-    BTreeMap<String, String>,
-    BTreeMap<String, Vec<String>>,
-) {
+) -> DialerTopologyMaps {
     let mut proxy_dialers: BTreeMap<String, String> = BTreeMap::new();
     for proxy in proxies {
         let Some(map) = proxy.as_mapping() else {

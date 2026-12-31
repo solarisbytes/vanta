@@ -15,52 +15,57 @@ import { SoftwareUpdateSection } from "@/components/settings/SoftwareUpdateSecti
 import { SubscriptionSection } from "@/components/settings/SubscriptionSection";
 import { BackupSection } from "@/components/settings/BackupSection";
 import { focusSettingsControl } from "@/components/settings/SettingsSection";
-import { applySettingsSearch } from "@/components/settings/settingsSearch";
+import {
+  SettingsSearchContext,
+  type SettingsSectionReport,
+} from "@/components/settings/settingsSearch";
 import { useAppStore } from "@/stores/useAppStore";
-
-const SEARCH_DEBOUNCE_MS = 120;
 
 export function SettingsPage() {
   const { t } = useTranslation();
   const settingsSectionFocus = useAppStore((s) => s.settingsSectionFocus);
   const clearSettingsSectionFocus = useAppStore((s) => s.clearSettingsSectionFocus);
   const [query, setQuery] = useState("");
-  const [noMatches, setNoMatches] = useState(false);
-  const sectionsRef = useRef<HTMLDivElement>(null);
+  const queryRef = useRef(query);
+  queryRef.current = query;
+  const [reports, setReports] = useState<Record<string, SettingsSectionReport>>({});
+  const focusTimerRef = useRef<number | null>(null);
 
-  const applySearch = useCallback((value: string) => {
-    const root = sectionsRef.current;
-    if (!root) return;
-    const anyVisible = applySettingsSearch(root, value);
-    setNoMatches(value.trim() !== "" && !anyVisible);
-  }, []);
+  useEffect(
+    () => () => {
+      if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
+    },
+    []
+  );
 
-  const clearFilter = useCallback(() => {
-    setQuery("");
-    applySearch("");
-  }, [applySearch]);
+  const reportVisibility = useCallback(
+    (instanceId: string, report: SettingsSectionReport | null) => {
+      setReports((previous) => {
+        if (report === null) {
+          if (!(instanceId in previous)) return previous;
+          const next = { ...previous };
+          delete next[instanceId];
+          return next;
+        }
+        const current = previous[instanceId];
+        if (current?.query === report.query && current.visible === report.visible) {
+          return previous;
+        }
+        return { ...previous, [instanceId]: report };
+      });
+    },
+    []
+  );
 
-  // Debounce filtering so typing stays responsive; the input value updates
-  // immediately while the DOM filter runs once typing settles. Clearing the
-  // query restores the list right away.
-  useEffect(() => {
-    if (query === "") {
-      applySearch("");
-      return;
-    }
-    const timer = window.setTimeout(() => applySearch(query), SEARCH_DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
-  }, [query, applySearch]);
+  const clearFilter = useCallback(() => setQuery(""), []);
 
-  // Re-apply the filter when async section content changes (status blocks,
-  // conditional rows) while a query is active.
-  useEffect(() => {
-    const root = sectionsRef.current;
-    if (!root || !query.trim()) return;
-    const observer = new MutationObserver(() => applySearch(query));
-    observer.observe(root, { childList: true, subtree: true, characterData: true });
-    return () => observer.disconnect();
-  }, [query, applySearch]);
+  const reportEntries = Object.values(reports);
+  const currentReports = reportEntries.filter((entry) => entry.query === query.trim());
+  const noMatches =
+    query.trim() !== "" &&
+    currentReports.length === reportEntries.length &&
+    currentReports.length > 0 &&
+    currentReports.every((entry) => !entry.visible);
 
   // Handle cross-page section deep-links (e.g. from Dashboard / Traffic / Connections).
   useEffect(() => {
@@ -68,26 +73,31 @@ export function SettingsPage() {
     clearSettingsSectionFocus();
     clearFilter();
     const targetId = `settings-${settingsSectionFocus}`;
-    const target = document.getElementById(targetId);
-    if (!target) return;
-    if (target.tagName === "SECTION") {
-      target.scrollIntoView({ block: "start" });
-      const heading = target.querySelector<HTMLElement>("h2");
-      if (heading) {
-        heading.tabIndex = -1;
-        heading.focus({ preventScroll: true });
+    const focusTarget = () => {
+      focusTimerRef.current = null;
+      const target = document.getElementById(targetId);
+      if (!target) return;
+      if (target.tagName === "SECTION") {
+        target.scrollIntoView({ block: "start" });
+        const heading = target.querySelector<HTMLElement>("h2");
+        if (heading) {
+          heading.tabIndex = -1;
+          heading.focus({ preventScroll: true });
+        }
+      } else {
+        focusSettingsControl(targetId);
       }
-    } else {
-      focusSettingsControl(targetId);
+    };
+    if (queryRef.current === "") {
+      focusTarget();
+      return;
     }
+    focusTimerRef.current = window.setTimeout(focusTarget, 0);
   }, [settingsSectionFocus, clearSettingsSectionFocus, clearFilter]);
 
-  // Keep the section elements referentially stable so typing in the search box
-  // only re-renders the search controls, not every settings section. Sections
-  // still re-render on their own store/i18n subscriptions.
   const sections = useMemo(
     () => (
-      <div ref={sectionsRef} className="space-y-5">
+      <div className="space-y-5">
         <AppearanceSection />
         <NetworkSection />
         <SubscriptionSection />
@@ -105,6 +115,8 @@ export function SettingsPage() {
     []
   );
 
+  const searchContext = useMemo(() => ({ query, reportVisibility }), [query, reportVisibility]);
+
   return (
     <PageContainer className="pb-6">
       <PageHeader
@@ -120,7 +132,9 @@ export function SettingsPage() {
           />
         }
       />
-      {sections}
+      <SettingsSearchContext.Provider value={searchContext}>
+        {sections}
+      </SettingsSearchContext.Provider>
       {noMatches ? (
         <EmptyState
           icon={Search}

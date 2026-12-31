@@ -30,7 +30,7 @@ export interface RuntimeAlignment {
   converged: boolean;
 }
 
-function normalizeRuleType(type: string): string {
+export function normalizeRuleType(type: string): string {
   let normalized = type
     .trim()
     .toLowerCase()
@@ -41,7 +41,7 @@ function normalizeRuleType(type: string): string {
   return normalized;
 }
 
-function normalizePayload(payload: string): string {
+export function normalizeRulePayload(payload: string): string {
   return payload.trim().replace(/\s+/g, " ");
 }
 
@@ -153,7 +153,7 @@ function expectedSignature(line: string): string | null {
     return `${type}|${parts[1]}`;
   }
   if (parts.length < 3) return null;
-  return `${type}|${normalizePayload(parts[1])}|${parts[2]}`;
+  return `${type}|${normalizeRulePayload(parts[1])}|${parts[2]}`;
 }
 
 function runtimeSignature(rule: RuleItem): string {
@@ -161,7 +161,7 @@ function runtimeSignature(rule: RuleItem): string {
   if (type === "match") {
     return `${type}|${rule.proxy}`;
   }
-  return `${type}|${normalizePayload(rule.payload)}|${rule.proxy}`;
+  return `${type}|${normalizeRulePayload(rule.payload)}|${rule.proxy}`;
 }
 
 function positions(signatures: Array<string | null>): Map<string, number[]> {

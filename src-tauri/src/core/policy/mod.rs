@@ -1624,6 +1624,7 @@ pub fn build_workspace(
         migration_report: migration_report
             .filter(|entries| !entries.is_empty())
             .map(diagnostics::localize_diagnostics),
+        rule_workspace: Default::default(),
     }
 }
 

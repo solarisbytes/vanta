@@ -8,9 +8,12 @@ const ROW_CLASS =
   "relative flex items-center justify-between gap-4 px-3 before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-line first:before:hidden";
 
 /** Full-bleed hairline divider between custom detail blocks. */
-export function DetailDivider({ children }: { children: ReactNode }) {
+export function DetailDivider({ children, hidden }: { children: ReactNode; hidden?: boolean }) {
   return (
-    <div className="relative before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-line">
+    <div
+      hidden={hidden}
+      className="relative before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-line"
+    >
       {children}
     </div>
   );
@@ -29,6 +32,7 @@ export function DetailRow({
   children,
   onClick,
   className,
+  hidden,
 }: {
   id?: string;
   title: ReactNode;
@@ -38,6 +42,7 @@ export function DetailRow({
   children?: ReactNode;
   onClick?: () => void;
   className?: string;
+  hidden?: boolean;
 }) {
   const content = (
     <>
@@ -67,6 +72,7 @@ export function DetailRow({
     return (
       <button
         id={id}
+        hidden={hidden}
         type="button"
         onClick={onClick}
         className={cn(
@@ -83,7 +89,7 @@ export function DetailRow({
   }
 
   return (
-    <div id={id} className={cn(ROW_CLASS, rowHeight, className)}>
+    <div id={id} hidden={hidden} className={cn(ROW_CLASS, rowHeight, className)}>
       {content}
     </div>
   );
@@ -98,6 +104,7 @@ export function DetailSwitchRow({
   onCheckedChange,
   label,
   disabled,
+  hidden,
 }: {
   id?: string;
   title: string;
@@ -106,9 +113,10 @@ export function DetailSwitchRow({
   onCheckedChange: (checked: boolean) => void;
   label?: string;
   disabled?: boolean;
+  hidden?: boolean;
 }) {
   return (
-    <DetailRow id={id} title={title} description={description}>
+    <DetailRow id={id} title={title} description={description} hidden={hidden}>
       <Switch
         checked={checked}
         onCheckedChange={onCheckedChange}

@@ -882,3 +882,23 @@ mod data_plane_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod rule_type_contract_tests {
+    use super::normalize_rule_type;
+
+    #[test]
+    fn rule_type_normalization_matches_ts_contract_vectors() {
+        for (input, expected) in [
+            (" FINAL ", "match"),
+            ("Match", "match"),
+            ("IP-CIDR6", "ipcidr"),
+            ("ip cidr 6", "ipcidr"),
+            ("SRC-IP-CIDR6", "srcipcidr"),
+            ("DOMAIN-SUFFIX", "domainsuffix"),
+            ("PROCESS-NAME", "processname"),
+        ] {
+            assert_eq!(normalize_rule_type(input), expected, "input: {input}");
+        }
+    }
+}

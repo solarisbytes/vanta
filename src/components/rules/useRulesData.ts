@@ -1,22 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLatestRequest } from "@/hooks/useLatestRequest";
-import {
-  getMihomoRuleProviders,
-  getMihomoRules,
-  getRuleWorkspace,
-  isTauriRuntime,
-} from "@/services/tauri";
+import { getMihomoRuleProviders, getMihomoRules, isTauriRuntime } from "@/services/tauri";
 import { useAppStore } from "@/stores/useAppStore";
-import { renderRuleLine } from "@/lib/ruleRuntime";
-import type {
-  PlannedRule,
-  Policy,
-  Rule,
-  RuleItem,
-  RuleProviderSummary,
-  RuleWorkspace,
-} from "@/types/vanta";
+import type { RuleItem, RuleProviderSummary, RuleWorkspace } from "@/types/vanta";
 
 export interface WorkspaceState {
   data: RuleWorkspace | null;
@@ -34,7 +21,6 @@ export interface RuntimeRulesState {
   providerError: string | null;
 }
 
-const EMPTY_WORKSPACE: WorkspaceState = { data: null, loading: false, error: null };
 const EMPTY_RUNTIME: RuntimeRulesState = {
   rules: [],
   providers: [],
@@ -53,91 +39,28 @@ function settledFailure(result: PromiseSettledResult<unknown>, fallback: string)
   return result.status === "rejected" ? errorText(result.reason) : fallback;
 }
 
-function runtimeRuleLine(rule: RuleItem): string {
-  const type = rule.type.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (type === "MATCH" || type === "FINAL") return `MATCH,${rule.proxy}`;
-  return `${rule.type},${rule.payload},${rule.proxy}`;
-}
-
-function demoRuleTargetName(target: Rule["target"], policies: readonly Policy[]): string {
-  switch (target.kind) {
-    case "builtin":
-      return target.name;
-    case "mainGroup":
-    case "profileDefault":
-      return "PROXY";
-    case "profileGroup":
-      return target.group;
-    case "policy":
-      return policies.find((policy) => policy.id === target.id)?.name ?? target.id;
-  }
-}
-
-function demoWorkspace(): RuleWorkspace {
-  const state = useAppStore.getState();
-  const profile = state.profiles.find((item) => item.id === state.activeProfileId);
-  const profileRules: PlannedRule[] = state.rules.map((rule, index) => ({
-    id: `profile:${index}`,
-    line: runtimeRuleLine(rule),
-    source: "profile",
-  }));
-  const customRules: PlannedRule[] = state.policySaved.rules
-    .filter((rule) => rule.enabled && rule.condition.trim().length > 0)
-    .map((rule) => {
-      const targetName = demoRuleTargetName(rule.target, state.policySaved.policies);
-      return {
-        id: `custom:${rule.id}`,
-        line: renderRuleLine(rule.condition, targetName, rule.modifiers ?? []),
-        source: "custom" as const,
-      };
-    });
-  return {
-    profileId: profile?.id ?? null,
-    profileName: profile?.name ?? null,
-    profileUpdatedAt: profile?.updatedAt ?? 0,
-    profileRules,
-    expectedRules: [...customRules, ...profileRules],
-  };
-}
-
 export function useRulesData() {
   const { t } = useTranslation();
-  const activeProfileId = useAppStore((state) => state.activeProfileId);
-  const composition = useAppStore((state) => state.composition);
-  const profileUpdatedAt = useAppStore((state) =>
-    Math.max(
-      0,
-      ...state.composition.sources.map(
-        (source) => state.profiles.find((p) => p.id === source.profileId)?.updatedAt ?? 0
-      )
-    )
-  );
-  const savedRules = useAppStore((state) => state.policySaved.rules);
-  const savedPolicies = useAppStore((state) => state.policySaved.policies);
+  const policyWorkspace = useAppStore((state) => state.policyWorkspace);
+  const policyWorkspaceLoading = useAppStore((state) => state.policyWorkspaceLoading);
+  const policyWorkspaceError = useAppStore((state) => state.policyWorkspaceError);
   const coreRunning = useAppStore((state) => state.coreRunning);
 
-  const [workspace, setWorkspace] = useState<WorkspaceState>(EMPTY_WORKSPACE);
   const [runtime, setRuntime] = useState<RuntimeRulesState>(EMPTY_RUNTIME);
-  const { begin: beginWorkspaceRequest, isLatest: isWorkspaceRequestLatest } = useLatestRequest();
   const { begin: beginRuntimeRequest, isLatest: isRuntimeRequestLatest } = useLatestRequest();
 
-  const refreshWorkspace = useCallback(async () => {
-    const request = beginWorkspaceRequest();
-    setWorkspace((current) => ({ ...current, loading: true, error: null }));
-    try {
-      const next = isTauriRuntime() ? await getRuleWorkspace() : demoWorkspace();
-      if (!isWorkspaceRequestLatest(request)) return;
-      if (!next) throw new Error(t("rules.errors.workspaceUnavailable"));
-      setWorkspace({ data: next, loading: false, error: null });
-    } catch (error) {
-      if (!isWorkspaceRequestLatest(request)) return;
-      setWorkspace({ data: null, loading: false, error: errorText(error) });
-    }
-  }, [beginWorkspaceRequest, isWorkspaceRequestLatest, t]);
+  const workspace = useMemo<WorkspaceState>(
+    () => ({
+      data: policyWorkspace?.ruleWorkspace ?? null,
+      loading: policyWorkspaceLoading,
+      error: policyWorkspaceError,
+    }),
+    [policyWorkspace, policyWorkspaceLoading, policyWorkspaceError]
+  );
 
-  useEffect(() => {
-    void refreshWorkspace();
-  }, [activeProfileId, composition, profileUpdatedAt, savedRules, savedPolicies, refreshWorkspace]);
+  const refreshWorkspace = useCallback(async () => {
+    await useAppStore.getState().loadPolicyWorkspace();
+  }, []);
 
   const refreshRuntime = useCallback(async () => {
     const request = beginRuntimeRequest();

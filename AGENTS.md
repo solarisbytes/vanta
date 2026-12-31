@@ -18,7 +18,7 @@ RUSTFLAGS="-D warnings" cargo check --release --all-targets --manifest-path src-
 
 ## Fatal Red Lines (3)
 
-1. **Raw profiles are immutable**: never rewrite `profiles/<id>.yaml`. All configuration changes must go through ConfigEngine synthesis of `runtime.yaml`, `mihomo -t` validation, atomic replace, then hot reload.
+1. **Raw profiles are immutable inputs**: never rewrite `profiles/<id>.yaml` to apply settings, overrides, or runtime edits (explicit local-profile YAML authoring and subscription fetch/rollback writes are source-input updates). All runtime configuration changes must go through ConfigEngine synthesis of `runtime.yaml`, `mihomo -t` validation, atomic replace, then hot reload.
 2. **Lifecycle is single-writer**: all settings/config/runtime mutations go through `CoreManager` locks and the atomic apply pipeline. On exit, terminate the managed `mihomo` process and restore any system proxy enabled by Vanta.
 3. **Never weaken trust checks**: verify Mihomo/app update artifacts and signatures, verify cores with `-v`/`-t`, and execute only the root-owned macOS copy for TUN. Never commit private keys, tokens, secrets, or binaries.
 
