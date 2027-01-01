@@ -36,7 +36,7 @@
     "quickCommand": "Quick command",
     "quickCommandTitle": "Quick command (⌘K)",
     "updateAvailable": "Update available",
-    "policies": "Policies"
+    "policies": "Policy groups"
   },
   "settings": {
     "pageTitle": "Settings",
@@ -1164,14 +1164,16 @@
     },
     "diagnostics": {
       "button": "Diagnostics",
-      "title": "Routing diagnostics",
-      "subtitle": "Unconnected groups, rule entry counts, and auto-group policies",
+      "title": "Diagnostics",
+      "subtitle": "Probe a target or inspect policy group coverage and auto groups",
       "closeLabel": "Close routing diagnostics",
       "noOrphans": "All policy groups are referenced by rules or parent groups.",
       "ruleDistributionTitle": "Rule entry distribution",
       "noRuleDistribution": "No rules directly target a policy group.",
       "autoGroupsTitle": "Auto-select groups",
-      "noAutoGroups": "No auto-select policy groups in this configuration."
+      "noAutoGroups": "No auto-select policy groups in this configuration.",
+      "targetTab": "Target",
+      "routeTab": "Policy groups"
     },
     "directModeNotice": "You are in <strong>Direct mode</strong>. All traffic bypasses proxy nodes and is sent directly.",
     "actions": {
@@ -1967,7 +1969,7 @@
       "rules": "Go to Rules",
       "logs": "Go to Logs",
       "settings": "Go to Settings",
-      "policies": "Go to Policies"
+      "policies": "Go to policy groups"
     },
     "checkAppUpdate": "Check for app updates",
     "openOnboarding": "Open setup wizard",
@@ -2240,7 +2242,7 @@
   },
   "policies": {
     "page": {
-      "title": "Policies",
+      "title": "Policy groups",
       "unsavedNotice": "You have unapplied policy or rule changes",
       "discard": "Discard",
       "apply": "Apply",

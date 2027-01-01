@@ -88,7 +88,7 @@ fn parse_authority(raw: &str) -> TestInput {
     let (host, port) = if let Some(rest) = without_path.strip_prefix('[') {
         // Bracketed IPv6 literal with an optional `:port`.
         if let Some((host, after)) = rest.split_once(']') {
-            let port = after.strip_prefix(':').and_then(|value| parse_port(value));
+            let port = after.strip_prefix(':').and_then(parse_port);
             (host.to_string(), port)
         } else {
             (without_path.to_string(), None)

@@ -104,12 +104,20 @@ export function orderRulesByEffectivePriority(
     if (list) ordered.push(...list);
   }
   ordered.push(...independent, ...orphanPolicy);
-  // Match each MATCH/FINAL rule to its original position among the non-MATCH rules.
-  for (const [ordinal, { rule, nonMatchBefore }] of matchRules.entries()) {
-    const insertAt = Math.min(nonMatchBefore + ordinal, ordered.length);
-    ordered.splice(insertAt, 0, rule);
+  if (matchRules.length === 0) return ordered;
+  const merged: Rule[] = [];
+  let matchIndex = 0;
+  for (let nonMatchIndex = 0; nonMatchIndex <= ordered.length; nonMatchIndex += 1) {
+    while (
+      matchIndex < matchRules.length &&
+      matchRules[matchIndex].nonMatchBefore <= nonMatchIndex
+    ) {
+      merged.push(matchRules[matchIndex].rule);
+      matchIndex += 1;
+    }
+    if (nonMatchIndex < ordered.length) merged.push(ordered[nonMatchIndex]);
   }
-  return ordered;
+  return merged;
 }
 
 /** Canonical key for matching a rule condition + modifiers pair (mirrors Rust compiler). */

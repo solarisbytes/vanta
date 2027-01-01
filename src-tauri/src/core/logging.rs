@@ -289,7 +289,7 @@ impl RotatingFile {
             .collect();
         paths.push(self.path.clone());
 
-        let mut out = String::new();
+        let mut chunks = Vec::new();
         let mut remaining = MAX_EXPORT_BYTES;
         for path in paths.into_iter().rev() {
             if remaining == 0 {
@@ -301,10 +301,9 @@ impl RotatingFile {
                 Err(err) => return Err(err),
             };
             remaining = remaining.saturating_sub(bytes.len() as u64);
-            let text = String::from_utf8_lossy(&bytes);
-            out.insert_str(0, &text);
+            chunks.push(String::from_utf8_lossy(&bytes).into_owned());
         }
-        Ok(out)
+        Ok(chunks.into_iter().rev().collect())
     }
 
     pub fn clear(&self) -> io::Result<()> {

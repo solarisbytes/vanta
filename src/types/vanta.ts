@@ -704,6 +704,7 @@ export interface PolicyWorkspace {
   summaries: CompiledPolicySummary[];
   claimedGroups: Record<string, string>;
   migrationReport?: LocalizedDiagnostic[] | null;
+  ruleWorkspace?: RuleWorkspace;
 }
 
 export interface ApplyRuntimeError {

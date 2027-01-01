@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Download, Pause, Play } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { LogDetailDrawer } from "@/components/logs/LogDetailDrawer";
@@ -43,6 +43,16 @@ export function LogsPage() {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<LogEntry | null>(null);
   const { pending: exporting, run } = useAsyncAction();
+  const exportUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (exportUrlRef.current) {
+        URL.revokeObjectURL(exportUrlRef.current);
+        exportUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const filtered = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -79,7 +89,9 @@ export function LogsPage() {
         const blob = new Blob([payload.content], {
           type: "text/plain;charset=utf-8",
         });
+        if (exportUrlRef.current) URL.revokeObjectURL(exportUrlRef.current);
         const url = URL.createObjectURL(blob);
+        exportUrlRef.current = url;
         const anchor = document.createElement("a");
         anchor.href = url;
         anchor.download = payload.filename;
@@ -87,7 +99,10 @@ export function LogsPage() {
         document.body.appendChild(anchor);
         anchor.click();
         anchor.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+        window.setTimeout(() => {
+          if (exportUrlRef.current === url) exportUrlRef.current = null;
+          URL.revokeObjectURL(url);
+        }, 30_000);
         pushToast({
           title: t("logs.toast.exported"),
           description: t("logs.toast.exportedDescription", {

@@ -305,7 +305,7 @@ describe("PoliciesPage", () => {
 
     await user.click(screen.getByRole("button", { name: "返回策略列表" }));
     expect(screen.queryByText("临时测试策略")).toBeNull();
-    expect(screen.getByRole("heading", { name: "策略" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "策略组" })).toBeTruthy();
     expect(useAppStore.getState().policySaved.policies).toHaveLength(2);
     expect(applyOverridesMock).not.toHaveBeenCalled();
   });

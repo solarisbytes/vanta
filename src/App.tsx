@@ -97,8 +97,6 @@ export default function App() {
   const onboardingCompleted = useAppStore((s) => s.onboardingCompleted);
   const onboardingOpen = useAppStore((s) => s.onboardingOpen);
   const setOnboardingOpen = useAppStore((s) => s.setOnboardingOpen);
-  const commandOpen = useAppStore((s) => s.commandOpen);
-  const targetDiagnosticsOpen = useAppStore((s) => s.targetDiagnostics.open);
   const addProfileModal = useAppStore((s) => s.addProfileModal);
   const openAddProfileModal = useAppStore((s) => s.openAddProfileModal);
   const closeAddProfileModal = useAppStore((s) => s.closeAddProfileModal);
@@ -501,11 +499,7 @@ export default function App() {
         initialImportPreview={addProfileModal.initialImportPreview}
         onClose={closeAddProfileModal}
       />
-      <OnboardingWizardModal
-        open={onboardingOpen}
-        suspended={addProfileModal.open || targetDiagnosticsOpen || commandOpen}
-        onClose={() => setOnboardingOpen(false)}
-      />
+      <OnboardingWizardModal open={onboardingOpen} onClose={() => setOnboardingOpen(false)} />
       <ToastViewport />
     </>
   );

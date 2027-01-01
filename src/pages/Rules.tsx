@@ -53,7 +53,6 @@ export function RulesPage() {
   const coreRunning = useAppStore((state) => state.coreRunning);
   const mode = useAppStore((state) => state.mode);
   const connections = useAppStore((state) => state.connections);
-  const targetDiagnosticsOpen = useAppStore((state) => state.targetDiagnostics.open);
   const [tab, setTab] = useState<RuleTab>("mine");
   const [activeDrawer, setActiveDrawer] = useState<ActiveRuleDrawer>(null);
 
@@ -83,10 +82,6 @@ export function RulesPage() {
   useEffect(() => {
     if (tab === "runtime") void refreshRuntime();
   }, [tab, refreshRuntime, activeProfileId, composition, latestProfileUpdatedAt]);
-
-  useEffect(() => {
-    if (targetDiagnosticsOpen) setActiveDrawer(null);
-  }, [targetDiagnosticsOpen]);
 
   const misrouteFindings = useMemo(
     () => analyzeMisroutes(connections, policyDraft.rules, policyDraft.policies),
@@ -124,8 +119,8 @@ export function RulesPage() {
 
   const handleApply = async () => {
     const result = await applyPolicyDraft();
-    if (result?.applied) {
-      await Promise.all([refreshWorkspace(), refreshRuntime()]);
+    if (result?.applied && tab === "runtime") {
+      await refreshRuntime();
     }
   };
 

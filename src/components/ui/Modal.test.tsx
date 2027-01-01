@@ -59,4 +59,64 @@ describe("Modal", () => {
     expect(firstClose).not.toHaveBeenCalled();
     expect(screen.getAllByRole("dialog")).toHaveLength(2);
   });
+
+  it("orders stacked modals by open order and keeps background root inert", async () => {
+    const root = document.createElement("div");
+    root.id = "root";
+    document.body.appendChild(root);
+    const firstClose = vi.fn();
+    const secondClose = vi.fn();
+    try {
+      render(
+        <>
+          <Modal open onClose={firstClose} ariaLabel="底层抽屉">
+            <button type="button">底层按钮</button>
+          </Modal>
+          <Modal open onClose={secondClose} ariaLabel="顶层弹窗">
+            <button type="button">顶层一</button>
+            <button type="button">顶层二</button>
+          </Modal>
+        </>
+      );
+      const overlays = Array.from(document.querySelectorAll<HTMLElement>(".modal-overlay"));
+      expect(overlays).toHaveLength(2);
+      const z0 = Number(overlays[0].style.zIndex);
+      const z1 = Number(overlays[1].style.zIndex);
+      expect(z1).toBeGreaterThan(z0);
+      expect(root.hasAttribute("inert")).toBe(true);
+
+      fireEvent.keyDown(window, { key: "Escape" });
+      expect(secondClose).toHaveBeenCalledTimes(1);
+      expect(firstClose).not.toHaveBeenCalled();
+    } finally {
+      root.remove();
+    }
+  });
+
+  it("tracks Escape and z-index by open stack even when a portal DOM node stays earlier", () => {
+    const xClose = vi.fn();
+    const yClose = vi.fn();
+    const tree = (xOpen: boolean, yOpen: boolean) => (
+      <>
+        <Modal open={xOpen} onClose={xClose} ariaLabel="X">
+          <div>x</div>
+        </Modal>
+        <Modal open={yOpen} onClose={yClose} ariaLabel="Y">
+          <div>y</div>
+        </Modal>
+      </>
+    );
+    const { rerender } = render(tree(true, false));
+    rerender(tree(false, true));
+    rerender(tree(true, true));
+
+    const overlays = Array.from(document.querySelectorAll<HTMLElement>(".modal-overlay"));
+    expect(overlays).toHaveLength(2);
+    const [xOverlay, yOverlay] = overlays;
+    expect(Number(xOverlay.style.zIndex)).toBeGreaterThan(Number(yOverlay.style.zIndex));
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(xClose).toHaveBeenCalledTimes(1);
+    expect(yClose).not.toHaveBeenCalled();
+  });
 });

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Policy, PolicyTopology } from "@/types/vanta";
-import { describeGroupName, resolveGroupRefName, resolveTargetName } from "./ruleRuntime";
+import {
+  describeGroupName,
+  normalizeRuleType,
+  resolveGroupRefName,
+  resolveTargetName,
+} from "./ruleRuntime";
 
 const topology: PolicyTopology = {
   mainGroup: "PROXY",
@@ -66,5 +71,22 @@ describe("describeGroupName", () => {
   it("keeps plain names for non-renamed groups and prefixes renamed ones", () => {
     expect(describeGroupName("流媒体", topology)).toBe("流媒体");
     expect(describeGroupName("流媒体 @机场B", topology)).toBe("机场B · 流媒体");
+  });
+});
+
+describe("normalizeRuleType contract vectors", () => {
+  it("matches the Rust normalize_rule_type canonical vectors", () => {
+    const vectors: Array<[string, string]> = [
+      [" FINAL ", "match"],
+      ["Match", "match"],
+      ["IP-CIDR6", "ipcidr"],
+      ["ip cidr 6", "ipcidr"],
+      ["SRC-IP-CIDR6", "srcipcidr"],
+      ["DOMAIN-SUFFIX", "domainsuffix"],
+      ["PROCESS-NAME", "processname"],
+    ];
+    for (const [input, expected] of vectors) {
+      expect(normalizeRuleType(input)).toBe(expected);
+    }
   });
 });

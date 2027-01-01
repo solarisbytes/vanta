@@ -39,6 +39,7 @@ fn provider_value(set: &super::RemoteSet, path: &str) -> Value {
     Value::Mapping(map)
 }
 
+#[allow(clippy::result_large_err)]
 fn resolve_targets(
     topology: Option<&ComposedTopology>,
     policies: &[Policy],
@@ -274,6 +275,7 @@ fn entry_shadowed(entry: &str, local_rule_lines: &[String]) -> bool {
     false
 }
 
+#[allow(clippy::result_large_err)]
 pub fn validate_bindings_for_slots(
     topology: Option<&ComposedTopology>,
     policies: &[Policy],

@@ -8,7 +8,7 @@ use reqwest::header::{HeaderName, HeaderValue};
 use std::collections::BTreeMap;
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -1367,6 +1367,52 @@ pub fn delete_profile(paths: &AppPaths, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub struct ProfileDeletionSnapshot {
+    files: Vec<(PathBuf, Option<String>)>,
+}
+
+pub fn capture_profile_deletion_snapshot(
+    paths: &AppPaths,
+    id: &str,
+) -> Result<ProfileDeletionSnapshot, String> {
+    validate_profile_id(id)?;
+    let targets = [
+        paths.profile_yaml(id),
+        paths.profile_yaml_backup(id),
+        paths.profile_yaml_backup_meta(id),
+        paths.profile_overrides(id),
+        paths.profiles_dir.join(format!("{id}.overrides.json.bak")),
+        paths.profiles_index.clone(),
+    ];
+    let files = targets
+        .into_iter()
+        .map(|path| {
+            let content = match fs::read_to_string(&path) {
+                Ok(text) => Some(text),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => return Err(format!("read {} failed: {err}", path.display())),
+            };
+            Ok((path, content))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(ProfileDeletionSnapshot { files })
+}
+
+pub fn restore_deleted_profile(snapshot: &ProfileDeletionSnapshot) -> Result<(), String> {
+    let mut first_error: Option<String> = None;
+    for (path, previous) in &snapshot.files {
+        if let Err(err) = restore_optional_profile_file(path, previous.as_deref()) {
+            if first_error.is_none() {
+                first_error = Some(err);
+            }
+        }
+    }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
 pub fn clone_profile_to_local(
     paths: &AppPaths,
     id: &str,
@@ -2107,8 +2153,22 @@ rules:
         assert!(!paths.profile_yaml_backup_meta(&meta.id).exists());
 
         write_profile_yaml_backup(&paths, &meta.id, "proxies: []\n").unwrap();
+        let snapshot = capture_profile_deletion_snapshot(&paths, &meta.id).unwrap();
         delete_profile(&paths, &meta.id).unwrap();
         assert!(!paths.profile_yaml_backup(&meta.id).exists());
+        assert!(load_profiles(&paths).iter().all(|p| p.id != meta.id));
+
+        restore_deleted_profile(&snapshot).unwrap();
+        assert_eq!(
+            read_profile_yaml(&paths, &meta.id).unwrap(),
+            "proxies: []\nrules:\n  - MATCH,DIRECT\n"
+        );
+        assert_eq!(
+            fs::read_to_string(paths.profile_yaml_backup(&meta.id)).unwrap(),
+            "proxies: []\n"
+        );
+        assert_eq!(load_profiles(&paths).len(), 1);
+        assert_eq!(load_profiles(&paths)[0].id, meta.id);
         let _ = fs::remove_dir_all(root);
     }
 

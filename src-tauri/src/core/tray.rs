@@ -83,11 +83,10 @@ fn select_tray_proxy_groups(view: &MihomoProxiesView, pinned: &[String]) -> Vec<
             .groups
             .iter()
             .any(|group| group.name == trimmed && group.group_type == "Selector")
+            && !selected_names.iter().any(|existing| existing == trimmed)
         {
-            if !selected_names.iter().any(|existing| existing == trimmed) {
-                selected_names.push(trimmed.to_string());
-                pinned_added += 1;
-            }
+            selected_names.push(trimmed.to_string());
+            pinned_added += 1;
         }
     }
 
@@ -352,10 +351,10 @@ impl MacosNativeTrayMenu {
             for ((submenu, items), group) in
                 self.group_submenus.iter().zip(snapshot.proxy_groups.iter())
             {
-                submenu.set_text(&format_tray_group_title(snapshot.language, group));
+                submenu.set_text(format_tray_group_title(snapshot.language, group));
                 submenu.set_enabled(snapshot.running);
                 for (item, node) in items.iter().zip(group.nodes.iter()) {
-                    item.set_text(&format_tray_node_label(snapshot.language, node));
+                    item.set_text(format_tray_node_label(snapshot.language, node));
                     item.set_checked(group.now == node.name);
                     item.set_enabled(snapshot.running);
                 }
@@ -652,7 +651,7 @@ fn build_macos_native_menu(
             for (node_index, node) in group.nodes.iter().enumerate() {
                 let item = muda::CheckMenuItem::with_id(
                     tray_group_node_id(generation, group_index, node_index),
-                    &format_tray_node_label(snapshot.language, node),
+                    format_tray_node_label(snapshot.language, node),
                     snapshot.running,
                     group.now == node.name,
                     None,
@@ -665,7 +664,7 @@ fn build_macos_native_menu(
                 .collect();
             let submenu = muda::Submenu::with_id_and_items(
                 format!("tray-group-{group_index}"),
-                &format_tray_group_title(snapshot.language, group),
+                format_tray_group_title(snapshot.language, group),
                 snapshot.running,
                 &item_refs,
             )?;
@@ -1344,7 +1343,7 @@ fn build_tray_menu(
                 node_items.push(CheckMenuItem::with_id(
                     app,
                     tray_group_node_id(generation, group_index, node_index),
-                    &format_tray_node_label(snapshot.language, node),
+                    format_tray_node_label(snapshot.language, node),
                     snapshot.running,
                     group.now == node.name,
                     None::<&str>,
@@ -1357,7 +1356,7 @@ fn build_tray_menu(
             let submenu = Submenu::with_id_and_items(
                 app,
                 format!("tray-group-{group_index}"),
-                &format_tray_group_title(snapshot.language, group),
+                format_tray_group_title(snapshot.language, group),
                 snapshot.running,
                 &item_refs,
             )?;
@@ -2430,6 +2429,7 @@ fn spawn_refresh_profile(app: &AppHandle) {
         }
         if refreshed_any {
             let _ = app.emit("profiles-updated", ());
+            let _apply = core.settings_apply_lock.lock().await;
             let _state = core.state_lock.lock().await;
             core.reload_or_start(&app).await?;
         }

@@ -20,8 +20,9 @@ ASN enrichment reads the local `ASN.mmdb` with zero third-party lookups.
 ## Consequences
 
 - Backend diagnostics must not start expanding policy groups again.
-- Frontend and Rust rule-matching helpers must stay in sync
-  (`normalizeRuleType` mirrors `src/lib/ruleRuntime.ts`).
+- Frontend rule-type normalization has a single owner (`normalizeRuleType` in
+  `src/lib/ruleRuntime.ts`, reused by `ruleMatching.ts`); its canonical vectors are
+  mirrored by Rust tests in `rule_verify.rs` to catch cross-language drift.
 - A target with no probeable leaf (e.g. `REJECT`) is reported without probing.
 
 ## References

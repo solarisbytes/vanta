@@ -68,13 +68,13 @@ pub async fn fetch_url(
     etag: Option<&str>,
     last_modified: Option<&str>,
 ) -> Result<FetchResponse, SourceIssue> {
-    crate::core::profile_store::validate_remote_url(url).map_err(|e| fetch_error(e))?;
+    crate::core::profile_store::validate_remote_url(url).map_err(fetch_error)?;
     let client = build_client()?;
     let mut current_url =
         reqwest::Url::parse(url).map_err(|e| fetch_error(format!("invalid URL: {e}")))?;
     for hop in 0..=MAX_REDIRECTS {
         crate::core::profile_store::validate_remote_url(current_url.as_str())
-            .map_err(|e| fetch_error(e))?;
+            .map_err(fetch_error)?;
         let mut request = client.get(current_url.clone());
         if hop == 0 {
             if let Some(etag) = etag.filter(|v| !v.trim().is_empty()) {
@@ -102,7 +102,7 @@ pub async fn fetch_url(
                 .join(location)
                 .map_err(|e| fetch_error(format!("invalid redirect URL: {e}")))?;
             crate::core::profile_store::validate_remote_url(next_url.as_str())
-                .map_err(|e| fetch_error(e))?;
+                .map_err(fetch_error)?;
             if !same_origin(&current_url, &next_url) {
                 return Err(fetch_error("cross-origin redirect is forbidden"));
             }

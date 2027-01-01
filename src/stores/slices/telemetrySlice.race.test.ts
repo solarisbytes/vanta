@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { selectMihomoProxy } = vi.hoisted(() => ({ selectMihomoProxy: vi.fn() }));
+const { selectMihomoProxy, closeMihomoConnection, closeAllMihomoConnections } = vi.hoisted(() => ({
+  selectMihomoProxy: vi.fn(),
+  closeMihomoConnection: vi.fn(),
+  closeAllMihomoConnections: vi.fn(),
+}));
 
 vi.mock("@/services/tauri", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/tauri")>();
@@ -8,10 +12,13 @@ vi.mock("@/services/tauri", async (importOriginal) => {
     ...actual,
     isTauriRuntime: () => true,
     selectMihomoProxy,
+    closeMihomoConnection,
+    closeAllMihomoConnections,
   };
 });
 
 import { useAppStore } from "../useAppStore";
+import type { ConnectionItem } from "@/types/vanta";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -29,6 +36,8 @@ function groupNow(): string | undefined {
 
 beforeEach(() => {
   selectMihomoProxy.mockReset();
+  closeMihomoConnection.mockReset();
+  closeAllMihomoConnections.mockReset();
   useAppStore.setState({
     coreRunning: true,
     toasts: [],
@@ -102,6 +111,64 @@ describe("telemetrySlice selectProxy ordering", () => {
     await call;
 
     expect(useAppStore.getState().globalGroup?.now).toBe("DIRECT");
+    expect(useAppStore.getState().toasts.some((toast) => toast.variant === "error")).toBe(true);
+  });
+});
+
+function connection(id: string, overrides: Partial<ConnectionItem> = {}): ConnectionItem {
+  return {
+    id,
+    host: `${id}.example.com:443`,
+    network: "tcp",
+    type: "HTTPS",
+    sourceIP: "127.0.0.1:1234",
+    destinationIP: "203.0.113.10",
+    rule: "MATCH",
+    rulePayload: "",
+    chains: ["PROXY"],
+    upload: 1,
+    download: 2,
+    uploadSpeed: 3,
+    downloadSpeed: 4,
+    startTime: 10,
+    ...overrides,
+  };
+}
+
+describe("telemetrySlice connection close rollback", () => {
+  it("restores a connection when closing it fails", async () => {
+    closeMihomoConnection.mockRejectedValueOnce(new Error("close failed"));
+    useAppStore.setState({ coreRunning: true, connections: [connection("c1")], toasts: [] });
+
+    const pending = useAppStore.getState().closeConnection("c1");
+    expect(useAppStore.getState().connections[0].closed).toBe(true);
+
+    await pending;
+
+    const restored = useAppStore.getState().connections[0];
+    expect(restored.closed).toBeFalsy();
+    expect(restored.uploadSpeed).toBe(3);
+    expect(restored.downloadSpeed).toBe(4);
+    expect(useAppStore.getState().toasts.some((toast) => toast.variant === "error")).toBe(true);
+  });
+
+  it("restores active connections when closing all fails", async () => {
+    closeAllMihomoConnections.mockRejectedValueOnce(new Error("close all failed"));
+    useAppStore.setState({
+      coreRunning: true,
+      connections: [
+        connection("c1"),
+        connection("c2", { closed: true, uploadSpeed: 0, downloadSpeed: 0 }),
+      ],
+      toasts: [],
+    });
+
+    await useAppStore.getState().closeAllConnections();
+
+    const connections = useAppStore.getState().connections;
+    expect(connections.find((item) => item.id === "c1")?.closed).toBeFalsy();
+    expect(connections.find((item) => item.id === "c1")?.uploadSpeed).toBe(3);
+    expect(connections.find((item) => item.id === "c2")?.closed).toBe(true);
     expect(useAppStore.getState().toasts.some((toast) => toast.variant === "error")).toBe(true);
   });
 });

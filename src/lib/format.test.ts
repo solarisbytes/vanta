@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatLatency, formatPercent, getLatencyColor } from "./format";
+import { formatBytes, formatLatency, formatPercent, getLatencyColor } from "./format";
 
 describe("formatLatency", () => {
   it("formats measured, timed-out and pending latencies", () => {
@@ -10,11 +10,28 @@ describe("formatLatency", () => {
   });
 });
 
+describe("formatBytes", () => {
+  it("handles fractional bytes and non-finite values", () => {
+    expect(formatBytes(0.5)).toBe("1 B");
+    expect(formatBytes(1)).toBe("1 B");
+    expect(formatBytes(1536)).toBe("1.5 KB");
+    expect(formatBytes(Number.NaN)).toBe("0 B");
+    expect(formatBytes(-1)).toBe("0 B");
+  });
+});
+
 describe("formatPercent", () => {
   it("keeps one decimal and flags values under the precision floor", () => {
     expect(formatPercent(12.34)).toBe("12.3%");
     expect(formatPercent(0.04)).toBe("<0.1%");
     expect(formatPercent(0)).toBe("0.0%");
+  });
+
+  it("scales the precision floor with the requested decimals", () => {
+    expect(formatPercent(0.4, 0)).toBe("<1%");
+    expect(formatPercent(1.2, 0)).toBe("1%");
+    expect(formatPercent(0.004, 2)).toBe("<0.01%");
+    expect(formatPercent(0.05, 2)).toBe("0.05%");
   });
 });
 

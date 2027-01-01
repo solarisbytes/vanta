@@ -1,4 +1,5 @@
 import type { StateCreator } from "zustand";
+import { desktopActionAvailable } from "@/stores/runtimeGuards";
 import i18n from "@/i18n";
 import { createUniqueId, formatClockTime } from "@/lib/format";
 import { showErrorToast } from "@/lib/toast";
@@ -59,9 +60,28 @@ function appendLogEntry(
 }
 
 let syncMihomoSeq = 0;
+let telemetryRequestSeq = 0;
 // Newest proxy-selection request per group. A slow failure from an older
 // request must not roll back a newer selection for the same group.
 const proxySelectionSeqByGroup = new Map<string, number>();
+const nodeDelaySeqByName = new Map<string, number>();
+const groupDelaySeqByName = new Map<string, number>();
+
+function markConnectionClosed(connection: ConnectionItem): ConnectionItem {
+  return { ...connection, closed: true, uploadSpeed: 0, downloadSpeed: 0 };
+}
+
+function restoreConnectionFields(
+  connection: ConnectionItem,
+  original: ConnectionItem
+): ConnectionItem {
+  return {
+    ...connection,
+    closed: original.closed,
+    uploadSpeed: original.uploadSpeed,
+    downloadSpeed: original.downloadSpeed,
+  };
+}
 
 function applyProxySelection(
   state: Pick<AppState, "groups" | "globalGroup">,
@@ -78,13 +98,6 @@ function applyProxySelection(
         ? { ...state.globalGroup, now: nodeName }
         : state.globalGroup,
   };
-}
-
-/** See coreSlice: only the Vite dev demo may simulate desktop actions. */
-function desktopActionAvailable(get: () => AppState): boolean {
-  if (isTauriRuntime() || import.meta.env.DEV) return true;
-  get().pushToast({ title: i18n.t("rules.test.unavailable"), variant: "error" });
-  return false;
 }
 
 export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySliceState> = (
@@ -144,6 +157,18 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
       ]);
       if (seq !== syncMihomoSeq || !get().coreRunning) return;
       if (proxies) {
+        const nodeNames = new Set(Object.keys(proxies.nodes));
+        const groupNames = new Set(proxies.groups.map((group) => group.name));
+        if (proxies.globalGroup) groupNames.add(proxies.globalGroup.name);
+        for (const name of nodeDelaySeqByName.keys()) {
+          if (!nodeNames.has(name)) nodeDelaySeqByName.delete(name);
+        }
+        for (const name of groupDelaySeqByName.keys()) {
+          if (!groupNames.has(name)) groupDelaySeqByName.delete(name);
+        }
+        for (const name of proxySelectionSeqByGroup.keys()) {
+          if (!groupNames.has(name)) proxySelectionSeqByGroup.delete(name);
+        }
         set({
           groups: proxies.groups,
           nodes: proxies.nodes,
@@ -191,19 +216,22 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
       const previouslyClosed: ConnectionItem[] = [];
 
       for (const prev of s.connections) {
+        if (activeIds.has(prev.id)) continue;
         if (prev.closed) {
           previouslyClosed.push(prev);
-        } else if (!activeIds.has(prev.id)) {
-          newlyClosed.push({
-            ...prev,
-            closed: true,
-            uploadSpeed: 0,
-            downloadSpeed: 0,
-          });
+        } else {
+          newlyClosed.push(markConnectionClosed(prev));
         }
       }
 
-      const closed = [...newlyClosed, ...previouslyClosed].slice(0, 200);
+      const seenClosed = new Set<string>();
+      const closed = [...newlyClosed, ...previouslyClosed]
+        .filter((item) => {
+          if (seenClosed.has(item.id)) return false;
+          seenClosed.add(item.id);
+          return true;
+        })
+        .slice(0, 200);
       return {
         totalUpload: snapshot.uploadTotal,
         totalDownload: snapshot.downloadTotal,
@@ -225,7 +253,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     if (isTauriRuntime() && (!get().coreRunning || !groupExists)) {
       return;
     }
-    const seq = (proxySelectionSeqByGroup.get(groupName) ?? 0) + 1;
+    const seq = ++telemetryRequestSeq;
     proxySelectionSeqByGroup.set(groupName, seq);
     const prevNow =
       currentGlobal !== null
@@ -301,6 +329,8 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
   },
   testNodeDelay: async (nodeName) => {
     if (!desktopActionAvailable(get)) return;
+    const seq = ++telemetryRequestSeq;
+    nodeDelaySeqByName.set(nodeName, seq);
     set((s) => {
       const target = s.nodes[nodeName];
       if (!target) return s;
@@ -320,6 +350,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
         delay = 0;
       }
       set((s) => {
+        if (nodeDelaySeqByName.get(nodeName) !== seq) return s;
         const target = s.nodes[nodeName];
         if (!target) return s;
         return {
@@ -344,6 +375,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     const wait = 260 + Math.random() * 480;
     window.setTimeout(() => {
       set((s) => {
+        if (nodeDelaySeqByName.get(nodeName) !== seq) return s;
         const target = s.nodes[nodeName];
         if (!target) return s;
         const nextDelay = Math.random() < 0.08 ? 0 : Math.round(28 + Math.random() * 240);
@@ -363,6 +395,14 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     if (!group) return;
 
     if (isTauriRuntime() && get().coreRunning) {
+      const groupSeq = ++telemetryRequestSeq;
+      groupDelaySeqByName.set(groupName, groupSeq);
+      const ownedNodeSeqs = new Map<string, number>();
+      for (const name of group.all) {
+        const seq = ++telemetryRequestSeq;
+        nodeDelaySeqByName.set(name, seq);
+        ownedNodeSeqs.set(name, seq);
+      }
       set((s) => {
         const nextNodes = { ...s.nodes };
         for (const name of group.all) {
@@ -384,7 +424,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
         set((s) => {
           const nextNodes = { ...s.nodes };
           for (const name of group.all) {
-            if (nextNodes[name]) {
+            if (nextNodes[name] && nodeDelaySeqByName.get(name) === ownedNodeSeqs.get(name)) {
               const delayMs = result[name];
               nextNodes[name] = {
                 ...nextNodes[name],
@@ -396,6 +436,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
           return { nodes: nextNodes };
         });
       } catch {
+        if (groupDelaySeqByName.get(groupName) !== groupSeq) return;
         await Promise.all(group.all.map((name) => get().testNodeDelay(name)));
       }
       return;
@@ -477,33 +518,41 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
   },
   closeConnection: async (id) => {
     if (!desktopActionAvailable(get)) return;
+    const previous = get().connections.find((c) => c.id === id);
     set((s) => ({
-      connections: s.connections.map((c) =>
-        c.id === id ? { ...c, closed: true, uploadSpeed: 0, downloadSpeed: 0 } : c
-      ),
+      connections: s.connections.map((c) => (c.id === id ? markConnectionClosed(c) : c)),
     }));
     if (isTauriRuntime() && get().coreRunning) {
       try {
         await closeMihomoConnection(id);
       } catch (err) {
+        set((s) => ({
+          connections: s.connections.map((c) => {
+            if (c.id !== id || !c.closed) return c;
+            return previous ? restoreConnectionFields(c, previous) : { ...c, closed: false };
+          }),
+        }));
         showErrorToast(get().pushToast, i18n.t("store.telemetry.closeConnectionFailed"), err);
       }
     }
   },
   closeAllConnections: async () => {
     if (!desktopActionAvailable(get)) return;
+    const previous = new Map(get().connections.map((c) => [c.id, c]));
     set((s) => ({
-      connections: s.connections.map((c) => ({
-        ...c,
-        closed: true,
-        uploadSpeed: 0,
-        downloadSpeed: 0,
-      })),
+      connections: s.connections.map(markConnectionClosed),
     }));
     if (isTauriRuntime() && get().coreRunning) {
       try {
         await closeAllMihomoConnections();
       } catch (err) {
+        set((s) => ({
+          connections: s.connections.map((c) => {
+            const original = previous.get(c.id);
+            if (!original || original.closed || !c.closed) return c;
+            return restoreConnectionFields(c, original);
+          }),
+        }));
         showErrorToast(get().pushToast, i18n.t("store.telemetry.closeAllConnectionsFailed"), err);
         return;
       }

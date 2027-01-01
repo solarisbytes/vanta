@@ -23,6 +23,7 @@ import {
   SearchInput,
   SectionLabel,
   SegmentedControl,
+  TextButton,
   Toolbar,
   ToolbarGroup,
 } from "@/components/ui";
@@ -162,16 +163,15 @@ export function ProxiesPage() {
   const [query, setQuery] = useState("");
   const [sortMode, setSortMode] = useState<SortMode>("default");
   const [hideTimeout, setHideTimeout] = useState(false);
-  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  const [healthOpen, setHealthOpen] = useState(false);
+  const [activeDrawer, setActiveDrawer] = useState<"diagnostics" | "health" | null>(null);
+  const [diagnosticsTab, setDiagnosticsTab] = useState<"target" | "route">("target");
+  const diagnosticsOpen = activeDrawer === "diagnostics";
+  const healthOpen = activeDrawer === "health";
   const [healthNode, setHealthNode] = useState<string | null>(null);
   const [healthNodeNames, setHealthNodeNames] = useState<ReadonlySet<string>>(() => new Set());
   const [unhealthyNodeCount, setUnhealthyNodeCount] = useState(0);
   const [healthReportTick, setHealthReportTick] = useState(0);
   const healthOpenRef = useRef(false);
-  const targetDiagnosticsOpen = useAppStore((s) => s.targetDiagnostics.open);
-  const openTargetDiagnostics = useAppStore((s) => s.openTargetDiagnostics);
-  const closeTargetDiagnostics = useAppStore((s) => s.closeTargetDiagnostics);
   const [busyProviders, setBusyProviders] = useState<Set<string>>(() => new Set());
   const setProviderBusy = (name: string, busy: boolean) =>
     setBusyProviders((prev) => {
@@ -197,13 +197,25 @@ export function ProxiesPage() {
 
   useEffect(() => {
     let cancelled = false;
+    let inFlight = false;
     const loadHealthReport = async () => {
-      const report = await getNodeHealthReport(HEALTH_REPORT_WINDOW_HOURS).catch(() => null);
-      if (cancelled || !report) return;
-      setHealthNodeNames(new Set(report.nodes.map((node) => node.node)));
-      setUnhealthyNodeCount(report.nodes.filter((node) => node.consecutiveFailures > 0).length);
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const report = await getNodeHealthReport(HEALTH_REPORT_WINDOW_HOURS).catch(() => null);
+        if (cancelled || !report) return;
+        setHealthNodeNames(new Set(report.nodes.map((node) => node.node)));
+        setUnhealthyNodeCount(report.nodes.filter((node) => node.consecutiveFailures > 0).length);
+      } finally {
+        inFlight = false;
+      }
     };
     void loadHealthReport();
+    if (!coreRunning) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const timer = window.setInterval(() => void loadHealthReport(), HEALTH_REPORT_INTERVAL_MS);
     return () => {
       cancelled = true;
@@ -216,34 +228,14 @@ export function ProxiesPage() {
     healthOpenRef.current = healthOpen;
   }, [healthOpen]);
 
-  useEffect(() => {
-    if (targetDiagnosticsOpen) {
-      setDiagnosticsOpen(false);
-      setHealthOpen(false);
-    }
-  }, [targetDiagnosticsOpen]);
-
-  const handleOpenTargetDiagnostics = useCallback(() => {
-    setDiagnosticsOpen(false);
-    setHealthOpen(false);
-    openTargetDiagnostics();
-  }, [openTargetDiagnostics]);
-
   const openDiagnostics = useCallback(() => {
-    closeTargetDiagnostics();
-    setHealthOpen(false);
-    setDiagnosticsOpen(true);
-  }, [closeTargetDiagnostics]);
+    setActiveDrawer("diagnostics");
+  }, []);
 
-  const openNodeHealth = useCallback(
-    (node: string | null) => {
-      closeTargetDiagnostics();
-      setDiagnosticsOpen(false);
-      setHealthNode(node);
-      setHealthOpen(true);
-    },
-    [closeTargetDiagnostics]
-  );
+  const openNodeHealth = useCallback((node: string | null) => {
+    setHealthNode(node);
+    setActiveDrawer("health");
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -469,9 +461,6 @@ export function ProxiesPage() {
         title={t("proxies.pageTitle")}
         actions={
           <ToolbarGroup>
-            <Button size="sm" variant="ghost" onClick={handleOpenTargetDiagnostics}>
-              {t("targetDiagnostics.openButton")}
-            </Button>
             <Button size="sm" variant="ghost" onClick={openDiagnostics}>
               {t("proxies.diagnostics.button")}
               {(diagnosticsBadgeCount > 0 || hasPinFailure) && (
@@ -488,14 +477,12 @@ export function ProxiesPage() {
                 </Badge>
               )}
             </Button>
-            <Button size="sm" variant="ghost" onClick={() => openPolicy()}>
+            <TextButton tone="muted" onClick={() => openPolicy()}>
               {t("proxies.customGroups")}
               {customGroupCount > 0 && (
-                <Badge variant="neutral" mono className="ml-0.5">
-                  {customGroupCount}
-                </Badge>
+                <Num className="ml-1 text-caption text-fg-muted">{customGroupCount}</Num>
               )}
-            </Button>
+            </TextButton>
             <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
             <SegmentedControl
               value={mode}
@@ -670,7 +657,9 @@ export function ProxiesPage() {
 
       <DiagnosticsDrawer
         open={diagnosticsOpen}
-        onClose={() => setDiagnosticsOpen(false)}
+        onClose={() => setActiveDrawer(null)}
+        tab={diagnosticsTab}
+        onTabChange={setDiagnosticsTab}
         orphanGroups={orphanGroups}
         ruleCountByGroup={graph.ruleCountByGroup}
         autoGroups={autoGroups}
@@ -679,7 +668,7 @@ export function ProxiesPage() {
 
       <NodeHealthDrawer
         open={healthOpen}
-        onClose={() => setHealthOpen(false)}
+        onClose={() => setActiveDrawer(null)}
         initialNode={healthNode}
         coreRunning={coreRunning}
         switchableGroupForNode={switchableGroupForNode}

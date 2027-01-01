@@ -5,6 +5,14 @@ import { X } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
+import {
+  isTopModal,
+  modalZIndex,
+  modalStackVersion,
+  pushModal,
+  removeModal,
+  subscribeModalStack,
+} from "./modalStack";
 
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -36,6 +44,9 @@ export function Modal({
   const restoreFocusRef = React.useRef<HTMLElement | null>(null);
   const prevOpenRef = React.useRef(false);
   const isRight = align === "right";
+  const modalId = React.useId();
+  React.useSyncExternalStore(subscribeModalStack, modalStackVersion, modalStackVersion);
+  const zIndex = modalZIndex(modalId);
   const [rendered, setRendered] = React.useState(open);
   const [entered, setEntered] = React.useState(false);
 
@@ -72,6 +83,7 @@ export function Modal({
 
   React.useEffect(() => {
     if (!open) return;
+    pushModal(modalId);
     const panel = panelRef.current;
     if (panel && !panel.contains(document.activeElement)) {
       const first = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR);
@@ -79,19 +91,13 @@ export function Modal({
     }
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (!isTopModal(modalId)) return;
         e.preventDefault();
         if (closeDisabledRef.current) return;
-        // Only the topmost open modal reacts, so nested dialogs close first.
-        // Closing modals stay mounted for their exit animation with `inert`;
-        // ignore those (but keep modals still playing their enter animation).
-        const dialogs = Array.from(
-          document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')
-        ).filter((dialog) => dialog.closest("[inert]") === null);
-        if (dialogs.length > 0 && dialogs[dialogs.length - 1] !== panel) return;
         onCloseRef.current();
         return;
       }
-      if (e.key !== "Tab" || !panel) return;
+      if (e.key !== "Tab" || !panel || !isTopModal(modalId)) return;
       const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
         (el) => el.getClientRects().length > 0
       );
@@ -103,7 +109,10 @@ export function Modal({
       const first = items[0];
       const last = items[items.length - 1];
       const active = document.activeElement;
-      if (e.shiftKey && (active === first || active === panel)) {
+      if (active instanceof Node && !panel.contains(active)) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (e.shiftKey && (active === first || active === panel)) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && active === last) {
@@ -113,10 +122,15 @@ export function Modal({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => {
+      const wasTop = isTopModal(modalId);
+      removeModal(modalId);
       window.removeEventListener("keydown", handleKeyDown);
-      restoreFocusRef.current?.focus?.();
+      const restoreTarget = restoreFocusRef.current;
+      if (wasTop && restoreTarget?.isConnected && !restoreTarget.closest("[inert]")) {
+        restoreTarget.focus();
+      }
     };
-  }, [open]);
+  }, [open, modalId]);
 
   const visible = open && entered;
   if (!open && !rendered) return null;
@@ -126,6 +140,7 @@ export function Modal({
       data-state={visible ? "open" : "closed"}
       inert={!open}
       aria-hidden={!open}
+      style={{ zIndex }}
       className={cn(
         "modal-overlay fixed inset-0 z-50 flex bg-black/40 backdrop-blur-xs",
         !visible && "pointer-events-none",

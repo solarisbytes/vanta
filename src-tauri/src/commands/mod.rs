@@ -244,23 +244,23 @@ pub async fn set_leak_protection(
     let previous = {
         let mut guard = core.settings.lock().await;
         let previous = guard.clone();
+        let mut next = previous.clone();
         let changed = if enabled {
-            let changed = !guard.leak_protection_enabled || !guard.tun_enabled;
-            guard.leak_protection_enabled = true;
-            guard.tun_enabled = true;
+            let changed = !next.leak_protection_enabled || !next.tun_enabled;
+            next.leak_protection_enabled = true;
+            next.tun_enabled = true;
             changed
-        } else if guard.leak_protection_enabled {
-            guard.leak_protection_enabled = false;
+        } else if next.leak_protection_enabled {
+            next.leak_protection_enabled = false;
             true
         } else {
             false
         };
         if !changed {
             None
-        } else if let Err(err) = profile_store::save_settings(&core.paths, &guard) {
-            *guard = previous;
-            return Err(err);
         } else {
+            profile_store::save_settings(&core.paths, &next)?;
+            *guard = next;
             Some(previous)
         }
     };
@@ -275,10 +275,8 @@ pub async fn set_leak_protection(
     match core.start(&app).await {
         Ok(snapshot) => Ok(snapshot),
         Err(err) => {
-            {
-                let mut guard = core.settings.lock().await;
-                *guard = previous;
-                let _ = profile_store::save_settings(&core.paths, &guard);
+            if let Err(rollback_err) = restore_settings_snapshot(core.inner(), &previous).await {
+                return Err(format!("{err}; {rollback_err}"));
             }
             if let Err(restore_err) = core.start(&app).await {
                 eprintln!(
@@ -314,11 +312,10 @@ pub async fn set_leak_protection_strict(
             None
         } else {
             let previous = guard.clone();
-            guard.leak_protection_strict = strict;
-            if let Err(err) = profile_store::save_settings(&core.paths, &guard) {
-                *guard = previous;
-                return Err(err);
-            }
+            let mut next = previous.clone();
+            next.leak_protection_strict = strict;
+            profile_store::save_settings(&core.paths, &next)?;
+            *guard = next;
             Some(previous)
         }
     };
@@ -330,10 +327,8 @@ pub async fn set_leak_protection_strict(
     match core.reload_or_start(&app).await {
         Ok(snapshot) => Ok(snapshot),
         Err(err) => {
-            {
-                let mut guard = core.settings.lock().await;
-                *guard = previous;
-                let _ = profile_store::save_settings(&core.paths, &guard);
+            if let Err(rollback_err) = restore_settings_snapshot(core.inner(), &previous).await {
+                return Err(format!("{err}; {rollback_err}"));
             }
             let _ = core.reload_or_start(&app).await;
             Err(err)
@@ -408,6 +403,7 @@ pub async fn start_core(
     app: AppHandle,
     core: State<'_, SharedCore>,
 ) -> Result<RuntimeStatus, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     core.mark_user_stopped(false);
     core.clear_safe_mode().await;
     core.start(&app).await
@@ -418,6 +414,7 @@ pub async fn stop_core(
     app: AppHandle,
     core: State<'_, SharedCore>,
 ) -> Result<RuntimeStatus, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     core.mark_user_stopped(true);
     core.stop().await;
     Ok(core.publish_status(&app).await)
@@ -428,6 +425,7 @@ pub async fn restart_core(
     app: AppHandle,
     core: State<'_, SharedCore>,
 ) -> Result<RuntimeStatus, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     core.mark_user_stopped(false);
     core.clear_safe_mode().await;
     core.start(&app).await
@@ -508,6 +506,15 @@ pub async fn get_protection_overview(
     )?;
     let protection = crate::core::leak_protection::status(&core).await;
     Ok(ProtectionOverview { dns, protection })
+}
+
+async fn restore_settings_snapshot(
+    core: &CoreManager,
+    previous: &AppSettings,
+) -> Result<(), String> {
+    profile_store::save_settings(&core.paths, previous)?;
+    *core.settings.lock().await = previous.clone();
+    Ok(())
 }
 
 pub(crate) async fn apply_settings_patch(
@@ -850,6 +857,7 @@ pub async fn reconcile_runtime(
     app: AppHandle,
     core: State<'_, SharedCore>,
 ) -> Result<RuntimeStatus, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     core.invalidate_observed_caches().await;
     let settings = core.settings.lock().await.clone();
     let status = core.status().await;
@@ -936,21 +944,18 @@ pub(crate) async fn set_tun_enabled_inner(
     }
     let _apply = core.settings_apply_lock.lock().await;
 
-    let (prev_tun, prev_leak_protection) = {
+    let previous_settings = {
         let mut guard = core.settings.lock().await;
-        let prev_tun = guard.tun_enabled;
-        let prev_leak_protection = guard.leak_protection_enabled;
-        guard.tun_enabled = enabled;
+        let previous = guard.clone();
+        let mut next = previous.clone();
+        next.tun_enabled = enabled;
         if !enabled {
             // Plain TUN off also exits automatic leak protection.
-            guard.leak_protection_enabled = false;
+            next.leak_protection_enabled = false;
         }
-        if let Err(err) = profile_store::save_settings(&core.paths, &guard) {
-            guard.tun_enabled = prev_tun;
-            guard.leak_protection_enabled = prev_leak_protection;
-            return Err(err);
-        }
-        (prev_tun, prev_leak_protection)
+        profile_store::save_settings(&core.paths, &next)?;
+        *guard = next;
+        previous
     };
 
     core.set_tun_fallback_reason(None).await;
@@ -958,11 +963,8 @@ pub(crate) async fn set_tun_enabled_inner(
     match core.start(app).await {
         Ok(snapshot) => Ok(snapshot),
         Err(err) => {
-            {
-                let mut guard = core.settings.lock().await;
-                guard.tun_enabled = prev_tun;
-                guard.leak_protection_enabled = prev_leak_protection;
-                let _ = profile_store::save_settings(&core.paths, &guard);
+            if let Err(rollback_err) = restore_settings_snapshot(core, &previous_settings).await {
+                return Err(format!("{err}; {rollback_err}"));
             }
             // A failed start may already have stopped the previous sidecar.
             // Re-apply the last good settings so a rejected TUN toggle cannot
@@ -1003,6 +1005,7 @@ pub async fn uninstall_service(
     app: AppHandle,
     core: State<'_, SharedCore>,
 ) -> Result<RuntimeStatus, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     // Run the privileged removal first so cancelling the authorization prompt
     // leaves settings, the installed service, and the running core untouched.
     tokio::task::spawn_blocking(service::uninstall_service)
@@ -1010,17 +1013,18 @@ pub async fn uninstall_service(
         .map_err(|e| t!("commands.uninstallServiceTaskFailed", e = e))??;
 
     let was_tun = {
-        let mut guard = core.settings.lock().await;
-        let prev = guard.tun_enabled || guard.leak_protection_enabled;
-        if prev {
-            guard.tun_enabled = false;
-            guard.leak_protection_enabled = false;
-            let _ = profile_store::save_settings(&core.paths, &guard);
-        }
-        prev
+        let guard = core.settings.lock().await;
+        guard.tun_enabled || guard.leak_protection_enabled
     };
-
-    core.stop().await;
+    if was_tun {
+        let mut next_settings = { core.settings.lock().await.clone() };
+        next_settings.tun_enabled = false;
+        next_settings.leak_protection_enabled = false;
+        profile_store::save_settings(&core.paths, &next_settings)?;
+        *core.settings.lock().await = next_settings;
+        core.stop().await;
+    }
+    core.clear_service_runtime_state().await;
     core.invalidate_service_core_cache().await;
 
     let st = core.status().await;
@@ -1089,22 +1093,23 @@ async fn inspect_import_source(
     ))
 }
 
-fn resolve_import_input(
-    import_token: Option<String>,
+fn claim_import_input(
+    import_token: Option<&str>,
     slot: &crate::core::import::PendingNodeImportSlot,
     fallback: Option<String>,
-) -> Result<String, String> {
+) -> Result<(String, Option<crate::core::import::PendingImportClaim>), String> {
     if let Some(token) = import_token
-        .as_deref()
         .map(str::trim)
         .filter(|token| !token.is_empty())
     {
-        return slot
-            .take(token)
-            .ok_or_else(|| t!("core.import.pendingNodeImportExpired"));
+        let claim = slot
+            .claim_guard(token)
+            .ok_or_else(|| t!("core.import.pendingNodeImportExpired"))?;
+        return Ok((claim.input().to_string(), Some(claim)));
     }
     fallback
         .filter(|value| !value.trim().is_empty())
+        .map(|value| (value, None))
         .ok_or_else(|| t!("core.import.pendingNodeImportExpired"))
 }
 
@@ -1136,6 +1141,7 @@ pub fn take_pending_deep_link(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn import_profile_url(
     app: AppHandle,
     core: State<'_, SharedCore>,
@@ -1146,7 +1152,7 @@ pub async fn import_profile_url(
     fetch_mode: Option<ProfileFetchMode>,
     import_token: Option<String>,
 ) -> Result<ProfileMeta, String> {
-    let raw_url = resolve_import_input(import_token, &slot, Some(url))?;
+    let (raw_url, import_claim) = claim_import_input(import_token.as_deref(), &slot, Some(url))?;
     let trimmed_url = raw_url.trim().to_string();
     let headers = headers.unwrap_or_default();
     let mode = fetch_mode.unwrap_or_default();
@@ -1172,6 +1178,9 @@ pub async fn import_profile_url(
         body,
         userinfo,
     )?;
+    if let Some(claim) = import_claim {
+        claim.finish();
+    }
     core.invalidate_compose_cache();
     auto_activate_if_empty(&app, core.inner(), &meta.id).await?;
     crate::core::alerts::check_and_notify_profile_alerts(&app, &core.paths);
@@ -1187,13 +1196,17 @@ pub async fn import_profile_local(
     yaml: String,
     import_token: Option<String>,
 ) -> Result<ProfileMeta, String> {
-    let resolved_yaml = resolve_import_input(import_token, &slot, Some(yaml))?;
+    let (resolved_yaml, import_claim) =
+        claim_import_input(import_token.as_deref(), &slot, Some(yaml))?;
     if !core.validate_candidate_yaml(&resolved_yaml).await? {
         return Err(t!("core.nodeParser.coreValidationUnavailable"));
     }
     let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
     let meta = profile_store::import_local_profile(&core.paths, name, resolved_yaml)?;
+    if let Some(claim) = import_claim {
+        claim.finish();
+    }
     core.invalidate_compose_cache();
     auto_activate_if_empty(&app, core.inner(), &meta.id).await?;
     Ok(redact_profile_meta(meta))
@@ -1208,7 +1221,8 @@ pub async fn import_nodes_as_profile(
     input: Option<String>,
     import_token: Option<String>,
 ) -> Result<ProfileMeta, String> {
-    let resolved_input = resolve_import_input(import_token, &node_slot, input)?;
+    let (resolved_input, import_claim) =
+        claim_import_input(import_token.as_deref(), &node_slot, input)?;
     let batch = crate::core::node_parser::parse_node_list(&resolved_input)?;
     let yaml = crate::core::node_parser::synthesize_profile_yaml(&batch)?;
     if !core.validate_candidate_yaml(&yaml).await? {
@@ -1218,6 +1232,9 @@ pub async fn import_nodes_as_profile(
     let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
     let meta = profile_store::import_local_profile(&core.paths, name, yaml)?;
+    if let Some(claim) = import_claim {
+        claim.finish();
+    }
     core.invalidate_compose_cache();
     auto_activate_if_empty(&app, core.inner(), &meta.id).await?;
     Ok(redact_profile_meta(meta))
@@ -1695,26 +1712,48 @@ pub async fn delete_profile(
             .await?;
     }
 
+    let previous_settings = { core.settings.lock().await.clone() };
+    let deletion_snapshot = profile_store::capture_profile_deletion_snapshot(&core.paths, &id)?;
     profile_store::delete_profile(&core.paths, &id)?;
 
-    let composition_changed = {
-        let mut guard = core.settings.lock().await;
-        if guard.composition.contains(&id) {
-            let mut next = guard.composition.clone();
-            next.sources.retain(|source| source.profile_id != id);
-            guard.set_composition(next);
-            profile_store::save_settings(&core.paths, &guard)?;
-            true
-        } else {
-            false
-        }
-    };
-
+    let composition_changed = previous_settings.composition.contains(&id);
     if composition_changed {
-        core.invalidate_compose_cache();
-        core.reload_or_start(&app).await?;
-    } else {
-        core.invalidate_compose_cache();
+        let mut next_settings = previous_settings.clone();
+        let mut next = next_settings.composition.clone();
+        next.sources.retain(|source| source.profile_id != id);
+        next_settings.set_composition(next);
+        if let Err(err) = profile_store::save_settings(&core.paths, &next_settings) {
+            let rollback = profile_store::restore_deleted_profile(&deletion_snapshot);
+            return Err(match rollback {
+                Ok(()) => err,
+                Err(rb_err) => format!("{err}; {rb_err}"),
+            });
+        }
+        *core.settings.lock().await = next_settings;
+    }
+
+    core.invalidate_compose_cache();
+    if composition_changed {
+        if let Err(err) = core.reload_or_start(&app).await {
+            let restore_files = profile_store::restore_deleted_profile(&deletion_snapshot);
+            let restore_settings = profile_store::save_settings(&core.paths, &previous_settings);
+            if restore_settings.is_ok() {
+                *core.settings.lock().await = previous_settings.clone();
+            }
+            core.invalidate_compose_cache();
+            let recovery = core.reload_or_start(&app).await.err();
+            let mut combined = err;
+            if let Err(rb_err) = restore_files {
+                combined = format!("{combined}; {rb_err}");
+            }
+            if let Err(rb_err) = restore_settings {
+                combined = format!("{combined}; {rb_err}");
+            }
+            if let Some(recover_err) = recovery {
+                combined = format!("{combined}; {recover_err}");
+            }
+            return Err(combined);
+        }
     }
     Ok(())
 }
@@ -1750,6 +1789,7 @@ pub async fn get_policy_workspace(
     app: AppHandle,
     core: State<'_, SharedCore>,
 ) -> Result<PolicyWorkspace, String> {
+    let _apply = core.settings_apply_lock.lock().await;
     let _state = core.state_lock.lock().await;
     let settings = core.settings.lock().await.clone();
     if let Some(overrides) = core.try_complete_pending_migration(&settings).await {
@@ -1775,12 +1815,24 @@ pub async fn get_policy_workspace(
             .map(|output| output.topology)
             .ok_or_else(|| t!("commands.buildTopologyFailed"))?
     };
-    Ok(policy::build_workspace(
+    let rule_composed = compose_active_yaml(&core, &settings, &overrides);
+    let sources = core.sources.lock().await.clone();
+    let rule_workspace = assemble_rule_workspace(
+        &core.paths,
+        &profile_store::load_profiles(&core.paths),
+        &settings,
+        &overrides,
+        &sources,
+        rule_composed,
+    );
+    let mut workspace = policy::build_workspace(
         &topology,
         &overrides,
         migration_report.as_deref(),
         settings.filter_info_nodes,
-    ))
+    );
+    workspace.rule_workspace = rule_workspace;
+    Ok(workspace)
 }
 
 #[tauri::command]
@@ -1827,6 +1879,7 @@ pub async fn test_rule_match(
 }
 
 /// Evaluate a candidate rule both on its own and inside the full draft list.
+#[allow(clippy::too_many_arguments)]
 fn evaluate_rule_preflight(
     composed: Option<&ComposeOutput>,
     settings: &AppSettings,
@@ -2347,8 +2400,8 @@ pub async fn list_lan_addresses() -> Result<Vec<LanAddress>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        assemble_rule_workspace, evaluate_rule_preflight, persist_proxy_mode, raw_profile_rules,
-        runtime_config_changed,
+        assemble_rule_workspace, claim_import_input, evaluate_rule_preflight, persist_proxy_mode,
+        raw_profile_rules, runtime_config_changed,
     };
     use crate::core::composer::{compose_sources, ComposeOptions, SourceInput};
     use crate::core::models::{
@@ -2358,6 +2411,41 @@ mod tests {
     use crate::core::paths::AppPaths;
     use crate::core::profile_store;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn policy_workspace_serializes_embedded_rule_workspace() {
+        let topology = crate::core::composer::ComposedTopology::from_base_yaml();
+        let workspace = crate::core::policy::build_workspace(
+            &topology,
+            &OverrideFileV2::default(),
+            None,
+            false,
+        );
+        let value = serde_json::to_value(workspace).unwrap();
+        assert!(value.get("ruleWorkspace").is_some());
+        assert!(value["ruleWorkspace"].get("expectedRules").is_some());
+    }
+
+    #[test]
+    fn import_token_blocks_concurrent_claims_but_allows_retry_until_consumed() {
+        let slot = crate::core::import::PendingNodeImportSlot::default();
+        slot.set(
+            "tok-retry".to_string(),
+            "https://example.com/token".to_string(),
+        );
+        let (first, claim) = claim_import_input(Some("tok-retry"), &slot, None).unwrap();
+        assert_eq!(first, "https://example.com/token");
+        assert!(
+            claim_import_input(Some("tok-retry"), &slot, None).is_err(),
+            "concurrent submit with the same token must not import twice"
+        );
+        drop(claim);
+        let (second, claim) = claim_import_input(Some("tok-retry"), &slot, None)
+            .expect("dropped failed attempt must leave token usable for retry");
+        assert_eq!(first, second);
+        claim.unwrap().finish();
+        assert!(claim_import_input(Some("tok-retry"), &slot, None).is_err());
+    }
 
     fn profile_meta(id: &str, name: &str) -> ProfileMeta {
         ProfileMeta {

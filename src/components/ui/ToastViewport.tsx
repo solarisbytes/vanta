@@ -33,7 +33,7 @@ export function ToastViewport() {
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none fixed right-4 bottom-4 z-[60] flex w-80 flex-col gap-2"
+      className="pointer-events-none fixed right-4 bottom-4 z-[200] flex w-80 flex-col gap-2"
     >
       {toasts.map((toast) => {
         const variant = toast.variant ?? "default";

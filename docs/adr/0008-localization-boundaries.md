@@ -28,4 +28,3 @@ state. Concurrent requests and tray renders can otherwise interleave languages.
 
 - `src-tauri/src/core/i18n.rs`
 - `src-tauri/src/core/traffic_stats.rs`
-- `AGENTS.md` — Localisation

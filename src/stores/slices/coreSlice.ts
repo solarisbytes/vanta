@@ -1,9 +1,11 @@
 import type { StateCreator } from "zustand";
+import { desktopActionAvailable } from "@/stores/runtimeGuards";
 import i18n from "@/i18n";
 import { DEFAULT_DELAY_TEST_URL } from "@/lib/defaults";
 import { showErrorToast } from "@/lib/toast";
 import {
   checkAppUpdate as ipcCheckAppUpdate,
+  getRuntimeStatus as ipcGetRuntimeStatus,
   importLocalGeodata as ipcImportLocalGeodata,
   installService as ipcInstallService,
   installAppUpdate as ipcInstallAppUpdate,
@@ -36,21 +38,28 @@ function serviceReady(state: AppState): boolean {
   );
 }
 
-/**
- * Core mutations require the Tauri desktop runtime. The plain-browser Vite dev
- * demo may still simulate success, but a production web bundle must not report
- * fake success for actions that never reached a backend.
- */
-function desktopActionAvailable(get: () => AppState): boolean {
-  if (isTauriRuntime() || import.meta.env.DEV) return true;
-  get().pushToast({ title: i18n.t("rules.test.unavailable"), variant: "error" });
-  return false;
-}
-
 // Track the newest updateSettings request per field so a slow failure from an
 // older request cannot roll back a newer optimistic value for the same field.
 let settingsRequestSeq = 0;
 const latestSettingsRequestByField = new Map<string, number>();
+let modeRequestSeq = 0;
+let systemProxyRequestSeq = 0;
+let tunRequestSeq = 0;
+let leakProtectionRequestSeq = 0;
+let leakProtectionStrictRequestSeq = 0;
+
+async function resyncOrRollback(
+  get: () => AppState,
+  set: (partial: Partial<AppState>) => void,
+  rollback: Partial<AppState>
+): Promise<void> {
+  const status = await ipcGetRuntimeStatus().catch(() => null);
+  if (status) {
+    get().applyRuntimeStatus(status);
+    return;
+  }
+  set(rollback);
+}
 
 export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (set, get) => ({
   coreRunning: !isTauriRuntime() && import.meta.env.DEV,
@@ -185,22 +194,26 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
   },
   setMode: async (mode) => {
     if (!desktopActionAvailable(get)) return;
+    const seq = ++modeRequestSeq;
     const prev = get().mode;
     set({ mode });
     try {
       const status = await syncProxyMode(mode);
+      if (seq !== modeRequestSeq) return;
       if (status) get().applyRuntimeStatus(status);
       get().pushToast({
         title: i18n.t("store.core.modeSwitched", { mode: proxyModeLabel(mode) }),
         variant: "success",
       });
     } catch (err) {
-      set({ mode: prev });
+      if (seq !== modeRequestSeq) return;
+      await resyncOrRollback(get, set, { mode: prev });
       showErrorToast(get().pushToast, i18n.t("store.core.modeSwitchFailed"), err);
     }
   },
   toggleSystemProxy: async (next) => {
     if (!desktopActionAvailable(get)) return;
+    const seq = ++systemProxyRequestSeq;
     const prev = get().systemProxy;
     const enabled = next ?? !prev;
     // The backend re-applies even when the saved intent already matches, so
@@ -208,6 +221,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     set({ systemProxy: enabled });
     try {
       const status = await syncSystemProxy(enabled);
+      if (seq !== systemProxyRequestSeq) return;
       if (status) get().applyRuntimeStatus(status);
       get().pushToast({
         title: enabled
@@ -219,15 +233,15 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
         variant: enabled ? "success" : "default",
       });
     } catch (err) {
-      set({ systemProxy: prev });
+      if (seq !== systemProxyRequestSeq) return;
+      await resyncOrRollback(get, set, { systemProxy: prev });
       showErrorToast(get().pushToast, i18n.t("store.core.systemProxyToggleFailed"), err);
     }
   },
   toggleTun: async (next) => {
     if (!desktopActionAvailable(get)) return;
-    const prev = get().tunEnabled;
-    const prevLeakProtection = get().leakProtectionEnabled;
-    const enabled = next ?? !prev;
+    const currentTun = get().tunEnabled;
+    const enabled = next ?? !currentTun;
 
     if (enabled && isTauriRuntime() && !serviceReady(get())) {
       const installed = await get().installService();
@@ -236,9 +250,13 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
       }
     }
 
+    const seq = ++tunRequestSeq;
+    const prev = get().tunEnabled;
+    const prevLeakProtection = get().leakProtectionEnabled;
     set(enabled ? { tunEnabled: true } : { tunEnabled: false, leakProtectionEnabled: false });
     try {
       const status = await syncTunEnabled(enabled);
+      if (seq !== tunRequestSeq) return;
       if (status) get().applyRuntimeStatus(status);
       void get().syncMihomoData();
       get().pushToast({
@@ -246,22 +264,28 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
         variant: enabled ? "success" : "default",
       });
     } catch (err) {
-      set({ tunEnabled: prev, leakProtectionEnabled: prevLeakProtection });
+      if (seq !== tunRequestSeq) return;
+      await resyncOrRollback(get, set, {
+        tunEnabled: prev,
+        leakProtectionEnabled: prevLeakProtection,
+      });
       showErrorToast(get().pushToast, i18n.t("store.core.tunToggleFailed"), err);
     }
   },
   toggleLeakProtection: async (next) => {
     if (!desktopActionAvailable(get)) return;
-    const prevEnabled = get().leakProtectionEnabled;
-    const prevTun = get().tunEnabled;
-    const enabled = next ?? !prevEnabled;
-    if (enabled === prevEnabled) return;
+    const currentEnabled = get().leakProtectionEnabled;
+    const enabled = next ?? !currentEnabled;
+    if (enabled === currentEnabled) return;
 
     if (enabled && isTauriRuntime() && !serviceReady(get())) {
       const installed = await get().installService();
       if (!installed) return;
     }
 
+    const seq = ++leakProtectionRequestSeq;
+    const prevEnabled = get().leakProtectionEnabled;
+    const prevTun = get().tunEnabled;
     // Leak protection always runs over the full-tunnel TUN path; disabling it
     // leaves TUN mode untouched so the user keeps plain TUN unless they turn it off.
     set(
@@ -269,6 +293,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     );
     try {
       const status = await syncLeakProtection(enabled);
+      if (seq !== leakProtectionRequestSeq) return;
       if (status) get().applyRuntimeStatus(status);
       void get().syncMihomoData();
       get().pushToast({
@@ -281,7 +306,11 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
         variant: enabled ? "success" : "default",
       });
     } catch (err) {
-      set({ leakProtectionEnabled: prevEnabled, tunEnabled: prevTun });
+      if (seq !== leakProtectionRequestSeq) return;
+      await resyncOrRollback(get, set, {
+        leakProtectionEnabled: prevEnabled,
+        tunEnabled: prevTun,
+      });
       showErrorToast(get().pushToast, i18n.t("store.core.leakProtectionToggleFailed"), err);
     }
   },
@@ -290,9 +319,11 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
     const prev = get().leakProtectionStrict;
     const strict = next ?? !prev;
     if (strict === prev || !get().leakProtectionEnabled) return;
+    const seq = ++leakProtectionStrictRequestSeq;
     set({ leakProtectionStrict: strict });
     try {
       const status = await syncLeakProtectionStrict(strict);
+      if (seq !== leakProtectionStrictRequestSeq) return;
       if (status) get().applyRuntimeStatus(status);
       get().pushToast({
         title: strict
@@ -301,6 +332,7 @@ export const createCoreSlice: StateCreator<AppState, [], [], CoreSliceState> = (
         variant: "success",
       });
     } catch (err) {
+      if (seq !== leakProtectionStrictRequestSeq) return;
       set({ leakProtectionStrict: prev });
       showErrorToast(get().pushToast, i18n.t("store.core.leakProtectionStrictToggleFailed"), err);
     }

@@ -375,17 +375,8 @@ pub async fn prepare_update(
                     )]);
                 }
             }
-            let parsed =
-                validate_set_content(set.format, set.behavior, &bytes).map_err(|issue| {
-                    let mapped = if issue.code == super::diagnostics::REMOTE_BEHAVIOR_MISMATCH
-                        || issue.code == super::diagnostics::REMOTE_UNSUPPORTED_RULE_TYPE
-                    {
-                        issue
-                    } else {
-                        issue
-                    };
-                    vec![diag_set(&mapped, &source_id, &set.id)]
-                })?;
+            let parsed = validate_set_content(set.format, set.behavior, &bytes)
+                .map_err(|issue| vec![diag_set(&issue, &source_id, &set.id)])?;
             let rel_path = snapshot_rel_path(&source_id, &set.id, &sha, set.format);
             let staged_path = staging_dir.join(format!("{}.{}", set.id, set.format.ext()));
             fs::write(&staged_path, &bytes).map_err(|e| {

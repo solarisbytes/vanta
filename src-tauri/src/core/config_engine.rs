@@ -715,21 +715,55 @@ fn sanitize_provider_map(
                 ));
             }
         }
-        if let Some(path_value) = provider_map.get(Value::from("path")) {
+        let explicit_type = provider_map
+            .get(Value::from("type"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .map(str::to_ascii_lowercase);
+        let has_url = provider_map.get(Value::from("url")).is_some();
+        let provider_type = explicit_type.unwrap_or_else(|| {
+            if has_url {
+                "http".to_string()
+            } else {
+                "file".to_string()
+            }
+        });
+        if restrict_file_providers {
+            if provider_type == "file" {
+                let path = provider_map
+                    .get(Value::from("path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if key != "rule-providers" || !is_remote_snapshot_provider_path(path) {
+                    return Err(t!("config.engine.unsafePath", key = key, path = path));
+                }
+            } else {
+                if !has_url {
+                    return Err(t!(
+                        "config.engine.urlSchemeUnsupported",
+                        key = key,
+                        schemes = "https"
+                    ));
+                }
+                let ext = if key == "rule-providers"
+                    && provider_map
+                        .get(Value::from("format"))
+                        .and_then(Value::as_str)
+                        == Some("mrs")
+                {
+                    "mrs"
+                } else {
+                    "yaml"
+                };
+                let digest = crate::core::sources::sha256_hex(name.as_bytes());
+                let safe_path = format!("providers/http/{}.{ext}", &digest[..32]);
+                set_key(provider_map, "path", Value::from(safe_path));
+            }
+        } else if let Some(path_value) = provider_map.get(Value::from("path")) {
             let path = path_value
                 .as_str()
                 .ok_or_else(|| t!("config.engine.pathNotString", key = key))?;
             if !is_safe_relative_provider_path(path) {
-                return Err(t!("config.engine.unsafePath", key = key, path = path));
-            }
-            let provider_type = provider_map
-                .get(Value::from("type"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if restrict_file_providers
-                && provider_type == "file"
-                && (key != "rule-providers" || !is_remote_snapshot_provider_path(path))
-            {
                 return Err(t!("config.engine.unsafePath", key = key, path = path));
             }
         }
@@ -2661,6 +2695,29 @@ rules:
             "{raw}external-controller: 0.0.0.0:9097\nsecret: test-secret\nexternal-controller-cors:\n  allow-origins:\n    - http://vanta.invalid\n  allow-private-network: false\n"
         );
         assert!(sanitize_runtime_yaml(&bad_bind).is_err());
+        let colliding_provider = format!(
+            "{raw}proxy-providers:\n  evil:\n    type: http\n    url: https://example.com/provider.yaml\n    path: runtime.yaml\n  other:\n    url: https://example.com/other.yaml\n    path: geoip.metadb\nexternal-controller: 127.0.0.1:9097\nsecret: test-secret\nexternal-controller-cors:\n  allow-origins:\n    - http://vanta.invalid\n  allow-private-network: false\n"
+        );
+        let sanitized_colliding = sanitize_runtime_yaml(&colliding_provider).unwrap();
+        let colliding_root: Value = serde_yaml_ng::from_str(&sanitized_colliding).unwrap();
+        let p1 = colliding_root["proxy-providers"]["evil"]["path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let p2 = colliding_root["proxy-providers"]["other"]["path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(p1.starts_with("providers/http/"), "{p1}");
+        assert!(p2.starts_with("providers/http/"), "{p2}");
+        assert_ne!(p1, p2);
+        assert_ne!(p1, "runtime.yaml");
+
+        let implicit_file = format!(
+            "{raw}proxy-providers:\n  implicit:\n    path: providers/manual.yaml\nexternal-controller: 127.0.0.1:9097\nsecret: test-secret\nexternal-controller-cors:\n  allow-origins:\n    - http://vanta.invalid\n  allow-private-network: false\n"
+        );
+        assert!(sanitize_runtime_yaml(&implicit_file).is_err());
+
         let bad_cors = format!(
             "{raw}external-controller: 127.0.0.1:9097\nsecret: test-secret\nexternal-controller-cors:\n  allow-origins:\n    - '*'\n  allow-private-network: false\n"
         );

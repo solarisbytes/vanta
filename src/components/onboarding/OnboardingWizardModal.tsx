@@ -27,7 +27,6 @@ import { FirstConnectionChecklist } from "./FirstConnectionChecklist";
 
 export interface OnboardingWizardModalProps {
   open: boolean;
-  suspended?: boolean;
   onClose: () => void;
 }
 
@@ -109,11 +108,7 @@ function resolveTakeoverFailureMessage(
   return state.lastError || t("onboarding.steps.connect.systemProxyFailed");
 }
 
-export function OnboardingWizardModal({
-  open,
-  suspended = false,
-  onClose,
-}: OnboardingWizardModalProps) {
+export function OnboardingWizardModal({ open, onClose }: OnboardingWizardModalProps) {
   const { t } = useTranslation();
   const profiles = useAppStore((s) => s.profiles);
   const activeProfileId = useAppStore((s) => s.activeProfileId);
@@ -174,7 +169,6 @@ export function OnboardingWizardModal({
     }
   }, [tunSupported, selectedTakeover]);
 
-  const modalOpen = open && !suspended;
   const primaryProfileId = composition.sources[0]?.profileId ?? activeProfileId;
   const activeProfile = profiles.find((p) => p.id === primaryProfileId) ?? profiles[0];
 
@@ -292,7 +286,7 @@ export function OnboardingWizardModal({
 
   return (
     <Modal
-      open={modalOpen}
+      open={open}
       onClose={onClose}
       ariaLabel={t("onboarding.title")}
       closeDisabled={applying}

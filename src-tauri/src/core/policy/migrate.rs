@@ -271,7 +271,7 @@ pub fn migrate_v1_to_v2(
     let mut used_enabled_names = HashSet::new();
     let mut policies = Vec::with_capacity(v1.groups.len());
 
-    for (group, policy_id) in v1.groups.iter().zip(allocated_policy_ids.into_iter()) {
+    for (group, policy_id) in v1.groups.iter().zip(allocated_policy_ids) {
         let orig_name = group.name.trim().to_string();
         let mut merged_groups: Vec<ProfileGroupRef> = Vec::new();
 

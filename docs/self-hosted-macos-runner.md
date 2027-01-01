@@ -138,3 +138,41 @@ gh variable delete MACOS_RUNNER
 | 找不到 `clang` / SDK   | `xcode-select -p`，重新执行 `xcode-select --install`                                        |
 | 缓存目录过大           | 清理 `~/actions-runner/_work` 之外的旧 target；保留 `_work` 内缓存可加速后续构建            |
 | 签名 keychain 报错     | 确认 runner 用户已登录图形会话、keychain 已解锁，且 `APPLE_CERTIFICATE` 等 secrets 完整     |
+
+## 6. 无 self-hosted runner 时的本地手工发布兜底
+
+GitHub-hosted macOS runner 容量不足时，Linux/Windows 资产仍会进入 draft Release，只有两个 macOS job 失败。若不能等待，可在 macOS arm64 主机本地构建并补全 draft Release：
+
+1. 准备两个 sidecar（Intel 目标交叉编译）：
+
+   ```bash
+   MIHOMO_TARGET_TRIPLE=x86_64-apple-darwin bash ./scripts/fetch-mihomo.sh
+   ```
+
+2. 以空 `VANTA_VERSION_SUFFIX` 构建两个 target，并按需注入 Google Drive OAuth client（来自 OAuth JSON 的 `installed` 对象，不要提交）：
+
+   ```bash
+   VANTA_VERSION_SUFFIX= VANTA_GDRIVE_CLIENT_ID=... VANTA_GDRIVE_CLIENT_SECRET=... \
+     ./scripts/tauri-build.sh --target aarch64-apple-darwin
+   VANTA_VERSION_SUFFIX= VANTA_GDRIVE_CLIENT_ID=... VANTA_GDRIVE_CLIENT_SECRET=... \
+     ./scripts/tauri-build.sh --target x86_64-apple-darwin
+   ```
+
+   产物位于 `src-tauri/target/<triple>/release/bundle/{dmg,macos}`。
+
+3. 按 tauri-action 的命名上传 macOS 资产并 `gh release upload vX.Y.Z ...`：
+
+   - `Vanta_<ver>_aarch64.dmg`、`Vanta_<ver>_aarch64.app.tar.gz` + `.sig`
+   - `Vanta_<ver>_x64.dmg`、`Vanta_<ver>_x64.app.tar.gz` + `.sig`
+
+4. 下载 draft 的 `latest.json`，补充 `darwin-aarch64` / `darwin-aarch64-app` 与 `darwin-x86_64` / `darwin-x86_64-app`（`url` 为对应 `.app.tar.gz` 的 asset API URL，`signature` 为 `.sig` 内容），再 `gh release upload vX.Y.Z latest.json --clobber`。
+
+5. 本地复刻 `core-manifest` job：生成 `core-manifest.json`（校验 `scripts/mihomo-checksums.txt`），用 `.tauri/vanta-updater.key` / `.tauri/vanta-updater.password` 执行 `pnpm tauri signer sign <abs-path>/core-manifest.json`，上传 `core-manifest.json` + `.sig`；下载全部资产到临时目录并生成/上传 `SHA256SUMS`（除 `SHA256SUMS` 自身外的所有文件）。
+
+6. 当 `SHA256SUMS`、`core-manifest.json`、`core-manifest.json.sig`、`latest.json` 和两个 macOS bundle 都存在后发布：
+
+   ```bash
+   gh release edit vX.Y.Z --draft=false --latest
+   ```
+
+注意：本地构建默认未签名；`pnpm tauri signer sign` 按仓库根目录解析相对路径，需传绝对路径。

@@ -488,19 +488,15 @@ pub async fn remove_remote_source(
     let deleted = trash
         .map(|path| vec![(id.clone(), path)])
         .unwrap_or_default();
-    if let Err(err) = core
-        .apply_sources_file_transaction(
-            &app,
-            &base_sources,
-            next.clone(),
-            Vec::new(),
-            deleted,
-            Vec::new(),
-        )
-        .await
-    {
-        return Err(err);
-    }
+    core.apply_sources_file_transaction(
+        &app,
+        &base_sources,
+        next.clone(),
+        Vec::new(),
+        deleted,
+        Vec::new(),
+    )
+    .await?;
     emit_sources_changed(&app, core.inner(), &next);
     Ok(())
 }

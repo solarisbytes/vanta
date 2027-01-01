@@ -383,6 +383,7 @@ pub fn spawn_background_scheduler(app: AppHandle, core: Arc<CoreManager>) {
             // reload_if_active=false to the manager. Reload it once here (not
             // the profiles the manager already reloaded).
             if !reload_after_loop.is_empty() {
+                let _apply = core.settings_apply_lock.lock().await;
                 let _state = core.state_lock.lock().await;
                 if let Err(err) = core.reload_or_start(&app).await {
                     eprintln!("[vanta] 自动更新订阅后重载内核失败: {err}");

@@ -76,4 +76,4 @@ Release packages are unsigned, and auto-updated core binaries and Geo databases 
 
 ## Contributing & Security
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before contributing; [AGENTS.md](AGENTS.md) covers architecture and conventions. Report security issues privately per [SECURITY.md](SECURITY.md), and see [PRIVACY.md](PRIVACY.md) for how Vanta handles your data.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before contributing; [AGENTS.md](AGENTS.md) covers commands, fatal red lines, and the acceptance gate. Report security issues privately per [SECURITY.md](SECURITY.md), and see [PRIVACY.md](PRIVACY.md) for how Vanta handles your data.

@@ -370,9 +370,7 @@ fn remote_alert_dedup_survives_profile_prune_and_fires_once() {
 #[test]
 fn root_sanitizer_accepts_only_remote_snapshot_file_providers() {
     let sha = "a".repeat(64);
-    let base = format!(
-        "external-controller: 127.0.0.1:9097\nsecret: test-secret\nexternal-controller-cors:\n  allow-origins:\n    - http://vanta.invalid\n  allow-private-network: false\nrules:\n  - MATCH,DIRECT\n"
-    );
+    let base = "external-controller: 127.0.0.1:9097\nsecret: test-secret\nexternal-controller-cors:\n  allow-origins:\n    - http://vanta.invalid\n  allow-private-network: false\nrules:\n  - MATCH,DIRECT\n".to_string();
     let valid = format!(
         "{base}rule-providers:\n  vanta-remote-src-aaaaaaaaaaaa__youtube:\n    type: file\n    behavior: classical\n    format: yaml\n    path: sources/src-aaaaaaaaaaaa/youtube/{sha}.yaml\n"
     );

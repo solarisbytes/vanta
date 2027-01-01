@@ -24,4 +24,3 @@ Bind the controller to `127.0.0.1` with a generated bearer secret.
 ## References
 
 - `src-tauri/src/core/config_engine.rs`
-- `AGENTS.md` — Concurrency, Errors & Security

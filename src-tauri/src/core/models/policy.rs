@@ -372,6 +372,8 @@ pub struct PolicyWorkspace {
     pub claimed_groups: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migration_report: Option<Vec<LocalizedDiagnostic>>,
+    #[serde(default)]
+    pub rule_workspace: super::profile::RuleWorkspace,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

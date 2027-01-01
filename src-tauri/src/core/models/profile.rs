@@ -249,7 +249,7 @@ pub struct PlannedRule {
 }
 
 /// Configuration-side facts for the Rules page. Runtime rules are observed separately.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleWorkspace {
     pub profile_id: Option<String>,

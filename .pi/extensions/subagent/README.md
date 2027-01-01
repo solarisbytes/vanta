@@ -4,4 +4,4 @@ Copied from `@earendil-works/pi-coding-agent` 1.11.0 (`examples/extensions/subag
 then extended with a git guard: child processes run with `PI_SUBAGENT=1`, and the extension
 blocks `bash` tool calls that stage, commit, push, or otherwise mutate git state.
 
-Agent roles live in `.pi/agents/` (`worker`, `auditor`, `simplifier`).
+This repository no longer ships project-local agent roles under `.pi/agents/`.

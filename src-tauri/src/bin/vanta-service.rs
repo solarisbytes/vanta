@@ -777,15 +777,6 @@ mod unix_daemon {
             file.sync_all()
                 .map_err(|e| t!("service.daemon.flushServiceFileFailed", name = name, e = e))?;
             drop(file);
-            if target.exists() {
-                fs::remove_file(&target).map_err(|e| {
-                    t!(
-                        "service.daemon.replaceServiceFileFailed",
-                        name = name,
-                        e = e
-                    )
-                })?;
-            }
             fs::rename(&staging_path, &target).map_err(|e| {
                 t!(
                     "service.daemon.replaceServiceFileFailed",
@@ -810,6 +801,7 @@ mod unix_daemon {
         let root: serde_yaml_ng::Value = serde_yaml_ng::from_str(sanitized)
             .map_err(|e| t!("service.daemon.readRuntimeConfigFailed", e = e))?;
         let mut keep: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut http_keep: std::collections::HashSet<String> = std::collections::HashSet::new();
         if let Some(providers) = root
             .get("rule-providers")
             .and_then(|value| value.as_mapping())
@@ -829,13 +821,16 @@ mod unix_daemon {
                     .get(serde_yaml_ng::Value::from("type"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
+                let rel_path = map
+                    .get(serde_yaml_ng::Value::from("path"))
+                    .and_then(|v| v.as_str());
                 if provider_type != "file" {
+                    if let Some(rel) = rel_path.filter(|rel| rel.starts_with("providers/http/")) {
+                        http_keep.insert(rel.to_string());
+                    }
                     continue;
                 }
-                let Some(rel_path) = map
-                    .get(serde_yaml_ng::Value::from("path"))
-                    .and_then(|v| v.as_str())
-                else {
+                let Some(rel_path) = rel_path else {
                     continue;
                 };
                 if !vanta_lib::is_remote_snapshot_provider_path(rel_path) {
@@ -900,6 +895,8 @@ mod unix_daemon {
         }
         let sources_dir = data_dir.join("sources");
         prune_old(&sources_dir, data_dir, &keep, 2);
+        let http_dir = data_dir.join("providers/http");
+        prune_old(&http_dir, data_dir, &http_keep, 1);
         Ok(())
     }
 
@@ -1038,6 +1035,7 @@ mod unix_daemon {
         mut stream: UnixStream,
         state: &Arc<Mutex<ManagedCore>>,
         policy: &ServicePolicy,
+        config_sync_lock: &Arc<Mutex<()>>,
     ) {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
@@ -1090,11 +1088,10 @@ mod unix_daemon {
                             Response::success(false, None)
                         }
                         Ok(Request::Reload { config_path }) => {
-                            // Refresh the root config/geodata in place; the client is
-                            // responsible for calling the controller's `/configs`
-                            // endpoint with the in-home path afterwards. No core
-                            // restart happens here.
                             let reload_result = (|| -> Result<(), String> {
+                                let _sync_guard = config_sync_lock
+                                    .lock()
+                                    .unwrap_or_else(|err| err.into_inner());
                                 let config = validate_config_path(policy, &config_path)?;
                                 let config_dir = canonical(&policy.config_dir)?;
                                 prepare_root_data_dir(&config_dir)?;
@@ -1121,14 +1118,17 @@ mod unix_daemon {
                                 log_retention_days.unwrap_or(DEFAULT_LOG_RETENTION_DAYS),
                             );
                             let start_result = (|| -> Result<u32, String> {
+                                let _sync_guard = config_sync_lock
+                                    .lock()
+                                    .unwrap_or_else(|err| err.into_inner());
                                 let (bin, config_directory, config) = validate_start_paths(
                                     policy,
                                     &bin_path,
                                     &config_dir,
                                     &config_path,
                                 )?;
-                                let root_config = prepare_root_config(&config)?;
                                 let root_data = prepare_root_data_dir(&config_directory)?;
+                                let root_config = prepare_root_config(&config)?;
                                 let mut core = state.lock().unwrap_or_else(|err| err.into_inner());
                                 core.start(
                                     &bin,
@@ -1218,6 +1218,7 @@ mod unix_daemon {
         let state = Arc::new(Mutex::new(ManagedCore::new()));
         spawn_shutdown_handler(state.clone());
         let policy = Arc::new(policy);
+        let config_sync_lock = Arc::new(Mutex::new(()));
 
         // Bounded worker pool: local clients cannot exhaust the root process by
         // opening unbounded connections; excess connections are dropped.
@@ -1227,13 +1228,14 @@ mod unix_daemon {
             let rx = rx.clone();
             let state = state.clone();
             let policy = policy.clone();
+            let config_sync_lock = config_sync_lock.clone();
             std::thread::spawn(move || loop {
                 let stream = {
                     let guard = rx.lock().unwrap_or_else(|err| err.into_inner());
                     guard.recv()
                 };
                 match stream {
-                    Ok(stream) => handle_client(stream, &state, &policy),
+                    Ok(stream) => handle_client(stream, &state, &policy, &config_sync_lock),
                     Err(_) => break,
                 }
             });
@@ -1376,6 +1378,30 @@ dns:
                 value.get("mixed-port").and_then(|port| port.as_u64()),
                 Some(7897)
             );
+        }
+
+        #[test]
+        fn root_snapshot_replace_overwrites_atomically_without_temp_leftovers() {
+            let dir = temp_dir("snapshot-atomic");
+            fs::create_dir_all(dir.join("sources")).unwrap();
+            write_root_owned_snapshot(&dir, "sources/a.yaml", b"first").unwrap();
+            write_root_owned_snapshot(&dir, "sources/a.yaml", b"second").unwrap();
+            assert_eq!(fs::read(dir.join("sources/a.yaml")).unwrap(), b"second");
+            let leftovers: Vec<_> = fs::read_dir(dir.join("sources"))
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with('.'))
+                })
+                .collect();
+            assert!(
+                leftovers.is_empty(),
+                "unexpected staging files: {leftovers:?}"
+            );
+            let _ = fs::remove_dir_all(dir);
         }
 
         #[test]

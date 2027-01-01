@@ -318,7 +318,7 @@ export function useBackupConfig(t: TFunction) {
 
   const channels = config?.channels ?? [];
   const anyChannelReady = channels.some((channel) => isChannelSavedConfigured(channel));
-  const hydrated = config !== null;
+  const hydrated = !desktop || config !== null;
 
   return {
     desktop,

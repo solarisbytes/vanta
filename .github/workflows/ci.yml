@@ -46,6 +46,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ runner.os == 'macOS' && 'x86_64-apple-darwin' || '' }}
+          components: clippy
 
       - name: Cache Rust builds
         if: runner.environment == 'github-hosted'
@@ -74,11 +75,14 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify fast gate
+        run: pnpm verify
+
       - name: Build frontend
         run: pnpm build
 
-      - name: Check comment budget
-        run: pnpm lint:comments
+      - name: Test frontend
+        run: pnpm test
 
       - name: Prepare Mihomo sidecar
         uses: ./.github/actions/prepare-mihomo
@@ -88,6 +92,9 @@ jobs:
         uses: ./.github/actions/prepare-mihomo
         with:
           target: x86_64-apple-darwin
+
+      - name: Clippy concurrency lint
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D clippy::all
 
       - name: Check backend (release profile)
         env:
