@@ -2272,6 +2272,12 @@
       "searchPlaceholder": "Search policies…",
       "create": "New Policy",
       "empty": "No custom policies yet",
+      "emptyDescription": "Policies filter and organize nodes, pick an exit for specific traffic, and bind rules to that policy. Use “New Policy” in the top right to get started.",
+      "emptyHints": {
+        "filter": "Filter nodes",
+        "scheduler": "Manual / Fastest / Failover",
+        "entry": "Bind rules and parent groups"
+      },
       "noMatch": "No matching policies",
       "unnamed": "Untitled policy",
       "priorityHint": "Evaluated top to bottom; higher policies win when rules or merged groups overlap",

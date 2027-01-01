@@ -2272,6 +2272,12 @@
       "searchPlaceholder": "搜索策略…",
       "create": "新建策略",
       "empty": "还没有自定义策略",
+      "emptyDescription": "策略可以按条件筛选并整理节点，为特定流量选择出口，再把规则绑定到对应策略。点击右上角「新建策略」开始。",
+      "emptyHints": {
+        "filter": "按条件筛选节点",
+        "scheduler": "手动 / 自动选最快 / 故障转移",
+        "entry": "绑定规则与父策略组"
+      },
       "noMatch": "没有匹配的策略",
       "unnamed": "未命名策略",
       "priorityHint": "按列表顺序自上而下匹配，重叠时排在上面的策略优先生效",

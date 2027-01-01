@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   Button,
@@ -95,6 +95,12 @@ export function PoliciesPage() {
     clearPolicyRuntimeError();
   };
 
+  const openCreateEditor = () => {
+    setEditorServerDiags(null);
+    setSelectedPolicyId(null);
+    setCreating(true);
+  };
+
   const handleTogglePolicy = async (id: string, enabled: boolean) => {
     await commitPolicyOverrides(
       (state) => applyDraftCommand(state.policySaved, { type: "togglePolicy", id, enabled }),
@@ -130,7 +136,17 @@ export function PoliciesPage() {
 
   return (
     <PageContainer className="space-y-3">
-      {!inEditor && <PageHeader title={t("policies.page.title")} />}
+      {!inEditor && (
+        <PageHeader
+          title={t("policies.page.title")}
+          actions={
+            <Button variant="primary" size="sm" disabled={applying} onClick={openCreateEditor}>
+              <Icon icon={Plus} />
+              {t("policies.list.create")}
+            </Button>
+          }
+        />
+      )}
 
       {workspaceError && (
         <InlineAlert
@@ -234,11 +250,6 @@ export function PoliciesPage() {
           diagnostics={activeDiagnostics}
           summaries={workspace?.summaries ?? []}
           applying={applying}
-          onCreatePolicy={() => {
-            setEditorServerDiags(null);
-            setSelectedPolicyId(null);
-            setCreating(true);
-          }}
           onEditPolicy={(id) => {
             setEditorServerDiags(null);
             setCreating(false);
