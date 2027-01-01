@@ -146,6 +146,17 @@ afterEach(() => {
   useAppStore.setState(initialStoreState);
 });
 
+describe("ProxiesPage toolbar", () => {
+  it("uses the same control typography for custom policy groups as adjacent toolbar actions", () => {
+    render(<ProxiesPage />);
+
+    const diagnostics = screen.getByRole("button", { name: /^诊断/ });
+    const customGroups = screen.getByRole("button", { name: /自定义策略组/ });
+    expect(customGroups.className).toBe(diagnostics.className);
+    expect(customGroups.className).toContain("text-xs");
+  });
+});
+
 describe("ProxiesPage unified diagnostics drawer", () => {
   it("opens one diagnostics drawer with target and policy-group tabs and switches cleanly to node health", async () => {
     render(<ProxiesPage />);

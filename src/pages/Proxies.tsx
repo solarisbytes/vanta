@@ -23,7 +23,6 @@ import {
   SearchInput,
   SectionLabel,
   SegmentedControl,
-  TextButton,
   Toolbar,
   ToolbarGroup,
 } from "@/components/ui";
@@ -477,12 +476,12 @@ export function ProxiesPage() {
                 </Badge>
               )}
             </Button>
-            <TextButton tone="muted" onClick={() => openPolicy()}>
+            <Button size="sm" variant="ghost" onClick={() => openPolicy()}>
               {t("proxies.customGroups")}
               {customGroupCount > 0 && (
-                <Num className="ml-1 text-caption text-fg-muted">{customGroupCount}</Num>
+                <Num className="text-caption text-fg-muted">{customGroupCount}</Num>
               )}
-            </TextButton>
+            </Button>
             <span className="mx-0.5 h-4 w-px bg-line" aria-hidden="true" />
             <SegmentedControl
               value={mode}
