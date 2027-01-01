@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ChevronRight, Plus, Trash2 } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronRight,
+  Filter,
+  Gauge,
+  Route,
+  Search,
+  Trash2,
+  Waypoints,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import {
   Badge,
@@ -11,8 +21,6 @@ import {
   Num,
   SearchInput,
   Switch,
-  Toolbar,
-  ToolbarGroup,
 } from "@/components/ui";
 import { DeletePolicyDialog } from "./DeletePolicyDialog";
 import { computePolicyShadowing, matchesEgress, schedulerSummaryLabel } from "@/lib/policyModel";
@@ -25,6 +33,12 @@ import type {
   PolicyTopology,
 } from "@/types/vanta";
 
+const EMPTY_HINTS = [
+  { icon: Filter, labelKey: "policies.list.emptyHints.filter" },
+  { icon: Gauge, labelKey: "policies.list.emptyHints.scheduler" },
+  { icon: Route, labelKey: "policies.list.emptyHints.entry" },
+] as const;
+
 export function PolicyListView({
   overrides,
   topology,
@@ -32,7 +46,6 @@ export function PolicyListView({
   diagnostics,
   summaries,
   applying,
-  onCreatePolicy,
   onEditPolicy,
   onTogglePolicy,
   onMovePolicy,
@@ -44,7 +57,6 @@ export function PolicyListView({
   diagnostics: readonly LocalizedDiagnostic[];
   summaries: readonly CompiledPolicySummary[];
   applying: boolean;
-  onCreatePolicy: () => void;
   onEditPolicy: (id: string) => void;
   onTogglePolicy: (id: string, enabled: boolean) => void;
   onMovePolicy: (id: string, delta: -1 | 1) => void;
@@ -139,30 +151,43 @@ export function PolicyListView({
 
   return (
     <div className="space-y-3">
-      <Toolbar className={hasPolicies ? "justify-between" : "justify-end"}>
-        {hasPolicies && (
-          <SearchInput
-            value={query}
-            onChange={setQuery}
-            ariaLabel={t("policies.list.searchPlaceholder")}
-            placeholder={t("policies.list.searchPlaceholder")}
-            className="w-64"
-          />
-        )}
-        <ToolbarGroup>
-          <Button variant="primary" size="sm" disabled={applying} onClick={onCreatePolicy}>
-            <Icon icon={Plus} />
-            {t("policies.list.create")}
-          </Button>
-        </ToolbarGroup>
-      </Toolbar>
+      {hasPolicies && (
+        <SearchInput
+          value={query}
+          onChange={setQuery}
+          ariaLabel={t("policies.list.searchPlaceholder")}
+          placeholder={t("policies.list.searchPlaceholder")}
+          className="w-64"
+        />
+      )}
 
       {overrides.policies.length >= 2 && (
         <p className="px-1 text-caption text-fg-muted">{t("policies.list.priorityHint")}</p>
       )}
 
-      {visibleEntries.length === 0 ? (
-        <EmptyState className="border-y border-line py-16">{emptyMessage}</EmptyState>
+      {!hasPolicies ? (
+        <EmptyState icon={Waypoints} className="py-20">
+          <div className="flex flex-col items-center gap-3">
+            <div className="max-w-md space-y-1.5">
+              <p className="text-body font-medium text-fg">{emptyMessage}</p>
+              <p className="text-xs leading-5 text-fg-muted">
+                {t("policies.list.emptyDescription")}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-caption text-fg-muted">
+              {EMPTY_HINTS.map((hint) => (
+                <span key={hint.labelKey} className="inline-flex items-center gap-1.5">
+                  <Icon icon={hint.icon} className="text-fg-muted/80" />
+                  {t(hint.labelKey)}
+                </span>
+              ))}
+            </div>
+          </div>
+        </EmptyState>
+      ) : visibleEntries.length === 0 ? (
+        <EmptyState icon={Search} className="border-y border-line py-16">
+          {emptyMessage}
+        </EmptyState>
       ) : (
         <ListGroup>
           {visibleEntries.map(({ policy, rank, index }) => {

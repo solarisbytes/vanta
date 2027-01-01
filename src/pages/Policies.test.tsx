@@ -193,8 +193,14 @@ describe("PoliciesPage", () => {
 
     render(<PoliciesPage />);
 
+    const heading = screen.getByRole("heading", { name: "策略组" });
+    const createButtons = screen.getAllByRole("button", { name: "新建策略" });
+    expect(createButtons).toHaveLength(1);
+    expect(heading.parentElement?.parentElement?.contains(createButtons[0])).toBe(true);
     expect(screen.getByText("还没有自定义策略")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "新建策略" })).toHaveLength(1);
+    expect(screen.getByText("按条件筛选节点")).toBeTruthy();
+    expect(screen.getByText("手动 / 自动选最快 / 故障转移")).toBeTruthy();
+    expect(screen.getByText("绑定规则与父策略组")).toBeTruthy();
     expect(screen.queryByPlaceholderText("搜索策略…")).toBeNull();
   });
 
