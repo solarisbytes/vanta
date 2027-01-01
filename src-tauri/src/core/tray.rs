@@ -1343,7 +1343,7 @@ fn build_tray_menu(
                 node_items.push(CheckMenuItem::with_id(
                     app,
                     tray_group_node_id(generation, group_index, node_index),
-                    &format_tray_node_label(snapshot.language, node),
+                    format_tray_node_label(snapshot.language, node),
                     snapshot.running,
                     group.now == node.name,
                     None::<&str>,
@@ -1356,7 +1356,7 @@ fn build_tray_menu(
             let submenu = Submenu::with_id_and_items(
                 app,
                 format!("tray-group-{group_index}"),
-                &format_tray_group_title(snapshot.language, group),
+                format_tray_group_title(snapshot.language, group),
                 snapshot.running,
                 &item_refs,
             )?;

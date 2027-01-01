@@ -1468,21 +1468,18 @@ mod linux_helpers {
         format!("'{}'", value.replace('\'', "'\\''"))
     }
 
+    #[cfg(unix)]
     fn is_executable_file(path: &Path) -> bool {
-        if !path.is_file() {
-            return false;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(path)
+        use std::os::unix::fs::PermissionsExt;
+        path.is_file()
+            && std::fs::metadata(path)
                 .map(|meta| meta.permissions().mode() & 0o111 != 0)
                 .unwrap_or(false)
-        }
-        #[cfg(not(unix))]
-        {
-            true
-        }
+    }
+
+    #[cfg(not(unix))]
+    fn is_executable_file(path: &Path) -> bool {
+        path.is_file()
     }
 
     fn command_in_path(name: &str, path_var: Option<&std::ffi::OsStr>) -> bool {
