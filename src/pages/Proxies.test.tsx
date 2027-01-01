@@ -291,3 +291,11 @@ describe("ProxiesPage switchableGroupForNode integration", () => {
     expect(selectProxy).not.toHaveBeenCalled();
   });
 });
+
+describe("ProxiesPage offline health report", () => {
+  it("loads the stored health report once while the core is stopped", async () => {
+    setupStore({ coreRunning: false });
+    render(<ProxiesPage />);
+    await waitFor(() => expect(getNodeHealthReport).toHaveBeenCalledTimes(1));
+  });
+});

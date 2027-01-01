@@ -60,11 +60,28 @@ function appendLogEntry(
 }
 
 let syncMihomoSeq = 0;
+let telemetryRequestSeq = 0;
 // Newest proxy-selection request per group. A slow failure from an older
 // request must not roll back a newer selection for the same group.
 const proxySelectionSeqByGroup = new Map<string, number>();
 const nodeDelaySeqByName = new Map<string, number>();
 const groupDelaySeqByName = new Map<string, number>();
+
+function markConnectionClosed(connection: ConnectionItem): ConnectionItem {
+  return { ...connection, closed: true, uploadSpeed: 0, downloadSpeed: 0 };
+}
+
+function restoreConnectionFields(
+  connection: ConnectionItem,
+  original: ConnectionItem
+): ConnectionItem {
+  return {
+    ...connection,
+    closed: original.closed,
+    uploadSpeed: original.uploadSpeed,
+    downloadSpeed: original.downloadSpeed,
+  };
+}
 
 function applyProxySelection(
   state: Pick<AppState, "groups" | "globalGroup">,
@@ -140,6 +157,18 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
       ]);
       if (seq !== syncMihomoSeq || !get().coreRunning) return;
       if (proxies) {
+        const nodeNames = new Set(Object.keys(proxies.nodes));
+        const groupNames = new Set(proxies.groups.map((group) => group.name));
+        if (proxies.globalGroup) groupNames.add(proxies.globalGroup.name);
+        for (const name of nodeDelaySeqByName.keys()) {
+          if (!nodeNames.has(name)) nodeDelaySeqByName.delete(name);
+        }
+        for (const name of groupDelaySeqByName.keys()) {
+          if (!groupNames.has(name)) groupDelaySeqByName.delete(name);
+        }
+        for (const name of proxySelectionSeqByGroup.keys()) {
+          if (!groupNames.has(name)) proxySelectionSeqByGroup.delete(name);
+        }
         set({
           groups: proxies.groups,
           nodes: proxies.nodes,
@@ -187,19 +216,22 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
       const previouslyClosed: ConnectionItem[] = [];
 
       for (const prev of s.connections) {
+        if (activeIds.has(prev.id)) continue;
         if (prev.closed) {
           previouslyClosed.push(prev);
-        } else if (!activeIds.has(prev.id)) {
-          newlyClosed.push({
-            ...prev,
-            closed: true,
-            uploadSpeed: 0,
-            downloadSpeed: 0,
-          });
+        } else {
+          newlyClosed.push(markConnectionClosed(prev));
         }
       }
 
-      const closed = [...newlyClosed, ...previouslyClosed].slice(0, 200);
+      const seenClosed = new Set<string>();
+      const closed = [...newlyClosed, ...previouslyClosed]
+        .filter((item) => {
+          if (seenClosed.has(item.id)) return false;
+          seenClosed.add(item.id);
+          return true;
+        })
+        .slice(0, 200);
       return {
         totalUpload: snapshot.uploadTotal,
         totalDownload: snapshot.downloadTotal,
@@ -221,7 +253,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     if (isTauriRuntime() && (!get().coreRunning || !groupExists)) {
       return;
     }
-    const seq = (proxySelectionSeqByGroup.get(groupName) ?? 0) + 1;
+    const seq = ++telemetryRequestSeq;
     proxySelectionSeqByGroup.set(groupName, seq);
     const prevNow =
       currentGlobal !== null
@@ -297,7 +329,7 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
   },
   testNodeDelay: async (nodeName) => {
     if (!desktopActionAvailable(get)) return;
-    const seq = (nodeDelaySeqByName.get(nodeName) ?? 0) + 1;
+    const seq = ++telemetryRequestSeq;
     nodeDelaySeqByName.set(nodeName, seq);
     set((s) => {
       const target = s.nodes[nodeName];
@@ -363,11 +395,11 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
     if (!group) return;
 
     if (isTauriRuntime() && get().coreRunning) {
-      const groupSeq = (groupDelaySeqByName.get(groupName) ?? 0) + 1;
+      const groupSeq = ++telemetryRequestSeq;
       groupDelaySeqByName.set(groupName, groupSeq);
       const ownedNodeSeqs = new Map<string, number>();
       for (const name of group.all) {
-        const seq = (nodeDelaySeqByName.get(name) ?? 0) + 1;
+        const seq = ++telemetryRequestSeq;
         nodeDelaySeqByName.set(name, seq);
         ownedNodeSeqs.set(name, seq);
       }
@@ -486,33 +518,41 @@ export const createTelemetrySlice: StateCreator<AppState, [], [], TelemetrySlice
   },
   closeConnection: async (id) => {
     if (!desktopActionAvailable(get)) return;
+    const previous = get().connections.find((c) => c.id === id);
     set((s) => ({
-      connections: s.connections.map((c) =>
-        c.id === id ? { ...c, closed: true, uploadSpeed: 0, downloadSpeed: 0 } : c
-      ),
+      connections: s.connections.map((c) => (c.id === id ? markConnectionClosed(c) : c)),
     }));
     if (isTauriRuntime() && get().coreRunning) {
       try {
         await closeMihomoConnection(id);
       } catch (err) {
+        set((s) => ({
+          connections: s.connections.map((c) => {
+            if (c.id !== id || !c.closed) return c;
+            return previous ? restoreConnectionFields(c, previous) : { ...c, closed: false };
+          }),
+        }));
         showErrorToast(get().pushToast, i18n.t("store.telemetry.closeConnectionFailed"), err);
       }
     }
   },
   closeAllConnections: async () => {
     if (!desktopActionAvailable(get)) return;
+    const previous = new Map(get().connections.map((c) => [c.id, c]));
     set((s) => ({
-      connections: s.connections.map((c) => ({
-        ...c,
-        closed: true,
-        uploadSpeed: 0,
-        downloadSpeed: 0,
-      })),
+      connections: s.connections.map(markConnectionClosed),
     }));
     if (isTauriRuntime() && get().coreRunning) {
       try {
         await closeAllMihomoConnections();
       } catch (err) {
+        set((s) => ({
+          connections: s.connections.map((c) => {
+            const original = previous.get(c.id);
+            if (!original || original.closed || !c.closed) return c;
+            return restoreConnectionFields(c, original);
+          }),
+        }));
         showErrorToast(get().pushToast, i18n.t("store.telemetry.closeAllConnectionsFailed"), err);
         return;
       }

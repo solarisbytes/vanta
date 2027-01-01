@@ -189,3 +189,118 @@ describe("updateSettings request ordering", () => {
     ).toHaveLength(1);
   });
 });
+
+describe("core toggle request ordering", () => {
+  beforeEach(() => {
+    vi.stubEnv("DEV", true);
+  });
+
+  it("does not let a stale mode failure overwrite a newer successful mode", async () => {
+    const first = deferred<null>();
+    const second = deferred<null>();
+    mocks.syncProxyMode.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    const firstCall = useAppStore.getState().setMode("global");
+    const secondCall = useAppStore.getState().setMode("direct");
+    expect(useAppStore.getState().mode).toBe("direct");
+
+    second.resolve(null);
+    await secondCall;
+    first.reject(new Error("stale failure"));
+    await firstCall;
+
+    const state = useAppStore.getState();
+    expect(state.mode).toBe("direct");
+    expect(state.toasts.some((toast) => toast.variant === "error")).toBe(false);
+    expect(state.toasts.filter((toast) => toast.variant === "success")).toHaveLength(1);
+  });
+
+  it("does not let a stale system proxy failure overwrite a newer successful toggle", async () => {
+    const first = deferred<null>();
+    const second = deferred<null>();
+    mocks.syncSystemProxy.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    const firstCall = useAppStore.getState().toggleSystemProxy();
+    const secondCall = useAppStore.getState().toggleSystemProxy();
+    expect(useAppStore.getState().systemProxy).toBe(false);
+
+    second.resolve(null);
+    await secondCall;
+    first.reject(new Error("stale failure"));
+    await firstCall;
+
+    const state = useAppStore.getState();
+    expect(state.systemProxy).toBe(false);
+    expect(state.toasts.some((toast) => toast.variant === "error")).toBe(false);
+  });
+
+  it("does not let a stale tun failure overwrite a newer successful toggle", async () => {
+    const first = deferred<null>();
+    const second = deferred<null>();
+    mocks.syncTunEnabled.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    const firstCall = useAppStore.getState().toggleTun();
+    const secondCall = useAppStore.getState().toggleTun();
+    expect(useAppStore.getState().tunEnabled).toBe(false);
+
+    second.resolve(null);
+    await secondCall;
+    first.reject(new Error("stale failure"));
+    await firstCall;
+
+    expect(useAppStore.getState().tunEnabled).toBe(false);
+    expect(useAppStore.getState().toasts.some((toast) => toast.variant === "error")).toBe(false);
+  });
+
+  it("rolls back tun and leak protection together when the latest tun toggle fails", async () => {
+    useAppStore.setState({ tunEnabled: true, leakProtectionEnabled: true });
+    mocks.syncTunEnabled.mockRejectedValueOnce(new Error("tun failed"));
+
+    await useAppStore.getState().toggleTun(false);
+
+    const state = useAppStore.getState();
+    expect(state.tunEnabled).toBe(true);
+    expect(state.leakProtectionEnabled).toBe(true);
+    expect(state.toasts.some((toast) => toast.variant === "error")).toBe(true);
+  });
+
+  it("does not let a stale leak protection failure overwrite a newer success", async () => {
+    useAppStore.setState({ leakProtectionEnabled: true, tunEnabled: true });
+    const first = deferred<null>();
+    const second = deferred<null>();
+    mocks.syncLeakProtection.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+
+    const firstCall = useAppStore.getState().toggleLeakProtection(false);
+    const secondCall = useAppStore.getState().toggleLeakProtection(true);
+    expect(useAppStore.getState().leakProtectionEnabled).toBe(true);
+
+    second.resolve(null);
+    await secondCall;
+    first.reject(new Error("stale failure"));
+    await firstCall;
+
+    expect(useAppStore.getState().leakProtectionEnabled).toBe(true);
+    expect(useAppStore.getState().toasts.some((toast) => toast.variant === "error")).toBe(false);
+  });
+
+  it("does not let a stale strict-mode failure overwrite a newer success", async () => {
+    useAppStore.setState({ leakProtectionEnabled: true, leakProtectionStrict: false });
+    const first = deferred<null>();
+    const second = deferred<null>();
+    mocks.syncLeakProtectionStrict
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    const firstCall = useAppStore.getState().toggleLeakProtectionStrict(true);
+    const secondCall = useAppStore.getState().toggleLeakProtectionStrict(false);
+    expect(useAppStore.getState().leakProtectionStrict).toBe(false);
+
+    second.resolve(null);
+    await secondCall;
+    first.reject(new Error("stale failure"));
+    await firstCall;
+
+    expect(useAppStore.getState().leakProtectionStrict).toBe(false);
+    expect(useAppStore.getState().toasts.some((toast) => toast.variant === "error")).toBe(false);
+  });
+});

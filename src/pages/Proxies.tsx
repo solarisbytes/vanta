@@ -197,13 +197,25 @@ export function ProxiesPage() {
 
   useEffect(() => {
     let cancelled = false;
+    let inFlight = false;
     const loadHealthReport = async () => {
-      const report = await getNodeHealthReport(HEALTH_REPORT_WINDOW_HOURS).catch(() => null);
-      if (cancelled || !report) return;
-      setHealthNodeNames(new Set(report.nodes.map((node) => node.node)));
-      setUnhealthyNodeCount(report.nodes.filter((node) => node.consecutiveFailures > 0).length);
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const report = await getNodeHealthReport(HEALTH_REPORT_WINDOW_HOURS).catch(() => null);
+        if (cancelled || !report) return;
+        setHealthNodeNames(new Set(report.nodes.map((node) => node.node)));
+        setUnhealthyNodeCount(report.nodes.filter((node) => node.consecutiveFailures > 0).length);
+      } finally {
+        inFlight = false;
+      }
     };
     void loadHealthReport();
+    if (!coreRunning) {
+      return () => {
+        cancelled = true;
+      };
+    }
     const timer = window.setInterval(() => void loadHealthReport(), HEALTH_REPORT_INTERVAL_MS);
     return () => {
       cancelled = true;

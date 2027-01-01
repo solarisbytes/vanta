@@ -37,36 +37,65 @@ const MAX_PENDING_DIMENSION_KEYS: usize = MAX_KEYS_PER_DAY_DIMENSION;
 const MAX_PENDING_BUCKETS: usize = 8;
 
 fn open_db(root: &Path) -> Result<Connection, String> {
-    let conn = Connection::open(root.join(DB_FILE))
-        .map_err(|e| t!("core.trafficStats.openTrafficDbFailed", e = e))?;
-    conn.busy_timeout(Duration::from_secs(2))
-        .map_err(|e| t!("core.trafficStats.setTrafficDbTimeoutFailed", e = e))?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
-         CREATE TABLE IF NOT EXISTS traffic_daily_total (
-             day TEXT PRIMARY KEY NOT NULL,
-             upload INTEGER NOT NULL,
-             download INTEGER NOT NULL
-         );
-         CREATE TABLE IF NOT EXISTS traffic_daily_dimension (
-             day TEXT NOT NULL,
-             dimension TEXT NOT NULL,
-             key TEXT NOT NULL,
-             upload INTEGER NOT NULL,
-             download INTEGER NOT NULL,
-             PRIMARY KEY (day, dimension, key)
-         );
-         CREATE INDEX IF NOT EXISTS idx_traffic_dimension_day
-             ON traffic_daily_dimension(day);
-         CREATE TABLE IF NOT EXISTS traffic_quarter_hour_total (
-             quarter TEXT PRIMARY KEY NOT NULL,
-             upload INTEGER NOT NULL,
-             download INTEGER NOT NULL
-         );",
+    open_db_with_wait(
+        &root.join(DB_FILE),
+        std::time::Instant::now() + Duration::from_secs(10),
+        || std::thread::sleep(Duration::from_millis(50)),
     )
-    .map_err(|e| t!("core.trafficStats.initTrafficDbFailed", e = e))?;
-    Ok(conn)
+}
+
+fn open_db_with_wait<F: FnMut()>(
+    db_path: &Path,
+    deadline: std::time::Instant,
+    mut wait: F,
+) -> Result<Connection, String> {
+    loop {
+        let conn = Connection::open(db_path)
+            .map_err(|e| t!("core.trafficStats.openTrafficDbFailed", e = e))?;
+        conn.busy_timeout(Duration::from_secs(2))
+            .map_err(|e| t!("core.trafficStats.setTrafficDbTimeoutFailed", e = e))?;
+        let initialized = (|| -> Result<(), rusqlite::Error> {
+            conn.query_row("PRAGMA journal_mode = WAL;", [], |row| {
+                row.get::<_, String>(0)
+            })?;
+            conn.execute_batch(
+                "PRAGMA synchronous = NORMAL;
+                 CREATE TABLE IF NOT EXISTS traffic_daily_total (
+                     day TEXT PRIMARY KEY NOT NULL,
+                     upload INTEGER NOT NULL,
+                     download INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS traffic_daily_dimension (
+                     day TEXT NOT NULL,
+                     dimension TEXT NOT NULL,
+                     key TEXT NOT NULL,
+                     upload INTEGER NOT NULL,
+                     download INTEGER NOT NULL,
+                     PRIMARY KEY (day, dimension, key)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_traffic_dimension_day
+                     ON traffic_daily_dimension(day);
+                 CREATE TABLE IF NOT EXISTS traffic_quarter_hour_total (
+                     quarter TEXT PRIMARY KEY NOT NULL,
+                     upload INTEGER NOT NULL,
+                     download INTEGER NOT NULL
+                 );",
+            )?;
+            Ok(())
+        })();
+        match initialized {
+            Ok(()) => return Ok(conn),
+            Err(rusqlite::Error::SqliteFailure(code, _))
+                if matches!(
+                    code.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) && std::time::Instant::now() < deadline =>
+            {
+                wait();
+            }
+            Err(err) => return Err(t!("core.trafficStats.initTrafficDbFailed", e = err)),
+        }
+    }
 }
 
 fn to_sql_int(value: u64) -> i64 {
@@ -2155,6 +2184,37 @@ mod tests {
         state.record_success("2026-12-15");
         assert!(!state.should_attempt("2026-12-15"));
         assert!(state.should_attempt("2026-12-16"));
+    }
+
+    #[test]
+    fn open_db_retries_while_first_wal_initialization_is_locked() {
+        let root = temp_root();
+        let db_path = root.join(DB_FILE);
+        let locker = Connection::open(&db_path).unwrap();
+        locker
+            .execute_batch("BEGIN IMMEDIATE; CREATE TABLE lock_holder (x INTEGER);")
+            .unwrap();
+        let (retry_tx, retry_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let opener_path = db_path.clone();
+        let opener = std::thread::spawn(move || {
+            open_db_with_wait(
+                &opener_path,
+                std::time::Instant::now() + Duration::from_secs(10),
+                || {
+                    retry_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                },
+            )
+        });
+        retry_rx.recv().unwrap();
+        locker.execute_batch("ROLLBACK;").unwrap();
+        release_tx.send(()).unwrap();
+        assert!(
+            opener.join().unwrap().is_ok(),
+            "open_db should retry past a transient writer lock"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

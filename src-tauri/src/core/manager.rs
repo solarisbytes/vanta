@@ -465,6 +465,7 @@ pub struct CoreManager {
     /// Serialises runtime.temp.yaml synthesis, validation, and atomic swap.
     runtime_build_lock: Mutex<()>,
     app_update_ready_version: Mutex<Option<String>>,
+    service_stopper: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
     child: Mutex<Option<Child>>,
     core_started_at: Mutex<Option<i64>>,
     running_via_service: Mutex<bool>,
@@ -708,6 +709,7 @@ impl CoreManager {
             lifecycle_lock: Mutex::new(()),
             runtime_build_lock: Mutex::new(()),
             app_update_ready_version: Mutex::new(None),
+            service_stopper: Arc::new(service::service_stop_mihomo),
             child: Mutex::new(None),
             core_started_at: Mutex::new(None),
             running_via_service: Mutex::new(false),
@@ -2988,18 +2990,22 @@ impl CoreManager {
         }
     }
 
+    async fn stop_managed_child(&self) {
+        let mut guard = self.child.lock().await;
+        if let Some(mut child) = guard.take() {
+            terminate_child_gracefully(&mut child).await;
+        }
+    }
+
     async fn stop_unlocked(&self) {
         if let Some(task) = self.service_log_task.lock().await.take() {
             task.abort();
         }
-        let mut guard = self.child.lock().await;
-        if let Some(mut child) = guard.take() {
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-        }
+        self.stop_managed_child().await;
         let _ = fs::remove_file(&self.paths.pid_file);
 
-        let _ = tokio::task::spawn_blocking(service::service_stop_mihomo).await;
+        let stopper = Arc::clone(&self.service_stopper);
+        let _ = tokio::task::spawn_blocking(move || stopper()).await;
         *self.running_via_service.lock().await = false;
         *self.core_started_at.lock().await = None;
     }
@@ -3742,6 +3748,41 @@ mod validation_tests {
             started.elapsed() < Duration::from_secs(1),
             "timeout should not wait for the child to exit"
         );
+    }
+
+    #[tokio::test]
+    async fn stop_unlocked_terminates_managed_child_via_sigterm() {
+        use tokio::io::AsyncBufReadExt;
+        let root = std::env::temp_dir().join(format!(
+            "vanta-stop-graceful-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let paths = AppPaths::resolve(root.clone()).unwrap();
+        let mut core = CoreManager::new(paths);
+        core.service_stopper = Arc::new(|| Ok(()));
+        let marker = root.join("term-marker");
+        let mut child = Command::new("sh")
+            .args([
+                "-c",
+                "trap 'touch \"$1\"; exit 0' TERM; printf 'ready\\n'; while true; do sleep 0.05; done",
+                "sh",
+            ])
+            .arg(&marker)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("shell should start");
+        let stdout = child.stdout.take().expect("stdout should be piped");
+        let mut reader = BufReader::new(stdout);
+        let mut ready = String::new();
+        reader.read_line(&mut ready).await.expect("readiness line");
+        assert_eq!(ready.trim(), "ready");
+        *core.child.lock().await = Some(child);
+
+        core.stop_unlocked().await;
+
+        assert!(marker.exists(), "SIGTERM handler should have run");
+        assert!(core.child.lock().await.is_none());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[tokio::test]

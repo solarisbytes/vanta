@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MEMORY_HISTORY_LENGTH } from "../memoryHistory";
 import { useAppStore } from "../useAppStore";
+import type { ConnectionItem } from "@/types/vanta";
 
 beforeEach(() => {
   useAppStore.setState({
@@ -64,5 +65,64 @@ describe("telemetrySlice memory history", () => {
     expect(state.memoryHistory).toHaveLength(MEMORY_HISTORY_LENGTH);
     expect(state.memoryHistory[0]).toBe(1);
     expect(state.memoryHistory[59]).toBe(999);
+  });
+});
+
+function connection(id: string, overrides: Partial<ConnectionItem> = {}): ConnectionItem {
+  return {
+    id,
+    host: `${id}.example.com:443`,
+    network: "tcp",
+    type: "HTTPS",
+    sourceIP: "127.0.0.1:1234",
+    destinationIP: "203.0.113.10",
+    rule: "MATCH",
+    rulePayload: "",
+    chains: ["PROXY"],
+    upload: 1,
+    download: 2,
+    uploadSpeed: 3,
+    downloadSpeed: 4,
+    startTime: 10,
+    ...overrides,
+  };
+}
+
+describe("telemetrySlice connection merging", () => {
+  it("drops stale closed copies when a connection is active again", () => {
+    useAppStore.setState({
+      connections: [connection("c1", { closed: true, upload: 10 })],
+      totalUpload: 0,
+      totalDownload: 0,
+    });
+
+    useAppStore.getState().ingestConnections({
+      uploadTotal: 5,
+      downloadTotal: 7,
+      active: [connection("c1", { upload: 99 })],
+    });
+
+    const connections = useAppStore.getState().connections;
+    expect(connections).toHaveLength(1);
+    expect(connections[0].closed).toBeFalsy();
+    expect(connections[0].upload).toBe(99);
+  });
+
+  it("deduplicates repeated closed connection ids", () => {
+    useAppStore.setState({
+      connections: [
+        connection("c1"),
+        connection("c2", { closed: true }),
+        connection("c2", { closed: true }),
+      ],
+    });
+
+    useAppStore.getState().ingestConnections({
+      uploadTotal: 0,
+      downloadTotal: 0,
+      active: [],
+    });
+
+    expect(useAppStore.getState().connections.map((item) => item.id)).toEqual(["c1", "c2"]);
   });
 });

@@ -335,16 +335,15 @@ export function findMatchingOverrideRule(
   payload: string
 ): Rule | null {
   const normalizedType = normalizeRuleType(type);
+  const right = normalizePayload(payload);
+  const caseInsensitive = normalizedType.startsWith("domain");
   for (const rule of rules) {
     const condition = rule.condition?.trim();
     if (!condition || condition.startsWith("#")) continue;
     const parsed = describeCondition(condition);
     if (normalizeRuleType(parsed.type) !== normalizedType) continue;
     const left = normalizePayload(parsed.payload);
-    const right = normalizePayload(payload);
-    const equal = normalizedType.startsWith("domain")
-      ? left.toLowerCase() === right.toLowerCase()
-      : left === right;
+    const equal = caseInsensitive ? left.toLowerCase() === right.toLowerCase() : left === right;
     if (equal) return rule;
   }
   return null;

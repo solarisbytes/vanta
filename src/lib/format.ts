@@ -9,7 +9,10 @@ export function formatBytes(bytes: number, decimals = 1): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   const unitBase = 1024;
   const sizes = ["B", "KB", "MB", "GB", "TB"];
-  const unitIndex = Math.min(Math.floor(Math.log(bytes) / Math.log(unitBase)), sizes.length - 1);
+  const unitIndex = Math.max(
+    0,
+    Math.min(Math.floor(Math.log(bytes) / Math.log(unitBase)), sizes.length - 1)
+  );
   return `${(bytes / Math.pow(unitBase, unitIndex)).toFixed(unitIndex === 0 ? 0 : decimals)} ${sizes[unitIndex]}`;
 }
 
@@ -17,9 +20,10 @@ export function formatSpeed(bytesPerSec: number): string {
   return `${formatBytes(bytesPerSec, 1)}/s`;
 }
 
-/** Formats a 0–100 percentage for compact tables: `<0.1%` below the precision floor. */
+/** Formats a 0–100 percentage for compact tables: `<10^-decimals%` below the precision floor. */
 export function formatPercent(percent: number, decimals = 1): string {
-  if (percent > 0 && percent < 0.1) return "<0.1%";
+  const threshold = 10 ** -decimals;
+  if (percent > 0 && percent < threshold) return `<${threshold.toFixed(decimals)}%`;
   return `${percent.toFixed(decimals)}%`;
 }
 
